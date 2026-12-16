@@ -41,6 +41,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from collections import deque
 from glob import glob
 from pathlib import Path
@@ -130,12 +131,30 @@ INSTALL_HINT = (
 # Groups whose members can already act as root (macOS): a folder they may write
 # to is as trusted as a root-owned one. Homebrew's /opt/homebrew/bin is admin-writable.
 _TRUSTED_GIDS = {0, 80}  # wheel, admin
-_SYSTEM_PATH = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+_WINDOWS = sys.platform == "win32"
+_SYSTEM_ROOT = os.environ.get("SystemRoot", r"C:\Windows")
+_SYSTEM_PATH = (
+    [os.path.join(_SYSTEM_ROOT, "System32"), _SYSTEM_ROOT] if _WINDOWS else ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+)
+# The native CLI: npm's codex.cmd only starts node, which starts this file.
+CODEX_EXE = "codex.exe" if _WINDOWS else "codex"
 
 
 def _candidate_dirs(home: Path) -> list[str]:
     """Where `codex` usually lives. Searched before PATH, so an earlier PATH
     folder cannot shadow a normal install."""
+    if _WINDOWS:
+        appdata = Path(os.environ.get("APPDATA") or home / "AppData" / "Roaming")
+        local = Path(os.environ.get("LOCALAPPDATA") or home / "AppData" / "Local")
+        vendor = Path(
+            "node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin"
+        )
+        return [
+            str(appdata / "npm" / vendor),
+            str(local / "Programs" / "OpenAI" / "Codex" / "bin"),
+            str(local / "OpenAI" / "Codex" / "bin"),
+            str(home / ".codex" / "bin"),
+        ]
     dirs = [
         str(home / ".local/bin"),
         "/opt/homebrew/bin",
@@ -150,7 +169,11 @@ def _candidate_dirs(home: Path) -> list[str]:
 
 
 def ownership_issue() -> str | None:
-    """Windows needs a native ownership check before we can trust a CLI."""
+    """None when this platform can check who may replace the CLI."""
+    if _WINDOWS:
+        from ._win_acl import current_user_sid
+
+        return None if current_user_sid() else "Glidepath could not read this Windows account's identity."
     if not hasattr(os, "getuid"):
         return (
             "Glidepath could not find a trusted Codex CLI because file ownership checks "
@@ -163,6 +186,10 @@ def _safe_owner(path: Path) -> bool:
     """Owned by root or this user, not writable by others (or by a group that is not wheel/admin)."""
     if ownership_issue():
         return False
+    if _WINDOWS:
+        from ._win_acl import safe
+
+        return safe(path)
     try:
         st = path.stat()
     except OSError:
@@ -225,7 +252,7 @@ def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path
         if folder in seen or not _safe_owner(Path(folder)):
             continue
         seen.add(folder)
-        found = trusted_executable(os.path.join(folder, "codex"))
+        found = trusted_executable(os.path.join(folder, CODEX_EXE))
         if found:
             return found
     return None
@@ -253,6 +280,31 @@ _ENV_KEEP = {
     "no_proxy",
     "all_proxy",
     "__CF_USER_TEXT_ENCODING",
+    # Windows: what a process needs to start, find its profile and reach the network.
+    "SystemRoot",
+    "SYSTEMROOT",
+    "windir",
+    "WINDIR",
+    "ComSpec",
+    "COMSPEC",
+    "PATHEXT",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "USERNAME",
+    "USERDOMAIN",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "ProgramData",
+    "PROGRAMDATA",
+    "ProgramFiles",
+    "PROGRAMFILES",
+    "CommonProgramFiles",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "OS",
 }
 
 
