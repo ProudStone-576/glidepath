@@ -27,6 +27,7 @@ sealed class Settings {
     public string Mode { get; set; }
     public int SpeechSource { get; set; }
     public bool KeepHistory { get; set; }
+    public bool Welcomed { get; set; }
     public Dictionary<string,string> Keys { get; set; }
     public List<HistoryEntry> History { get; set; }
 

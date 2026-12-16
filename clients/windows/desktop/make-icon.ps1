@@ -7,7 +7,7 @@ $frames = foreach ($size in $sizes) {
     $g = [System.Drawing.Graphics]::FromImage($bitmap)
     $g.SmoothingMode = 'AntiAlias'
     $s = $size / 32.0
-    $accent = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(47, 107, 255))
+    $accent = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(10, 10, 10))
     $g.FillEllipse($accent, 0.5 * $s, 0.5 * $s, 31 * $s, 31 * $s)
     $points = [System.Drawing.PointF[]]@(
         (New-Object System.Drawing.PointF (7 * $s), (15 * $s)),

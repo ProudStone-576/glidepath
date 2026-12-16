@@ -7,7 +7,7 @@ $speech = Get-ChildItem "$env:windir\Microsoft.NET\assembly\GAC_MSIL\System.Spee
 if (!(Test-Path "$Runtime\bin\glidepath-windows.exe")) { throw "No runtime at $Runtime. Run build.ps1 at the repository root first." }
 Push-Location $PSScriptRoot
 try {
-    & "$framework\csc.exe" /nologo /target:winexe /platform:x64 /optimize+ /warnaserror "/out:$Runtime\Glidepath.exe" /win32icon:glidepath.ico /resource:Panel.xaml "/lib:$framework\WPF" /r:WindowsBase.dll,PresentationCore.dll,PresentationFramework.dll,System.Xaml.dll,System.Windows.Forms.dll,System.Drawing.dll,System.Web.Extensions.dll,System.Security.dll "/r:$($speech.FullName)" Brain.cs Session.cs Settings.cs Theme.cs Desktop.cs Companion.cs Voice.cs SpeechInput.cs VoiceTest.cs
+    & "$framework\csc.exe" /nologo /target:winexe /platform:x64 /optimize+ /warnaserror "/out:$Runtime\Glidepath.exe" /win32icon:glidepath.ico /resource:Panel.xaml "/lib:$framework\WPF" /r:WindowsBase.dll,PresentationCore.dll,PresentationFramework.dll,System.Xaml.dll,System.Windows.Forms.dll,System.Drawing.dll,System.Web.Extensions.dll,System.Security.dll "/r:$($speech.FullName)" Brain.cs Session.cs Settings.cs Theme.cs MicState.cs Desktop.cs Companion.cs Voice.cs SpeechInput.cs VoiceTest.cs
     if ($LASTEXITCODE) { throw 'Desktop compilation failed' }
 } finally { Pop-Location }
 

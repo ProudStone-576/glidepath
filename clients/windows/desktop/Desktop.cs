@@ -22,25 +22,42 @@ sealed class Desktop {
     [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr hwnd, int id);
     [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr icon);
 
-    static readonly string[] Presets = {
-        "fake:demo",
-        "chatgpt:",
-        "anthropic:claude-sonnet-5-5",
-        "anthropic:claude-haiku-5-5",
-        "openai:gpt-6-luna",
-        "gemini:gemini-2.5-flash",
-        "openrouter:anthropic/claude-haiku-5.5",
-        "ollama:qwen3-vl:8b",
-        "ollama:gemma3",
+    sealed class ModelChoice {
+        public string Name { get; set; }
+        public string Spec { get; set; }
+        public string About { get; set; }
+    }
+
+    const string Custom = "custom";
+    static readonly ModelChoice[] Choices = {
+        new ModelChoice { Name = "Demo (free, no account)", Spec = "fake:demo", About = "A practice run with a pretend AI. Nothing leaves your PC and nothing is clicked." },
+        new ModelChoice { Name = "ChatGPT (your ChatGPT plan)", Spec = "chatgpt:", About = "Uses the ChatGPT plan you already pay for, through the free Codex app. No key needed once Codex is signed in." },
+        new ModelChoice { Name = "Claude by Anthropic", Spec = "anthropic:claude-sonnet-5-5", About = "Very good at using apps. Needs an Anthropic key." },
+        new ModelChoice { Name = "Claude, fast and cheap (Haiku)", Spec = "anthropic:claude-haiku-5-5", About = "Quicker and cheaper Claude. Needs an Anthropic key." },
+        new ModelChoice { Name = "OpenAI", Spec = "openai:gpt-6-luna", About = "Needs an OpenAI key." },
+        new ModelChoice { Name = "Google Gemini", Spec = "gemini:gemini-2.5-flash", About = "Needs a Google AI Studio key (it has a free tier)." },
+        new ModelChoice { Name = "OpenRouter (many AIs, one key)", Spec = "openrouter:anthropic/claude-haiku-5.5", About = "One key for models from many companies." },
+        new ModelChoice { Name = "Private, on this PC (Ollama)", Spec = "ollama:qwen3-vl:8b", About = "Runs on your own computer: nothing is sent anywhere. Needs Ollama installed and a fast PC." },
+        new ModelChoice { Name = "Other model (advanced)", Spec = Custom, About = "Type any vendor:model, for example anthropic:claude-opus-5-5." },
+    };
+    static readonly Dictionary<string,string> KeyPages = new Dictionary<string,string> {
+        { "anthropic", "https://console.anthropic.com/settings/keys" },
+        { "openai", "https://platform.openai.com/api-keys" },
+        { "gemini", "https://aistudio.google.com/apikey" },
+        { "openrouter", "https://openrouter.ai/keys" },
+        { "ollama", "https://ollama.com/download" },
+        { "chatgpt", "https://github.com/openai/codex" },
+        { "codex", "https://github.com/openai/codex" },
     };
     static readonly string[] Modes = { "dry-run", "background", "drive", "guide" };
     static readonly string[] ModeButtons = { "Dry", "BackgroundMode", "Drive", "Guide" };
     static readonly string[] ModeText = {
-        "Shows planned steps without clicking or typing.",
-        "Works inside the target app. Your pointer stays put.",
-        "Controls your pointer and keyboard. Esc twice stops.",
-        "Guides you through the task. You take each action.",
+        "Shows what it would do. Nothing is clicked. The best place to start.",
+        "Works inside one app you pick. Your mouse stays yours.",
+        "Moves your mouse and types for you. Press Esc twice to stop it.",
+        "Points at each step and explains it. You do the clicking.",
     };
+    static readonly string[] ModeNames = { "Preview", "One app", "Take over", "Teach me" };
 
     readonly Window panel;
     readonly DispatcherTimer timer = new DispatcherTimer();
@@ -54,7 +71,7 @@ sealed class Desktop {
     Brain warm;
     Companion buddy;
     Microphone mic;
-    SpeechRecognitionEngine speech;
+    SpeechRecognitionEngine speech, micTest;
     bool live, stopped, loading;
     string mode, answer, releasesUrl;
     int steps;
@@ -67,7 +84,18 @@ sealed class Desktop {
     ComboBox SpeechSource { get { return Get<ComboBox>("SpeechSource"); } }
     PasswordBox KeyBox { get { return Get<PasswordBox>("Key"); } }
     ListBox Recent { get { return Get<ListBox>("Recent"); } }
-    string Model { get { return Provider.Text.Trim(); } }
+    ModelChoice Choice { get { return Provider.SelectedItem as ModelChoice; } }
+    string Model {
+        get {
+            var choice = Choice;
+            if (choice == null) return "";
+            return choice.Spec == Custom ? Get<TextBox>("CustomModel").Text.Trim() : choice.Spec;
+        }
+    }
+    static string FriendlyName(string spec) {
+        foreach (var c in Choices) if (c.Spec == spec) return c.Name;
+        return spec;
+    }
     void Click(string name, Action action) { Get<Button>(name).Click += delegate { action(); }; }
     void Label(string name, string text) { Get<TextBlock>(name).Text = text; }
     void Toggle(string name) {
@@ -93,13 +121,32 @@ sealed class Desktop {
         Click("Mic", Dictate);
         Click("Live", async () => await Run(true));
         Click("ForgetKey", ForgetKey);
+        Click("KeyHelp", OpenKeyPage);
+        Click("WelcomeDone", FinishWelcome);
+        Click("WelcomeDemo", async () => {
+            FinishWelcome();
+            Provider.SelectedIndex = 0;
+            SelectMode("dry-run");
+            Prompt.Text = "Open Notepad and write a shopping list";
+            await Run();
+        });
+        foreach (string name in new[] { "Example1", "Example2", "Example3" }) {
+            var example = Get<Button>(name);
+            example.Click += delegate { Prompt.Text = (string)example.Content; Prompt.CaretIndex = Prompt.Text.Length; Prompt.Focus(); };
+        }
+        if (!settings.Welcomed) Get<Border>("Welcome").Visibility = Visibility.Visible;
+        Click("MicTest", TestMicrophone);
+        Click("SoundSettings", () => Process.Start(new ProcessStartInfo("ms-settings:sound") { UseShellExecute = true }));
         Click("Copy", () => { if (Log.Text.Length > 0) Clipboard.SetText(Log.Text); });
         for (int i = 0; i < Modes.Length; i++) {
             string next = Modes[i];
             Click(ModeButtons[i], () => SelectMode(next));
         }
         panel.PreviewKeyDown += async (s,e) => await Shortcut(e);
-        Prompt.TextChanged += delegate { Get<TextBlock>("Hint").Visibility = Prompt.Text.Length == 0 ? Visibility.Visible : Visibility.Hidden; };
+        Prompt.TextChanged += delegate {
+            Get<TextBlock>("Hint").Visibility = Prompt.Text.Length == 0 ? Visibility.Visible : Visibility.Hidden;
+            Get<WrapPanel>("Examples").Visibility = Prompt.Text.Length == 0 && active == null ? Visibility.Visible : Visibility.Collapsed;
+        };
         Recent.SelectionChanged += delegate {
             var entry = Recent.SelectedItem as HistoryEntry;
             if (entry == null) return;
@@ -131,6 +178,7 @@ sealed class Desktop {
             if (mic != null) mic.Dispose();
             if (active != null) active.Cancel();
             if (speech != null) speech.Dispose();
+            if (micTest != null) micTest.Dispose();
             if (warm != null) warm.Dispose();
             tray.Dispose();
         };
@@ -165,11 +213,13 @@ sealed class Desktop {
 
     void ConfigureModels() {
         loading = true;
-        Provider.ItemsSource = Presets;
-        Provider.AddHandler(TextBox.TextChangedEvent, new TextChangedEventHandler(delegate {
-            panel.Dispatcher.BeginInvoke(new Action(ModelChanged));
-        }));
-        Provider.Text = settings.Model;
+        Provider.ItemsSource = Choices;
+        var custom = Get<TextBox>("CustomModel");
+        int known = Array.FindIndex(Choices, c => c.Spec == settings.Model);
+        if (known >= 0) Provider.SelectedIndex = known;
+        else { Provider.SelectedIndex = Choices.Length - 1; custom.Text = settings.Model; }
+        Provider.SelectionChanged += delegate { ModelChanged(); };
+        custom.TextChanged += delegate { ModelChanged(); };
         KeyBox.PasswordChanged += delegate {
             if (loading) return;
             settings.SetKey(Settings.Vendor(Model), KeyBox.Password);
@@ -178,7 +228,7 @@ sealed class Desktop {
             warmup.Stop();
             warmup.Start();
         };
-        Target.Items.Add("Primary screen");
+        Target.Items.Add("Whole screen");
         Target.SelectedIndex = 0;
         Target.DropDownOpened += delegate { RefreshApps(); };
         loading = false;
@@ -186,6 +236,9 @@ sealed class Desktop {
     }
 
     void ModelChanged() {
+        var choice = Choice;
+        Get<TextBox>("CustomModel").Visibility = choice != null && choice.Spec == Custom ? Visibility.Visible : Visibility.Collapsed;
+        Label("ModelHint", choice == null ? "" : choice.About);
         bool wasLoading = loading;
         loading = true;
         KeyBox.Password = settings.Key(Settings.Vendor(Model));
@@ -199,12 +252,18 @@ sealed class Desktop {
     void UpdateKeyHint() {
         string vendor = Settings.Vendor(Model);
         string hint;
-        if (Model == "fake:demo") hint = "Demo needs no key.";
-        else if (vendor == "ollama" || vendor == "lmstudio" || vendor == "vllm") hint = "Runs on this PC. No key needed.";
-        else if (vendor == "chatgpt" || vendor == "codex") hint = "Uses your ChatGPT plan through the Codex CLI you signed in with. No key needed.";
-        else if (KeyBox.Password.Length > 0) hint = "Key saved for " + vendor + ", encrypted for your Windows account.";
-        else hint = "Paste a key for " + (vendor.Length == 0 ? "this vendor" : vendor) + ", or set its environment variable.";
+        bool needsKey = true;
+        if (Model == "fake:demo") { hint = "The demo needs no key."; needsKey = false; }
+        else if (vendor == "ollama" || vendor == "lmstudio" || vendor == "vllm") { hint = "Runs on this PC, so no key is needed."; needsKey = false; }
+        else if (vendor == "chatgpt" || vendor == "codex") { hint = "No key needed: install Codex and sign in with your ChatGPT account once."; needsKey = false; }
+        else if (KeyBox.Password.Length > 0) hint = "Key saved and locked to your Windows account.";
+        else hint = "Paste your key above. It is saved locked to your Windows account and only sent to " + FriendlyName(Model) + ".";
         Label("KeyHint", hint);
+        KeyBox.Visibility = needsKey ? Visibility.Visible : Visibility.Collapsed;
+        Get<Button>("ForgetKey").Visibility = needsKey ? Visibility.Visible : Visibility.Collapsed;
+        var help = Get<Button>("KeyHelp");
+        help.Visibility = KeyPages.ContainsKey(vendor) ? Visibility.Visible : Visibility.Collapsed;
+        ((TextBlock)help.Content).Text = vendor == "ollama" ? "Get Ollama" : vendor == "chatgpt" || vendor == "codex" ? "Get Codex" : "Where do I get a key?";
     }
 
     void UpdateModel() {
@@ -212,13 +271,25 @@ sealed class Desktop {
         Target.Visibility = demo ? Visibility.Collapsed : Visibility.Visible;
         KeyBox.IsEnabled = !demo;
         Get<Button>("ForgetKey").IsEnabled = !demo && settings.Keys.ContainsKey(Settings.Vendor(Model));
-        Label("Model", demo ? "Demo · offline" : Model);
+        Label("Model", FriendlyName(Model));
         UpdateKeyHint();
         if (active == null) {
-            Label("TaskName", demo ? "Try a demo" : "Ready for a request");
-            Log.Text = demo ? "Enter any request to see a scripted plan. No screen capture, clicks or API key." :
-                "Review the capture scope and provider before running.";
+            Label("TaskName", demo ? "Try the demo" : "Ready");
+            Log.Text = demo ? "Type anything, or pick an example above, and press Run. The demo shows a practice plan; nothing is clicked or sent." :
+                "Type what you want and press Run. Glidepath asks before it looks at your screen.";
         }
+    }
+
+    void FinishWelcome() {
+        Get<Border>("Welcome").Visibility = Visibility.Collapsed;
+        settings.Welcomed = true;
+        Save();
+    }
+
+    void OpenKeyPage() {
+        string url;
+        if (KeyPages.TryGetValue(Settings.Vendor(Model), out url))
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
     }
 
     void ForgetKey() {
@@ -265,7 +336,7 @@ sealed class Desktop {
             } catch (InvalidOperationException) { continue; }
         }
         Target.Items.Clear();
-        Target.Items.Add("Primary screen");
+        Target.Items.Add("Whole screen");
         foreach (string name in names) Target.Items.Add(name);
         Target.SelectedIndex = Math.Max(0, Target.Items.IndexOf(selected));
     }
@@ -290,18 +361,23 @@ sealed class Desktop {
 
     void Dictate() {
         if (speech != null) { speech.RecognizeAsyncCancel(); return; }
+        string device = MicState.Problem();
+        if (device != null) { Log.Text = device; return; }
         try {
             speech = new SpeechRecognitionEngine();
             speech.InitialSilenceTimeout = TimeSpan.FromSeconds(15);
             int peak = 0;
-            speech.AudioLevelUpdated += (s,e) => peak = Math.Max(peak, e.AudioLevel);
+            speech.AudioLevelUpdated += (s,e) => { peak = Math.Max(peak, e.AudioLevel); ShowLevel("Level", e.AudioLevel); };
+            speech.SpeechHypothesized += (s,e) => {
+                string heard = e.Result.Text;
+                panel.Dispatcher.BeginInvoke(new Action(() => { if (speech != null) Prompt.Text = heard; }));
+            };
             SpeechInput.Configure(speech);
             speech.SetInputToDefaultAudioDevice();
             speech.RecognizeCompleted += (sender,e) => panel.Dispatcher.BeginInvoke(new Action(() => {
                 if (e.Error != null) Log.Text = e.Error.Message;
                 else if (!e.Cancelled && e.Result != null) Prompt.Text = e.Result.Text;
-                else Log.Text = peak == 0 ? "No microphone signal. Check the mute key and the Windows input device." :
-                    "Sound detected, but Windows could not recognize a phrase. Check the speech language or try again.";
+                else if (!e.Cancelled) Log.Text = Diagnose(peak, peak);
                 EndSpeech();
             }));
             Label("Status", "Listening");
@@ -316,8 +392,90 @@ sealed class Desktop {
     void EndSpeech() {
         if (speech != null) speech.Dispose();
         speech = null;
+        ShowLevel("Level", 0);
         Label("Status", "Ready");
         Prompt.Focus();
+    }
+
+    // Level is Windows' 0-100 audio level; the bar fills its track.
+    void ShowLevel(string bar, double level) {
+        panel.Dispatcher.BeginInvoke(new Action(() => {
+            var fill = Get<Border>(bar);
+            var track = (FrameworkElement)fill.Parent;
+            fill.Width = Math.Max(0, Math.Min(1, level / 100.0)) * track.ActualWidth;
+        }));
+    }
+
+    // recorder: the level the Windows default microphone delivers (0-100);
+    // speech: the level Windows Speech saw (0-100), or -1 when it did not run.
+    static string Diagnose(int recorder, int speech) {
+        string device = MicState.Problem();
+        if (device != null) return device;
+        if (recorder < 2)
+            return "No sound reaches Glidepath from the microphone. Check the mute key, Sound settings > Input (pick the right microphone and speak to see its bar move), and Privacy > Microphone for desktop apps.";
+        if (speech == 0)
+            return "The microphone works (level " + recorder + " of 100), but Windows Speech is listening to another input. Choose OpenAI or Whisper in Continuous voice, or set the microphone in Control Panel > Speech Recognition > Advanced speech options.";
+        if (recorder < 8)
+            return "The microphone is very quiet (level " + recorder + " of 100). Speak closer, or raise the input volume in Sound settings.";
+        return "The microphone works (level " + recorder + " of 100), but Windows Speech could not make out the words. The built-in Windows recognizer is weak with laptop mics: choose OpenAI in Continuous voice for much better transcription, or type.";
+    }
+
+    static int RecorderLevel(byte[] frame) {
+        double energy = 0;
+        for (int i = 0; i + 1 < frame.Length; i += 2) {
+            double sample = BitConverter.ToInt16(frame, i);
+            energy += sample * sample;
+        }
+        double rms = Math.Sqrt(energy * 2 / Math.Max(2, frame.Length));
+        return (int)Math.Min(100, rms / 50);
+    }
+
+    // Listens once with Windows Speech and reports the level and the words heard.
+    void TestMicrophone() {
+        var button = Get<Button>("MicTest");
+        if (micTest != null) { micTest.RecognizeAsyncCancel(); return; }
+        if (speech != null || active != null) { Label("MicTestResult", "Stop the microphone or the running request first."); return; }
+        string device = MicState.Problem();
+        if (device != null) { Label("MicTestResult", device); return; }
+        int peak = 0, recorded = 0;
+        var recorder = new Microphone();
+        try { recorder.Start(frame => { int level = RecorderLevel(frame); recorded = Math.Max(recorded, level); ShowLevel("MicTestLevel", level); }, delegate { }); }
+        catch (InvalidOperationException e) { recorder.Dispose(); Label("MicTestResult", "The microphone could not open: " + e.Message); return; }
+        try {
+            var engine = micTest = new SpeechRecognitionEngine();
+            engine.InitialSilenceTimeout = TimeSpan.FromSeconds(8);
+            engine.BabbleTimeout = TimeSpan.FromSeconds(10);
+            SpeechInput.Configure(engine);
+            engine.SetInputToDefaultAudioDevice();
+            engine.AudioLevelUpdated += (s,e) => peak = Math.Max(peak, e.AudioLevel);
+            engine.SpeechHypothesized += (s,e) => {
+                string heard = e.Result.Text;
+                panel.Dispatcher.BeginInvoke(new Action(() => Label("MicTestResult", "Hearing: " + heard)));
+            };
+            engine.RecognizeCompleted += (s,e) => panel.Dispatcher.BeginInvoke(new Action(() => {
+                string result;
+                if (e.Error != null) result = "The microphone could not start: " + e.Error.Message;
+                else if (e.Cancelled) result = "Test stopped. Microphone level " + recorded + " of 100.";
+                else if (e.Result != null && e.Result.Text.Length > 0)
+                    result = "Heard: \u201c" + e.Result.Text + "\u201d (confidence " + (int)(e.Result.Confidence * 100) + "%, level " + recorded + " of 100)." +
+                        (e.Result.Confidence < 0.6 ? " Low confidence: OpenAI transcription will understand you better." : " Your microphone works.");
+                else result = Diagnose(recorded, peak);
+                recorder.Dispose();
+                Label("MicTestResult", result);
+                ShowLevel("MicTestLevel", 0);
+                button.Content = "Test microphone";
+                engine.Dispose();
+                micTest = null;
+            }));
+            button.Content = "Stop test";
+            Label("MicTestResult", "Listening for 8 seconds. Say a short sentence, like \u201copen the calculator\u201d.");
+            engine.RecognizeAsync(RecognizeMode.Single);
+        } catch (InvalidOperationException e) {
+            recorder.Dispose();
+            Label("MicTestResult", "No usable microphone: " + e.Message);
+            if (micTest != null) { micTest.Dispose(); micTest = null; }
+            button.Content = "Test microphone";
+        }
     }
 
     void Receive(Dictionary<string,object> item) {
@@ -369,13 +527,13 @@ sealed class Desktop {
                 else await Forward(2,frame);
             });
             mic = new Microphone();
-            mic.Start(frame => buddy.Level = gate.Feed(frame), VoiceFailure);
+            mic.Start(frame => { buddy.Level = gate.Feed(frame); ShowLevel("Level", buddy.Level * 100); }, VoiceFailure);
             return;
         }
         var engine = speech = new SpeechRecognitionEngine();
         SpeechInput.Configure(engine);
         engine.SetInputToDefaultAudioDevice();
-        engine.AudioLevelUpdated += (s,e) => buddy.Level = e.AudioLevel / 100.0;
+        engine.AudioLevelUpdated += (s,e) => { buddy.Level = e.AudioLevel / 100.0; ShowLevel("Level", e.AudioLevel); };
         engine.SpeechHypothesized += (s,e) => {
             string phrase = e.Result.Text;
             panel.Dispatcher.BeginInvoke(new Action(() => {
@@ -409,23 +567,24 @@ sealed class Desktop {
     }
 
     bool Confirm(string model, string target, string stt) {
-        if (model == "fake:demo" && mode != "dry-run") { Log.Text = "Demo needs Dry-run. Choose a real model in Settings for this mode."; return false; }
+        if (model == "fake:demo" && mode != "dry-run") { Log.Text = "The demo only works in Preview. To let Glidepath act, pick a real AI in Settings (the gear)."; return false; }
         if (model == "fake:demo" && !live) return true;
-        if (!model.Contains(":")) { Log.Text = "Enter a provider and model in Settings."; return false; }
-        if (mode == "background" && target == null) { Log.Text = "Select an open app for Background."; return false; }
-        string scope = target == null ? "your primary screen" : "the windows of " + target;
+        if (!model.Contains(":")) { Log.Text = "Choose an AI in Settings (the gear) first."; return false; }
+        if (mode == "background" && target == null) { Log.Text = "One app needs an app: pick it in the list under the mode buttons."; return false; }
+        string scope = target == null ? "your whole screen" : "the " + target + " window";
         if (mode == "drive" && !live) return true;
-        string action = mode == "background" ? "Glidepath can click and type in that app." : mode == "drive" ? "Drive will ask for control next." : "Glidepath will not click or type.";
+        string action = mode == "background" ? "Glidepath can click and type in that app." : mode == "drive" ? "Next it asks to use your mouse and keyboard." : "Glidepath will not click or type.";
         string voice = live ? "The microphone stays on until Stop. Each phrase can start a new task. " +
             (stt == null ? "Windows converts speech to text locally." : "Audio goes to " + stt + ".") + "\n\n" : "";
-        string sharing = model == "fake:demo" ? "Use simulated screen and input?" : "Share " + scope + " and your requests with " + model + "?";
+        string sharing = model == "fake:demo" ? "Start the practice demo?" : "Glidepath will look at " + scope + " and send pictures of it, with your request, to " + FriendlyName(model) + ". Continue?";
         return MessageBox.Show(panel, voice + sharing + "\n\n" + action +
-            " Press Esc twice to stop.", "Glidepath · " + mode, MessageBoxButton.OKCancel, MessageBoxImage.Information,
+            " Press Esc twice to stop.", "Glidepath · " + ModeNames[Array.IndexOf(Modes, mode)], MessageBoxButton.OKCancel, MessageBoxImage.Information,
             MessageBoxResult.Cancel) == MessageBoxResult.OK;
     }
 
     void Busy(bool running) {
         Get<StackPanel>("Controls").IsEnabled = !running;
+        Get<WrapPanel>("Examples").Visibility = !running && Prompt.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         Get<Button>("Stop").Visibility = running ? Visibility.Visible : Visibility.Collapsed;
         Get<Button>("History").IsEnabled = !running && settings.History.Count > 0;
         Get<Button>("Options").IsEnabled = !running;
@@ -506,7 +665,7 @@ sealed class Desktop {
     static System.Drawing.Icon TrayIcon() {
         using (var bitmap = new System.Drawing.Bitmap(32, 32))
         using (var g = System.Drawing.Graphics.FromImage(bitmap))
-        using (var accent = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(47, 107, 255))) {
+        using (var accent = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(10, 10, 10))) {
             g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
             g.FillEllipse(accent, 1, 1, 30, 30);
             g.FillPolygon(System.Drawing.Brushes.White, new[] {
@@ -639,6 +798,36 @@ sealed class Desktop {
         return ok ? 0 : 1;
     }
 
+    static int MicCheck() {
+        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        int recorded = 0, speechPeak = 0, frames = 0;
+        string heard = "";
+        app.Dispatcher.BeginInvoke(new Action(async () => {
+            string report;
+            var recorder = new Microphone();
+            var engine = new SpeechRecognitionEngine();
+            try {
+                recorder.Start(frame => { frames++; recorded = Math.Max(recorded, RecorderLevel(frame)); }, delegate { });
+                SpeechInput.Configure(engine);
+                engine.SetInputToDefaultAudioDevice();
+                engine.AudioLevelUpdated += (s,e) => speechPeak = Math.Max(speechPeak, e.AudioLevel);
+                engine.SpeechRecognized += (s,e) => heard += e.Result.Text + " ";
+                engine.RecognizeAsync(RecognizeMode.Multiple);
+                await System.Threading.Tasks.Task.Delay(6000);
+                engine.RecognizeAsyncCancel();
+                report = "device: " + (MicState.Problem() ?? "ok") + Environment.NewLine +
+                    "recorder frames " + frames + ", recorder level " + recorded + Environment.NewLine +
+                    "windows speech level " + speechPeak + ", heard: " + heard.Trim() + Environment.NewLine +
+                    "diagnosis: " + (heard.Length > 0 ? "working" : Diagnose(recorded, speechPeak));
+            } catch (InvalidOperationException e) { report = "error: " + e.Message; }
+            recorder.Dispose();
+            engine.Dispose();
+            File.WriteAllText("mic-check.txt", report);
+            app.Shutdown(0);
+        }));
+        return app.Run();
+    }
+
     static int SettingsTest() {
         string path = TestSettingsPath();
         try {
@@ -676,6 +865,7 @@ sealed class Desktop {
             try { File.WriteAllText("recognition.txt",VoiceTest.Recognize()); return 0; }
             catch (Exception e) { File.WriteAllText("recognition.txt",e.ToString()); return 1; }
         }
+        if (args.Contains("--mic-check")) return MicCheck();
         if (args.Contains("--settings-test")) {
             try { return SettingsTest(); }
             catch (Exception e) { File.WriteAllText("settings-test.txt", e.ToString()); return 1; }

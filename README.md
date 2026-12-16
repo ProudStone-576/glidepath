@@ -13,7 +13,7 @@
 
 Glidepath is an open-source voice and screen agent for Windows. Say or type what you want: it sees your screen, plans the steps and does them, inside one app or across the desktop. It works with any model: Anthropic, OpenAI, Google Gemini, OpenRouter, or a model running on your own PC through Ollama, LM Studio or vLLM.
 
-> **Preview.** Releases are not code-signed yet, so SmartScreen warns on first launch. Start in Dry-run.
+> **Early release.** The installer is not code-signed yet, so Windows SmartScreen warns once: click **More info → Run anyway**. Start in Preview mode.
 
 ## Install
 
@@ -25,13 +25,14 @@ The installer puts in the app, the Windows clients and a private Python runtime 
 
 | | |
 |---|---|
-| **Four modes** | **Dry-run** plans on your real screen and shows where it would act, clicking nothing. **Background** works inside one app while your pointer stays put. **Drive** moves your pointer and types. **Guide** explains and points while you act. |
+| **Four modes** | **Preview** shows the plan on your real screen and clicks nothing. **One app** works inside an app you pick while your mouse stays yours. **Take over** moves your mouse and types. **Teach me** points at each step while you click. |
 | **Any model** | One `vendor:model` string. Keys are saved encrypted with Windows DPAPI for your account. Local models need no key and send nothing off your PC. |
 | **Warm planner** | The planner starts as soon as you pick a model and stays warm, so a request on a warm planner runs in about 0.4 s from Run to the last step of the offline demo. |
 | **Live voice** | Keeps listening and starts a task for each phrase. Windows Speech or local Whisper keep audio on your PC. OpenAI transcription is optional. |
 | **On-screen companion** | A click-through marker flies to where Glidepath is about to act and shows its replies. |
 | **Safety** | Asks before sending, deleting, paying or entering credentials. Esc twice stops everything. Touching the mouse or keyboard pauses Drive. |
 | **History** | The last 50 requests with result and duration. Turn it off and it is cleared. |
+| **Easy for everyone** | A welcome guide on first launch, one-click example requests, plain-language settings with a "Where do I get a key?" link, and a microphone test that tells you exactly what is wrong (muted, too quiet, or not understood). |
 | **Fits Windows** | Light and dark theme that follows Windows, a tray menu with Stop, a notification when a hidden request finishes, one instance. |
 
 ## Keyboard
@@ -41,7 +42,7 @@ The installer puts in the app, the Windows clients and a private Python runtime 
 | `Ctrl + Space` | Show or hide Glidepath from anywhere |
 | `Enter` | Run the request |
 | `Up` (empty box) | Recall the last request |
-| `Ctrl + 1` … `Ctrl + 4` | Dry-run, Background, Drive, Guide |
+| `Ctrl + 1` … `Ctrl + 4` | Preview, One app, Take over, Teach me |
 | `Ctrl + L` | Start live voice |
 | `Ctrl + ,` | Settings |
 | `Esc` | Hide to the tray (when idle) |

@@ -9,7 +9,7 @@ sealed class Companion : Window {
     [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr window, int index);
     [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr window, int index, int value);
     [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr window, uint affinity);
-    static readonly Brush Accent = Frozen(Color.FromRgb(47, 107, 255));
+    static readonly Brush Accent = Frozen(Color.FromRgb(17, 17, 17));
     readonly Stopwatch time = Stopwatch.StartNew();
     readonly Geometry drop = Geometry.Parse("M0,0 L17,4 C30,9 24,28 11,23 Q6,22 4,15 Z");
     readonly Point[] trail = new Point[12];
