@@ -71,7 +71,8 @@ sealed class Session : IDisposable {
         var process = client = Process.Start(host);
         pipe = process.StandardInput.BaseStream;
         var diagnostics = process.StandardError.ReadToEndAsync();
-        var hello = new { mode, model, target, pid = request.ProcessId, demo, live = request.Text == null, url = brain.Url };
+        var hello = new { mode, model, target, pid = request.ProcessId, demo, live = request.Text == null,
+            url = brain.Url, owner = mode == "drive" ? brain.Owner : null };
         await Write(Encoding.UTF8.GetBytes(json.Serialize(hello)));
         await Read(process.StandardOutput, request.Text);
         stop.Token.ThrowIfCancellationRequested();
@@ -90,7 +91,11 @@ sealed class Session : IDisposable {
         stop.Cancel();
         // Closing the pipe asks the host to stop and release any held keys;
         // killing it covers a host that is stuck in a modal prompt.
-        if (pipe != null) { try { pipe.Dispose(); } catch (IOException) { } pipe = null; }
+        if (pipe != null) {
+            try { pipe.Dispose(); }
+            catch (IOException error) { Trace.TraceWarning("Desktop pipe closed during Stop: " + error.Message); }
+            pipe = null;
+        }
         var host = client;
         client = null;
         if (host != null) Task.Run(() => {

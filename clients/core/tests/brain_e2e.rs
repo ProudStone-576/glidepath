@@ -48,6 +48,11 @@ fn repo() -> PathBuf {
 }
 
 fn brain() -> Option<FakeBrain> {
+    brain_with_owner(None)
+}
+
+/// The brain as the desktop app starts it: with the app's owner token.
+fn brain_with_owner(owner: Option<&str>) -> Option<FakeBrain> {
     let Ok(python) = std::env::var("GLIDEPATH_PYTHON") else {
         eprintln!("skipped: set GLIDEPATH_PYTHON to a Python with the brain installed");
         return None;
@@ -55,7 +60,11 @@ fn brain() -> Option<FakeBrain> {
     let root = repo();
     let data = root.join(".scratch/fake-brain");
     std::fs::create_dir_all(&data).unwrap();
-    let mut child = Command::new(python)
+    let mut command = Command::new(python);
+    if let Some(token) = owner {
+        command.env("GLIDEPATH_OWNER_TOKEN", token);
+    }
+    let mut child = command
         .arg(root.join("clients/scripts/fake_brain.py"))
         .arg("--data-dir")
         .arg(&data)
@@ -260,4 +269,55 @@ fn private_background_demo_with_the_real_brain_stays_on_the_target() {
     assert!(posted.iter().all(|(m, _)| *m == Mode::Background));
     assert!(h.ax_reads.borrow().iter().all(|r| *r == APP));
     assert!(!c.log.iter().any(|l| l.starts_with("brain error")), "{:?}", c.log);
+}
+
+/// Take over (Drive) is granted only to the app that started the brain: a
+/// session that presents its owner token gets Drive, any other is refused.
+#[test]
+fn drive_is_granted_only_with_the_owner_token_of_the_app_that_started_the_brain() {
+    let token = "o".repeat(44);
+    let Some(b) = brain_with_owner(Some(&token)) else {
+        return;
+    };
+    let mut cfg = ClientConfig::new("glidepath-test/0.1");
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+
+    let (backends, h) = fakes::backends(None);
+    let t = WsTransport::connect(&b.url, Duration::from_secs(5)).unwrap();
+    let mut stranger = Client::new(cfg.clone(), t, backends);
+    assert!(
+        stranger.start(Duration::from_secs(5)).is_err(),
+        "Drive without the owner token is refused"
+    );
+
+    let (backends, _) = fakes::backends(None);
+    let t = WsTransport::connect(&b.url, Duration::from_secs(5)).unwrap();
+    let mut wrong = Client::new(cfg.clone(), t, backends);
+    assert!(
+        wrong
+            .start_with_owner(Duration::from_secs(5), Some(&"x".repeat(44)))
+            .is_err(),
+        "a wrong token is refused"
+    );
+
+    let (backends, _) = fakes::backends(None);
+    let t = WsTransport::connect(&b.url, Duration::from_secs(5)).unwrap();
+    let mut app = Client::new(cfg, t, backends);
+    let created = app.start_with_owner(Duration::from_secs(5), Some(&token)).unwrap();
+    assert_eq!(created.brain, "glidepath/0.2");
+    // The session is in Drive: a request reaches the planner, and the scripted
+    // demo planner then declines to act outside dry-run, by design.
+    app.capture_once().unwrap();
+    app.send_text("write a shopping list for the week").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut refusal = None;
+    while Instant::now() < deadline && refusal.is_none() {
+        if let Some(BrainEvent::Error(e)) = app.pump(Duration::from_millis(100)).unwrap() {
+            refusal = Some(e);
+        }
+    }
+    let refusal = refusal.expect("the planner answered the Drive request");
+    assert_eq!(refusal.code, "dry_run_only", "{refusal:?}");
+    assert!(h.posted.borrow().is_empty(), "nothing was clicked or typed");
 }

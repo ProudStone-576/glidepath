@@ -455,3 +455,39 @@ fn drive_fixture_click_type_click() {
     );
     assert!(input.held().is_empty());
 }
+
+/// `open "Notepad"` in Take over starts Notepad through the Windows shell, by
+/// name only; a path or command line is refused before anything starts.
+#[test]
+fn open_starts_an_app_by_name_and_refuses_command_lines() {
+    if !enabled() {
+        return;
+    }
+    let count = || {
+        let out = std::process::Command::new("tasklist")
+            .args(["/FI", "IMAGENAME eq notepad.exe", "/NH"])
+            .output()
+            .expect("tasklist");
+        String::from_utf8_lossy(&out.stdout)
+            .to_lowercase()
+            .matches("notepad.exe")
+            .count()
+    };
+    let before = count();
+    assert!(glidepath_windows::win::launch::open(r"C:\Windows\System32\cmd.exe").is_err());
+    assert!(glidepath_windows::win::launch::open("cmd /c echo hi").is_err());
+    assert_eq!(count(), before, "nothing started for refused names");
+    assert_eq!(glidepath_windows::win::launch::open("Notepad").unwrap(), "shell");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while count() <= before && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    assert!(count() > before, "Notepad started");
+    let _ = std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-Command",
+            "Get-Process notepad | Sort-Object StartTime | Select-Object -Last 1 | Stop-Process",
+        ])
+        .status();
+}

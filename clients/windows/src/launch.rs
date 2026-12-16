@@ -1,0 +1,145 @@
+//! What `open "..."` may start on Windows. OS-neutral, tested on any OS; the
+//! Win32 side is `win::launch`.
+//!
+//! Only two shapes are accepted: an http, https or mailto link (the brain has
+//! already checked it), or a plain app name that Windows resolves itself, the
+//! way the Run box does (App Paths, then Start menu shortcuts). Paths,
+//! arguments, other schemes and anything with quotes or separators are
+//! refused, so `open` can never run an arbitrary file or command line.
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Launch {
+    /// A web or mail link for the default browser or mail app.
+    Link(String),
+    /// An app name without `.exe`, lower case: `chrome`, `notepad`.
+    App(String),
+}
+
+pub const REFUSED: &str = "bad_command: open takes an app name or a web link";
+
+/// Common display names to the executable Windows registers them under.
+const ALIASES: &[(&str, &str)] = &[
+    ("google chrome", "chrome"),
+    ("chrome browser", "chrome"),
+    ("microsoft edge", "msedge"),
+    ("edge", "msedge"),
+    ("mozilla firefox", "firefox"),
+    ("firefox browser", "firefox"),
+    ("file explorer", "explorer"),
+    ("windows explorer", "explorer"),
+    ("files", "explorer"),
+    ("calculator", "calc"),
+    ("paint", "mspaint"),
+    ("microsoft paint", "mspaint"),
+    ("word", "winword"),
+    ("microsoft word", "winword"),
+    ("excel", "excel"),
+    ("microsoft excel", "excel"),
+    ("powerpoint", "powerpnt"),
+    ("microsoft powerpoint", "powerpnt"),
+    ("outlook", "outlook"),
+    ("notepad", "notepad"),
+    ("visual studio code", "code"),
+    ("vs code", "code"),
+    ("vscode", "code"),
+];
+
+pub fn parse(name: &str) -> Result<Launch, String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().any(|c| c.is_control()) {
+        return Err(REFUSED.into());
+    }
+    let lower = name.to_ascii_lowercase();
+    if ["http://", "https://", "mailto:"].iter().any(|p| lower.starts_with(p)) {
+        if name
+            .chars()
+            .any(|c| c.is_whitespace() || c == '"' || c == '<' || c == '>')
+        {
+            return Err(REFUSED.into());
+        }
+        return Ok(Launch::Link(name.to_string()));
+    }
+    if name
+        .chars()
+        .any(|c| matches!(c, ':' | '\\' | '/' | '"' | '%' | '&' | '|' | '<' | '>' | '^'))
+    {
+        return Err(REFUSED.into());
+    }
+    let words = lower.split_whitespace().collect::<Vec<_>>().join(" ");
+    let app = words.strip_suffix(".exe").unwrap_or(&words).trim().to_string();
+    if app.is_empty() || app.len() > 64 {
+        return Err(REFUSED.into());
+    }
+    let app = ALIASES
+        .iter()
+        .find(|(alias, _)| *alias == app)
+        .map_or(app, |(_, exe)| (*exe).to_string());
+    Ok(Launch::App(app))
+}
+
+/// The best Start menu shortcut for `app` among `stems` (file names without
+/// `.lnk`, any case): an exact name first, then the shortest name holding it.
+pub fn best_shortcut<'a>(app: &str, stems: &'a [String]) -> Option<&'a String> {
+    let want = app.to_lowercase();
+    let lower = |s: &String| s.to_lowercase();
+    stems.iter().find(|s| lower(s) == want).or_else(|| {
+        stems
+            .iter()
+            .filter(|s| lower(s).contains(&want) && !lower(s).contains("uninstall"))
+            .min_by_key(|s| s.len())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_open_in_the_browser_as_given() {
+        assert_eq!(
+            parse("https://youtube.com").unwrap(),
+            Launch::Link("https://youtube.com".into())
+        );
+        assert_eq!(parse(" mailto:a@b.co ").unwrap(), Launch::Link("mailto:a@b.co".into()));
+        assert!(parse("https://a.com/x y").is_err());
+    }
+
+    #[test]
+    fn app_names_become_what_windows_registers() {
+        assert_eq!(parse("Google Chrome").unwrap(), Launch::App("chrome".into()));
+        assert_eq!(parse("Firefox").unwrap(), Launch::App("firefox".into()));
+        assert_eq!(parse("notepad.exe").unwrap(), Launch::App("notepad".into()));
+        assert_eq!(parse("Microsoft  Edge").unwrap(), Launch::App("msedge".into()));
+        assert_eq!(parse("Spotify").unwrap(), Launch::App("spotify".into()));
+    }
+
+    #[test]
+    fn paths_arguments_and_other_schemes_are_refused() {
+        for bad in [
+            r"C:\Windows\System32\cmd.exe",
+            "cmd /c del x",
+            "ms-settings:display",
+            "file:///C:/x",
+            "javascript:alert(1)",
+            "\\\\server\\share",
+            "a & b",
+            "notepad\"x",
+            "%APPDATA%",
+            "",
+            "   ",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn shortcuts_prefer_the_exact_name_and_skip_uninstallers() {
+        let stems: Vec<String> = ["Uninstall Spotify", "Spotify Helper", "Spotify", "Zoom"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(best_shortcut("spotify", &stems).unwrap(), "Spotify");
+        let stems: Vec<String> = ["Uninstall Zoom", "Zoom Workplace"].map(String::from).to_vec();
+        assert_eq!(best_shortcut("zoom", &stems).unwrap(), "Zoom Workplace");
+        assert!(best_shortcut("photoshop", &stems).is_none());
+    }
+}

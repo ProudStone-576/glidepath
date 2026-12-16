@@ -139,6 +139,11 @@ impl<T: Transport> Client<T> {
 
     /// Send `session.create` and wait for `session.created`.
     pub fn start(&mut self, timeout: Duration) -> Result<SessionCreated, String> {
+        self.start_with_owner(timeout, None)
+    }
+
+    /// Only the desktop process that launched this planner can attest to user consent.
+    pub fn start_with_owner(&mut self, timeout: Duration, owner: Option<&str>) -> Result<SessionCreated, String> {
         let mut modes = vec![Mode::DryRun];
         if self.cfg.mode != Mode::DryRun {
             modes.push(self.cfg.mode);
@@ -174,7 +179,13 @@ impl<T: Transport> Client<T> {
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
             platform: self.cfg.platform.clone(),
         };
-        self.send(ev::SESSION_CREATE, &create)?;
+        if let Some(token) = owner {
+            let mut data = serde_json::to_value(create).map_err(|e| e.to_string())?;
+            data["owner_token"] = json!(token);
+            self.send(ev::SESSION_CREATE, &data)?;
+        } else {
+            self.send(ev::SESSION_CREATE, &create)?;
+        }
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
             if let Some(BrainEvent::SessionCreated(c)) = self.pump(deadline - Instant::now())? {
@@ -563,9 +574,9 @@ impl<T: Transport> Client<T> {
     }
 
     /// `open "name"`: no input events. A session with a target app opens only
-    /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; the clients
-    /// have no launcher yet, so acting says so instead of acknowledging it.
-    fn open(&self, name: &str) -> Result<Value, String> {
+    /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; otherwise the
+    /// input backend starts it (or says it has no launcher).
+    fn open(&mut self, name: &str) -> Result<Value, String> {
         let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
         if let CaptureScope::Private { name: target, .. } = &self.cfg.scope
             && app(name) != app(target)
@@ -575,7 +586,8 @@ impl<T: Transport> Client<T> {
         if self.cfg.mode == Mode::DryRun {
             return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
         }
-        Err("bad_command: this client cannot open apps or folders yet".into())
+        let via = self.b.input.open(name)?;
+        Ok(json!({ "via": via }))
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {

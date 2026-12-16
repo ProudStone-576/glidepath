@@ -81,6 +81,12 @@ pub trait Input {
     fn let_go(&mut self) -> Result<Vec<String>, String> {
         self.release_all()
     }
+    /// `open "name"` outside dry-run: start an app by name, or open an http,
+    /// https or mailto link the brain has checked. Returns `observed.via`.
+    /// Backends without a launcher say so.
+    fn open(&mut self, _name: &str) -> Result<&'static str, String> {
+        Err("bad_command: this client cannot open apps or folders yet".into())
+    }
 }
 
 /// Every OS seam a client needs, boxed so the session is OS-neutral.

@@ -21,12 +21,16 @@ sealed class Brain : IDisposable {
     readonly Task listening;
     bool disposed;
     public readonly int Port;
+    internal readonly string Owner;
 
     Brain(string model, string key, string transcriber) {
         this.model = model;
         this.key = key ?? "";
         this.transcriber = transcriber;
         Port = AvailablePort();
+        var bytes = new byte[32];
+        using (var rng = System.Security.Cryptography.RandomNumberGenerator.Create()) rng.GetBytes(bytes);
+        Owner = Convert.ToBase64String(bytes);
         var start = Command(@"brain\python\python.exe",
             "-I -B -m glidepath.cli serve --decider local --port " + Port + " --provider " + Quote(model));
         if (transcriber != null) start.Arguments += " --stt " + Quote(transcriber);
@@ -34,6 +38,7 @@ sealed class Brain : IDisposable {
         // The brain exits when this stdin closes, so it never outlives the panel.
         start.RedirectStandardInput = true;
         start.EnvironmentVariables["GLIDEPATH_EXIT_WITH_APP"] = "1";
+        start.EnvironmentVariables["GLIDEPATH_OWNER_TOKEN"] = Owner;
         process = new Process { StartInfo = start, EnableRaisingEvents = true };
         process.OutputDataReceived += (s, e) => Remember(e.Data);
         process.ErrorDataReceived += (s, e) => Remember(e.Data);

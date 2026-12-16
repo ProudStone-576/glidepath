@@ -192,7 +192,17 @@ mod host {
         if stop.load(Ordering::Acquire) {
             return Ok(());
         }
-        client.start(Duration::from_secs(5))?;
+        let owner = if client.cfg.mode == Mode::Drive {
+            Some(
+                config["owner"]
+                    .as_str()
+                    .filter(|s| s.len() >= 32)
+                    .ok_or("Drive needs the matching Glidepath desktop app and host.")?,
+            )
+        } else {
+            None
+        };
+        client.start_with_owner(Duration::from_secs(5), owner)?;
         if !client.capture_once()? {
             return Err("No initial frame available.".into());
         }

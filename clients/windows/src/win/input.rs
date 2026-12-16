@@ -275,6 +275,10 @@ impl Input for WinInput {
         "win32"
     }
 
+    fn open(&mut self, name: &str) -> Result<&'static str, String> {
+        super::launch::open(name)
+    }
+
     fn post(
         &mut self,
         events: &[PlannedEvent],
