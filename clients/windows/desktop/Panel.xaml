@@ -1,0 +1,80 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="Glidepath" Width="440" SizeToContent="Height" WindowStyle="None" AllowsTransparency="True" Background="Transparent" ResizeMode="NoResize" WindowStartupLocation="CenterScreen" FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="14" Foreground="{DynamicResource Ink}">
+<Window.Resources>
+ <Style TargetType="Button">
+  <Setter Property="Background" Value="{DynamicResource Selected}"/><Setter Property="Foreground" Value="{DynamicResource Ink}"/><Setter Property="Padding" Value="10,5"/><Setter Property="Cursor" Value="Hand"/>
+  <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+   <Border Background="{TemplateBinding Background}" CornerRadius="8" Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+   <ControlTemplate.Triggers>
+    <Trigger Property="IsMouseOver" Value="True"><Setter Property="Opacity" Value=".72"/></Trigger>
+    <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".45"/></Trigger>
+   </ControlTemplate.Triggers>
+  </ControlTemplate></Setter.Value></Setter>
+ </Style>
+ <Style TargetType="TextBlock"><Setter Property="VerticalAlignment" Value="Center"/></Style>
+ <Style TargetType="TextBox"><Setter Property="Padding" Value="6,5"/><Setter Property="BorderBrush" Value="{DynamicResource Edge}"/><Setter Property="Foreground" Value="{DynamicResource Ink}"/><Setter Property="CaretBrush" Value="{DynamicResource Ink}"/></Style>
+</Window.Resources>
+<Border Margin="10" Background="{DynamicResource Surface}" CornerRadius="16" BorderBrush="{DynamicResource Edge}" BorderThickness="1">
+<Border.Effect><DropShadowEffect BlurRadius="16" ShadowDepth="2" Opacity=".2"/></Border.Effect>
+<ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Margin="16,12,16,14">
+ <DockPanel Name="Header" Background="Transparent" Margin="0,0,0,13">
+  <Path Fill="{DynamicResource Accent}" Data="M0,9 L20,0 L14,20 L10,12 Z M10,12 L20,0" Stroke="{DynamicResource Accent}" StrokeThickness="1" StrokeLineJoin="Round" VerticalAlignment="Center"/>
+  <TextBlock Text="Glidepath" FontSize="16" FontWeight="SemiBold" Margin="9,0"/>
+  <Button DockPanel.Dock="Right" Name="Close" Content="✕" ToolTip="Exit Glidepath" Padding="6,4" Background="Transparent"/>
+  <Button DockPanel.Dock="Right" Name="Options" Content="⚙" FontSize="18" Padding="7,1" ToolTip="Settings (Ctrl+,)" Background="Transparent"/>
+  <Button DockPanel.Dock="Right" Name="Hide" Content="−" ToolTip="Hide to tray (Esc)" Padding="6,4" Background="Transparent"/>
+  <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"><Ellipse Name="Dot" Fill="{DynamicResource Success}" Width="7" Height="7"/><TextBlock Name="Status" Margin="6,0,8,0" Foreground="{DynamicResource Muted}" Text="Ready"/></StackPanel>
+ </DockPanel>
+ <StackPanel Name="Controls">
+ <Border Name="Settings" Visibility="Collapsed" Background="{DynamicResource Card}" CornerRadius="10" Padding="12" Margin="0,0,0,12">
+  <StackPanel>
+   <TextBlock Text="Planner model" FontWeight="SemiBold"/>
+   <ComboBox Name="Provider" IsEditable="True" Margin="0,6" Padding="6"/>
+   <TextBlock Name="ModelHint" Text="vendor:model, or pick a preset." TextWrapping="Wrap" Foreground="{DynamicResource Muted}" FontSize="12.5"/>
+   <DockPanel Margin="0,8,0,0">
+    <Button DockPanel.Dock="Right" Name="ForgetKey" Content="Forget" Padding="9,5" Margin="6,0,0,0" ToolTip="Delete the saved key for this vendor"/>
+    <PasswordBox Name="Key" Padding="6" ToolTip="API key for this vendor. Saved encrypted for your Windows account."/>
+   </DockPanel>
+   <TextBlock Name="KeyHint" Margin="0,4,0,0" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" FontSize="12.5"/>
+   <TextBlock Text="Continuous voice" FontWeight="SemiBold" Margin="0,10,0,0"/>
+   <ComboBox Name="SpeechSource" SelectedIndex="0" Margin="0,5,0,0" Padding="6">
+    <ComboBoxItem Content="Windows Speech · local recognition"/>
+    <ComboBoxItem Content="Whisper · local server"/>
+    <ComboBoxItem Content="OpenAI · send audio for transcription"/>
+   </ComboBox>
+   <CheckBox Name="KeepHistory" Margin="0,10,0,0" Foreground="{DynamicResource Ink}" Content="Keep request history on this PC"/>
+  </StackPanel>
+ </Border>
+ <Border Background="{DynamicResource Card}" BorderBrush="{DynamicResource Edge}" BorderThickness="1" Padding="6" CornerRadius="12">
+  <DockPanel>
+   <Button Name="Mic" Padding="0" Background="Transparent" ToolTip="Dictate a request with Windows Speech">
+    <Border CornerRadius="18" BorderBrush="{DynamicResource Accent}" BorderThickness="1.4" Width="34" Height="34"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE720;" HorizontalAlignment="Center" Foreground="{DynamicResource Accent}" FontSize="17"/></Border>
+   </Button>
+   <Button DockPanel.Dock="Right" Name="Run" Content="Run ↵" Background="{DynamicResource Accent}" Foreground="White" FontWeight="SemiBold"/>
+   <Grid Margin="6,0"><TextBlock Name="Hint" Text="Ask Glidepath to do something" Margin="4,0" Foreground="{DynamicResource Muted}" IsHitTestVisible="False"/><TextBox Name="Prompt" Padding="3,0" VerticalContentAlignment="Center" Background="Transparent" BorderThickness="0" FontSize="15"/></Grid>
+  </DockPanel>
+ </Border>
+ <Border Background="{DynamicResource Card}" CornerRadius="9" Padding="3" Margin="0,12,0,7">
+  <UniformGrid Rows="1"><Button Name="Dry" Content="Dry-run" ToolTip="Ctrl+1"/><Button Name="BackgroundMode" Content="Background" Padding="1,5" ToolTip="Ctrl+2"/><Button Name="Drive" Content="Drive" ToolTip="Ctrl+3"/><Button Name="Guide" Content="Guide" ToolTip="Ctrl+4"/></UniformGrid>
+ </Border>
+ <TextBlock Name="Description" Foreground="{DynamicResource Muted}" TextWrapping="Wrap"/>
+ <ComboBox Name="Target" Padding="7" Margin="0,10,0,0" ToolTip="Choose an open app for private capture"/>
+ <Button Name="Live" Background="{DynamicResource AccentSoft}" Foreground="{DynamicResource AccentInk}" Content="●   Start live voice" FontWeight="SemiBold" Margin="0,10,0,0" Padding="10,7" ToolTip="Ctrl+L"/>
+ </StackPanel>
+ <Separator Margin="-16,14,-16,12" Background="{DynamicResource Edge}"/>
+ <DockPanel Margin="0,0,0,8"><TextBlock Text="Now" FontWeight="SemiBold" Foreground="{DynamicResource Muted}"/><TextBlock Name="Model" HorizontalAlignment="Right" MaxWidth="320" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Muted}" FontSize="13"/></DockPanel>
+ <Border Background="{DynamicResource Card}" CornerRadius="11" Padding="12">
+  <StackPanel>
+   <DockPanel><Button Name="Stop" Visibility="Collapsed" Content="■  Stop" Foreground="{DynamicResource Danger}" DockPanel.Dock="Right"/><Button Name="Copy" Content="Copy" DockPanel.Dock="Right" Padding="8,4" Margin="6,0,0,0" Background="Transparent" Foreground="{DynamicResource Muted}" ToolTip="Copy this log"/><TextBlock Name="Time" DockPanel.Dock="Right" Margin="8,0" Foreground="{DynamicResource Muted}"/><TextBlock Name="TaskName" Text="Try a demo" FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/></DockPanel>
+   <TextBox Name="Log" Background="Transparent" IsReadOnly="True" BorderThickness="0" TextWrapping="Wrap" MaxHeight="200" VerticalScrollBarVisibility="Auto" Padding="0" Margin="0,7,0,0" Foreground="{DynamicResource Muted}" FontFamily="Cascadia Mono, Consolas" FontSize="12.5"/>
+  </StackPanel>
+ </Border>
+ <DockPanel Margin="0,9,0,-4"><Button Name="History" Content="History" Padding="0,4" Background="Transparent" Foreground="{DynamicResource Muted}" ToolTip="Recent requests (Up arrow recalls the last one)"/><TextBlock Name="Shortcut" Text="Ctrl + Space to show Glidepath" HorizontalAlignment="Right" Foreground="{DynamicResource Muted}" FontSize="12"/></DockPanel>
+ <ListBox Name="Recent" Visibility="Collapsed" MaxHeight="160" BorderThickness="0" Background="Transparent" Foreground="{DynamicResource Ink}">
+  <ListBox.ItemTemplate><DataTemplate>
+   <DockPanel Margin="0,2">
+    <TextBlock DockPanel.Dock="Right" Text="{Binding Outcome}" Foreground="{DynamicResource Muted}" FontSize="12" Margin="8,0,0,0"/>
+    <TextBlock Text="{Binding Text}" TextTrimming="CharacterEllipsis"/>
+   </DockPanel>
+  </DataTemplate></ListBox.ItemTemplate>
+ </ListBox>
+</StackPanel></ScrollViewer></Border></Window>

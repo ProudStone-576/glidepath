@@ -1,0 +1,83 @@
+<!--
+  Glidepath for Windows: the desktop app (Glidepath.exe), the client binaries
+  and the bundled brain (python.org's signed embeddable CPython with the brain
+  and its pinned dependencies). WiX
+  Toolset 5 and its UI extension, built by build-msi.ps1, which stages the
+  files and passes the three variables below.
+  Per-machine install into Program Files; bin\ goes on PATH. The Start menu
+  entry "Glidepath" opens the desktop app; "Glidepath Console" runs
+  glidepath.cmd, which starts the brain and asks for tasks in a terminal. The installer shows the license, progress, and a last page that says
+  where Glidepath went and how to start it. Apps and features lists it.
+
+  Built on the public msi job, which also installs it, checks the Start menu
+  entry and the Apps and features entry, and removes it (check-msi.ps1).
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package
+      Name="Glidepath"
+      Manufacturer="Glidepath"
+      Version="$(var.Version)"
+      UpgradeCode="DA169B0F-000D-40BB-A7AD-B6CE948B2721"
+      Scope="perMachine"
+      Compressed="yes">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Glidepath is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <!-- Apps and features: links. No Modify button (there is one feature):
+         WixUI_Minimal below sets ARPNOMODIFY itself, and setting it here too
+         fails the build (WIX0091, duplicate property). -->
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/ProudStone-576/glidepath" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/ProudStone-576/glidepath/issues" />
+    <Icon Id="Glidepath.ico" SourceFile="$(var.StageDir)\Glidepath.exe" />
+    <Property Id="ARPPRODUCTICON" Value="Glidepath.ico" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Glidepath" />
+    </StandardDirectory>
+
+    <!-- Everything build-msi.ps1 staged: Glidepath.exe, bin\, brain\, glidepath.cmd, glidepath-brain.cmd, LICENSE.txt. -->
+    <ComponentGroup Id="Staged" Directory="INSTALLFOLDER">
+      <Files Include="$(var.StageDir)\**" />
+    </ComponentGroup>
+
+    <Component Id="PathEntry" Directory="INSTALLFOLDER" Guid="0A703FEE-22B5-4AC3-BFB3-26E5BCE83113">
+      <Environment Id="GlidepathPath" Name="PATH" Value="[INSTALLFOLDER]bin" Permanent="no" Part="last" Action="set" System="yes" />
+    </Component>
+
+    <!-- The Start menu entry, for all users (ProgramMenuFolder is the common
+         Start menu in a per-machine install). cmd.exe runs the launcher, so
+         no new program ships for it. A shortcut's component needs a registry
+         key path under HKCU (ICE43), as in WiX's own Start menu example. -->
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenuEntry" Guid="13310B21-B9DE-4A3C-AB50-7EB37DBDA920">
+        <Shortcut Id="GlidepathStart"
+                  Name="Glidepath"
+                  Description="Talk to your PC. It clicks."
+                  Target="[INSTALLFOLDER]Glidepath.exe"
+                  WorkingDirectory="INSTALLFOLDER" />
+        <Shortcut Id="GlidepathConsole"
+                  Name="Glidepath Console"
+                  Description="Start the Glidepath brain and give it tasks in a terminal"
+                  Target="[INSTALLFOLDER]glidepath.cmd"
+                  WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKCU" Key="Software\Glidepath" Name="StartMenuEntry" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="Glidepath" Level="1">
+      <ComponentGroupRef Id="Staged" />
+      <ComponentRef Id="PathEntry" />
+      <ComponentRef Id="StartMenuEntry" />
+    </Feature>
+
+    <!-- License, progress and a last page. The last page names the folder,
+         set at run time so [INSTALLFOLDER] is the real one. -->
+    <ui:WixUI Id="WixUI_Minimal" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+    <SetProperty Id="WIXUI_EXITDIALOGOPTIONALTEXT"
+                 Value="Glidepath is installed in [INSTALLFOLDER]. Start it from the Start menu: Glidepath."
+                 After="CostFinalize"
+                 Sequence="ui" />
+  </Package>
+</Wix>

@@ -1,0 +1,8 @@
+{
+  "about": "Models that passed the Glidepath benchmark (item 395). glidepath models marks them 'tested with Glidepath'. Add an id only after it passes the benchmark.",
+  "updated": "2026-12-15",
+  "models": {
+    "openrouter": [],
+    "vercel": []
+  }
+}
