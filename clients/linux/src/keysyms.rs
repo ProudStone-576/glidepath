@@ -95,11 +95,13 @@ pub fn x_button(b: Button) -> u8 {
 /// Scroll clicks as X buttons: one press and release per unit.
 pub fn scroll_buttons(dx: i64, dy: i64) -> Vec<(u8, u32)> {
     let mut out = Vec::new();
+    // Wheel lines from the plan (PlannedEvent::Scroll): negative dy is down
+    // (X button 5), negative dx is right (button 7).
     if dy != 0 {
-        out.push((if dy < 0 { 4 } else { 5 }, dy.unsigned_abs().min(100) as u32));
+        out.push((if dy < 0 { 5 } else { 4 }, dy.unsigned_abs().min(100) as u32));
     }
     if dx != 0 {
-        out.push((if dx < 0 { 6 } else { 7 }, dx.unsigned_abs().min(100) as u32));
+        out.push((if dx < 0 { 7 } else { 6 }, dx.unsigned_abs().min(100) as u32));
     }
     out
 }
@@ -131,8 +133,8 @@ mod tests {
         assert_eq!(char_keysym('é'), Some(0xe9));
         assert_eq!(char_keysym('€'), Some(0x0100_20ac));
         assert_eq!(char_keysym('\u{7}'), None);
-        assert_eq!(scroll_buttons(0, -3), vec![(4, 3)]);
-        assert_eq!(scroll_buttons(2, 1), vec![(5, 1), (7, 2)]);
+        assert_eq!(scroll_buttons(0, -3), vec![(5, 3)], "negative is down");
+        assert_eq!(scroll_buttons(2, 1), vec![(4, 1), (6, 2)], "positive is up and left");
         assert_eq!(x_button(Button::Right), 3);
         assert_eq!(evdev_button(Button::Left), 0x110);
         assert!(MODIFIERS.contains(&keysym("ctrl").unwrap()));

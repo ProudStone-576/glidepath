@@ -41,6 +41,8 @@ pub enum PlannedEvent {
     MouseUp {
         button: Button,
     },
+    /// Wheel lines, as the brain's Python client sends them (CGEvent units):
+    /// negative `dy` scrolls down, negative `dx` scrolls right.
     Scroll {
         dx: i64,
         dy: i64,
@@ -192,7 +194,13 @@ pub fn plan(line: &Line, map: &Mapping) -> Result<Vec<PlannedEvent>, String> {
             at(*x2, *y2)?,
             MouseUp { button: Button::Left },
         ],
-        Line::Scroll { x, y, dx, dy } => vec![at(*x, *y)?, Scroll { dx: *dx, dy: *dy }],
+        Line::Scroll { x, y, dx, dy } => vec![
+            at(*x, *y)?,
+            Scroll {
+                dx: scroll_lines(*dx),
+                dy: scroll_lines(*dy),
+            },
+        ],
         Line::Type { text } => vec![Unicode { text: text.clone() }],
         Line::Press { keys } => keys
             .iter()
@@ -218,8 +226,39 @@ pub fn plan(line: &Line, map: &Mapping) -> Result<Vec<PlannedEvent>, String> {
     })
 }
 
+/// Pixels per wheel line in the screenshot space the model sees.
+pub const SCROLL_PX_PER_LINE: f64 = 40.0;
+
+/// A `scroll` line's pixel delta (positive dy: the page moves on, scroll
+/// down) as wheel lines: Python's `-round(d / 40)` (ties to even), with a
+/// small non-zero delta stepping one line, as `act/events.py` does.
+pub fn scroll_lines(pixels: i64) -> i64 {
+    if pixels == 0 {
+        return 0;
+    }
+    match -((pixels as f64) / SCROLL_PX_PER_LINE).round_ties_even() as i64 {
+        0 if pixels > 0 => -1,
+        0 => 1,
+        n => n,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn scroll_pixels_become_wheel_lines_like_the_python_client() {
+        // One notch of the instant "scroll down" is 120 px: 3 lines down.
+        assert_eq!(scroll_lines(120), -3);
+        assert_eq!(scroll_lines(-120), 3);
+        assert_eq!(scroll_lines(816), -20, "a page of an 960 px frame");
+        assert_eq!(scroll_lines(10), -1, "a small delta still moves one line");
+        assert_eq!(scroll_lines(-10), 1);
+        assert_eq!(scroll_lines(20), -1, "ties to even, then the one-line step");
+        assert_eq!(scroll_lines(60), -2);
+        assert_eq!(scroll_lines(0), 0);
+    }
+
     use super::*;
     use crate::lines::parse;
 
