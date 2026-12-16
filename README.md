@@ -74,6 +74,26 @@ cd clients\windows\packaging\out\stage
 .\Glidepath.exe --recognition-test  # Windows dictation on synthesized speech -> recognition.txt
 ```
 
+## Use it from Claude Code, Codex, Cursor and other agents
+
+Glidepath is an MCP server, so any agent that speaks MCP can see your Windows screen and act through Glidepath's safety gate (`glidepath_observe`, `glidepath_run_task`, `glidepath_act`, `glidepath_point`, `glidepath_stop` and more). After installing the MSI:
+
+```powershell
+# Claude Code
+claude mcp add glidepath -- "C:\Program Files\Glidepath\brain\python\python.exe" -I -B -m glidepath.cli mcp
+```
+
+```toml
+# Codex (~/.codex/config.toml)
+[mcp_servers.glidepath]
+command = 'C:\Program Files\Glidepath\brain\python\python.exe'
+args = ["-I", "-B", "-m", "glidepath.cli", "mcp"]
+```
+
+Cursor and other MCP clients take the same command and arguments.
+
+**Use your ChatGPT plan as the planner:** pick `chatgpt:` in Settings. Glidepath runs the Codex CLI you already signed in with, so no API key is needed.
+
 ## Command line and MCP
 
 The planner also runs from a terminal, on Windows, Linux and macOS:

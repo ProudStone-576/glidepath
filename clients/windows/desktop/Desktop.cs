@@ -24,6 +24,7 @@ sealed class Desktop {
 
     static readonly string[] Presets = {
         "fake:demo",
+        "chatgpt:",
         "anthropic:claude-sonnet-5-5",
         "anthropic:claude-haiku-5-5",
         "openai:gpt-6-luna",
@@ -200,6 +201,7 @@ sealed class Desktop {
         string hint;
         if (Model == "fake:demo") hint = "Demo needs no key.";
         else if (vendor == "ollama" || vendor == "lmstudio" || vendor == "vllm") hint = "Runs on this PC. No key needed.";
+        else if (vendor == "chatgpt" || vendor == "codex") hint = "Uses your ChatGPT plan through the Codex CLI you signed in with. No key needed.";
         else if (KeyBox.Password.Length > 0) hint = "Key saved for " + vendor + ", encrypted for your Windows account.";
         else hint = "Paste a key for " + (vendor.Length == 0 ? "this vendor" : vendor) + ", or set its environment variable.";
         Label("KeyHint", hint);
