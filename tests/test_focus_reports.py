@@ -139,8 +139,30 @@ def test_an_instant_search_types_into_the_address_bar(monkeypatch):
 
 
 def test_an_instant_plan_never_types_into_something_that_is_not_a_text_field(monkeypatch):
-    # Chrome opened on its profile picker: Ctrl+L leaves the focus on a profile.
-    lines, seen = instant_search(monkeypatch, "row", "Work profile")
-    assert 'type "kites"' not in lines and "press enter" not in lines
-    assert lines[-1] == 'done "picked a profile"'  # the planner took over
-    assert len(seen) == 1 and 'Then type "kites" failed: not_a_text_field: the focus is a row' in seen[0][1]
+    # Chrome opened on its profile picker, a web page: after Ctrl+L the focus
+    # is on a profile, or on the page itself (a document).
+    for role in ("row", "document"):
+        lines, seen = instant_search(monkeypatch, role, "Who's using Chrome?")
+        assert 'type "kites"' not in lines and "press enter" not in lines, role
+        assert lines[-1] == 'done "picked a profile"'  # the planner took over
+        assert len(seen) == 1 and f'Then type "kites" failed: not_a_text_field: the focus is a {role}' in seen[0][1]
+
+
+def test_an_instant_plan_types_into_a_document_editor(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    seen = []
+    planner(monkeypatch, [['done "x"']], seen)
+
+    async def run():
+        async with client("background", platform="windows") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await report_focus(ws, None, "document", "Text editor")
+
+            async def on_line(c):
+                await report_focus(ws, c["cmd_id"], "document", "Text editor", FOCUS_SETTLED_MS)
+
+            await send(ws, "input.text.append", text="open notepad and type hello")
+            return (await run_until_done_or_asked(ws, on_line))[0]
+
+    assert asyncio.run(run()) == ['open "notepad"', 'type "hello"']
+    assert seen == []

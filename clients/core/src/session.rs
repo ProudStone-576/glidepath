@@ -1098,7 +1098,14 @@ impl<T: Transport> Client<T> {
         if self.frames.is_empty() {
             return Ok(()); // nothing shown yet: no app to read focus in
         }
-        let settled = if sent == 0 {
+        let settled = if self.last_cmd.is_none() {
+            // The first report, before any command: nothing moved the focus,
+            // so there is nothing to settle. It goes out with the first frame,
+            // so the brain knows this client reports focus before it acts.
+            self.state_due = None;
+            self.focus_seen = Some((self.read_focus(), Instant::now(), Instant::now()));
+            None
+        } else if sent == 0 {
             if self
                 .focus_seen
                 .as_ref()

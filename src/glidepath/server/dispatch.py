@@ -373,6 +373,18 @@ FOCUS_WAIT_S = 2.0  # how long a line with unknown focus waits for a fresh repor
 # button, a browser's profile picker) means the app is not where the plan
 # assumed, and the typing would go astray.
 TYPING_ROLES = frozenset(TEXT_ROLES | {"document"})
+# Ctrl+L / Cmd+L focuses the address or location bar (browsers, file
+# managers): a line typed right after it must land in a text field. A page
+# (a browser's profile picker or start page) reads as a document there.
+LOCATION_KEYS = ({"control", "l"}, {"cmd", "l"})
+
+
+def typing_roles(previous: Command | None) -> frozenset[str]:
+    """Where a direct `type` line may go, given the line before it."""
+    after_location = (
+        previous is not None and previous.verb == "press" and set(previous.args.get("keys") or ()) in LOCATION_KEYS
+    )
+    return frozenset(TEXT_ROLES) if after_location else TYPING_ROLES
 
 
 class NotATextField(Exception):
@@ -628,7 +640,11 @@ class SessionBrain(Brain):
                     s = self.executor.s
                     if typing_needs_a_field and cmd.verb == "type" and getattr(s, "focus_reports", False):
                         focus = await wait_for_focus(s)
-                        if focus is not None and focus.get("role") not in TYPING_ROLES:
+                        # The role only: a focused element's name can be private.
+                        self._log("typing_focus", line=i, role=focus.get("role") if focus else None)
+                        if focus is not None and focus.get("role") not in typing_roles(
+                            commands[i - 2] if i > 1 else None
+                        ):
                             raise NotATextField(cmd.raw, focus)
                     t = self.clock.now()
                     await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame)

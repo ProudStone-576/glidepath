@@ -907,18 +907,23 @@ fn client_state_never_names_another_app_or_its_focus() {
 
 #[test]
 fn client_state_reports_the_focus_once_it_settles_after_commands() {
-    // Focus is polled after commands; the report goes out once it has not
-    // changed for 200 ms, naming the last command run (the brain trusts it
-    // at once), and only once per batch.
+    // The first report goes out with the first frame (nothing to settle: no
+    // command ran), so the brain knows at once that this client reports
+    // focus. After commands, focus is polled; the report goes out once it
+    // has not changed for 200 ms, naming the last command run (the brain
+    // trusts it at once), and only once per batch.
     let (mut c, mut brain, h) = session(Mode::DryRun, true);
     *h.foreground.borrow_mut() = Some(APP);
     *h.focus.borrow_mut() = focus(APP.pid, "document", "Untitled - Notepad");
     assert!(c.capture_once().unwrap());
-    pump_for(&mut c, 320);
+    let t = Instant::now();
+    pump_for(&mut c, 50);
     let first = brain.state();
+    assert!(t.elapsed() < Duration::from_millis(150));
     assert_eq!(first["frontmost_app"], json!("FixtureApp"));
     assert_eq!(first["ax_focus"]["title"], json!("Untitled - Notepad"));
-    assert!(first["ax_focus"]["settled_ms"].as_u64().unwrap() >= 200, "{first}");
+    assert!(first["ax_focus"].get("settled_ms").is_none(), "{first}");
+    assert!(first["ax_focus"].get("after_cmd").is_none(), "{first}");
     // The pointer at (300, 200) global, in pixels of the frame of the
     // target's region (92, 92, 816 x 516).
     let px = (300.0 - 92.0) * fakes::FIXTURE_SIZE[0] as f64 / 816.0;
@@ -948,6 +953,13 @@ fn a_focus_that_keeps_changing_is_reported_unsettled_then_again_later() {
     let (mut c, mut brain, h) = session(Mode::DryRun, true);
     *h.foreground.borrow_mut() = Some(APP);
     assert!(c.capture_once().unwrap());
+    pump_for(&mut c, 50);
+    brain.state(); // the first report, before any command
+    command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c_000000000001", "line": "press tab", "frame_seq": 1, "mode": "dry-run"}]),
+    );
     let until = Instant::now() + Duration::from_millis(1100);
     let mut n = 0;
     while Instant::now() < until {
