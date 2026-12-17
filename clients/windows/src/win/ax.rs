@@ -28,6 +28,10 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::core::BSTR;
 
+use std::collections::VecDeque;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
+
 use super::probe;
 use crate::uia::{self, Patterns, UiaAct, UiaElement, property};
 use crate::winlist;
@@ -47,12 +51,19 @@ const _: () = {
 /// Bounds of one read, so a huge app cannot stall the session.
 const MAX_NODES: usize = 3000;
 const MAX_DEPTH: usize = 40;
+/// A tree read stops adding nodes after this long (what it has is used).
+const READ_BUDGET: Duration = Duration::from_millis(1200);
+/// How long the session waits for the worker before giving up on a call.
+const TREE_WAIT: Duration = Duration::from_millis(1500);
+const ACT_WAIT: Duration = Duration::from_millis(2000);
+const HIT_WAIT: Duration = Duration::from_millis(500);
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |e| format!("uia: {what}: {e}")
 }
 
-pub struct WinAx {
+/// The UI Automation client itself. It lives on the worker thread only.
+struct Uia {
     /// Background mode (#747): focus-stealing UIA actions are refused.
     background: bool,
     uia: IUIAutomation,
@@ -60,10 +71,12 @@ pub struct WinAx {
     /// Live elements of the last read, indexed by `UiaElement::handle`.
     store: Vec<IUIAutomationElement>,
     last: Vec<UiaElement>,
+    /// The current read stops descending after this instant.
+    deadline: Option<Instant>,
 }
 
-impl WinAx {
-    pub fn new(background: bool) -> Result<WinAx, String> {
+impl Uia {
+    fn new(background: bool) -> Result<Uia, String> {
         // SAFETY: COM is initialized (MTA) by win::init.
         unsafe {
             let uia: IUIAutomation =
@@ -76,12 +89,13 @@ impl WinAx {
             cache
                 .SetTreeFilter(&uia.ControlViewCondition().map_err(err("control view"))?)
                 .map_err(err("tree filter"))?;
-            Ok(WinAx {
+            Ok(Uia {
                 background,
                 uia,
                 cache,
                 store: Vec::new(),
                 last: Vec::new(),
+                deadline: None,
             })
         }
     }
@@ -120,6 +134,7 @@ impl WinAx {
             }
             if depth < MAX_DEPTH
                 && self.store.len() < MAX_NODES
+                && self.deadline.is_none_or(|d| Instant::now() < d)
                 && let Ok(children) = e.GetCachedChildren()
             {
                 let n = children.Length().unwrap_or(0);
@@ -173,10 +188,11 @@ fn map_rects(e: &mut UiaElement, region: [f64; 4], frame: [u32; 2]) {
     }
 }
 
-impl Accessibility for WinAx {
+impl Uia {
     fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
         self.store.clear();
         self.last.clear();
+        self.deadline = Some(Instant::now() + READ_BUDGET);
         if probe::start_time(target.pid) != Some(target.start_time) {
             return Err("uia: the target app exited".into());
         }
@@ -278,5 +294,230 @@ impl Accessibility for WinAx {
         }
         .map_err(err("act"))?;
         Ok(act.via())
+    }
+}
+
+// ------------------------------------------------------------------ worker
+// Every UI Automation call runs on one worker thread that owns all UIA
+// objects. The session's loop (input, Esc twice, frames) only waits for it
+// up to a limit, so a slow or hung app cannot freeze control; a reply that
+// comes too late is dropped, never applied.
+
+enum Job {
+    Tree {
+        id: u64,
+        tag: Option<u32>,
+        target: TargetBinding,
+        region: [f64; 4],
+        frame: [u32; 2],
+    },
+    Act {
+        id: u64,
+        target: TargetBinding,
+        element: Box<AxElement>,
+        action: AxAction,
+    },
+    At {
+        id: u64,
+        x: f64,
+        y: f64,
+    },
+}
+
+enum Done {
+    Tree {
+        id: u64,
+        tag: Option<u32>,
+        result: Result<Vec<AxNode>, String>,
+    },
+    Act {
+        id: u64,
+        result: Result<&'static str, String>,
+    },
+    At {
+        id: u64,
+        result: Option<(u32, [f64; 4])>,
+    },
+}
+
+impl Done {
+    fn id(&self) -> u64 {
+        match self {
+            Done::Tree { id, .. } | Done::Act { id, .. } | Done::At { id, .. } => *id,
+        }
+    }
+}
+
+/// The session's handle on the UI Automation worker.
+pub struct WinAx {
+    jobs: Sender<Job>,
+    done: Receiver<Done>,
+    next: u64,
+    /// Background reads that finished while a call was waiting.
+    parked: VecDeque<(u32, Result<Vec<AxNode>, String>)>,
+}
+
+impl WinAx {
+    pub fn new(background: bool) -> Result<WinAx, String> {
+        let (jobs, inbox) = mpsc::channel::<Job>();
+        let (outbox, done) = mpsc::channel::<Done>();
+        let (ready_tx, ready) = mpsc::channel::<Result<(), String>>();
+        std::thread::Builder::new()
+            .name("glidepath-uia".into())
+            .spawn(move || {
+                // SAFETY: this thread's own COM apartment, before any UIA object.
+                let hr = unsafe {
+                    windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED)
+                };
+                if hr.is_err() {
+                    let _ = ready_tx.send(Err(format!("COM: {}", windows::core::Error::from(hr))));
+                    return;
+                }
+                let mut uia = match Uia::new(background) {
+                    Ok(u) => {
+                        let _ = ready_tx.send(Ok(()));
+                        u
+                    }
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(e));
+                        return;
+                    }
+                };
+                for job in inbox {
+                    let reply = match job {
+                        Job::Tree {
+                            id,
+                            tag,
+                            target,
+                            region,
+                            frame,
+                        } => Done::Tree {
+                            id,
+                            tag,
+                            result: uia.tree(target, region, frame),
+                        },
+                        Job::Act {
+                            id,
+                            target,
+                            element,
+                            action,
+                        } => Done::Act {
+                            id,
+                            result: uia.act(target, &element, &action),
+                        },
+                        Job::At { id, x, y } => Done::At {
+                            id,
+                            result: uia.element_at(x, y),
+                        },
+                    };
+                    if outbox.send(reply).is_err() {
+                        break; // the session is gone
+                    }
+                }
+            })
+            .map_err(|e| format!("uia worker: {e}"))?;
+        ready
+            .recv_timeout(Duration::from_secs(10))
+            .map_err(|_| "uia: the worker did not start".to_string())??;
+        Ok(WinAx {
+            jobs,
+            done,
+            next: 0,
+            parked: VecDeque::new(),
+        })
+    }
+
+    fn submit(&mut self, job: impl FnOnce(u64) -> Job) -> Result<u64, String> {
+        self.next += 1;
+        let id = self.next;
+        self.jobs
+            .send(job(id))
+            .map_err(|_| "uia: the worker stopped".to_string())?;
+        Ok(id)
+    }
+
+    /// The reply to call `id`, waiting at most `limit`. Background reads that
+    /// finish meanwhile are parked for `poll_tree`; stale replies are dropped.
+    fn wait(&mut self, id: u64, limit: Duration, what: &str) -> Result<Done, String> {
+        let deadline = Instant::now() + limit;
+        loop {
+            match self
+                .done
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            {
+                Ok(Done::Tree {
+                    tag: Some(tag), result, ..
+                }) => self.parked.push_back((tag, result)),
+                Ok(d) if d.id() == id => return Ok(d),
+                Ok(_) => {} // a reply to a call that already gave up
+                Err(RecvTimeoutError::Timeout) => {
+                    return Err(format!(
+                        "uia_timeout: the app did not answer {what} within {} ms",
+                        limit.as_millis()
+                    ));
+                }
+                Err(RecvTimeoutError::Disconnected) => return Err("uia: the worker stopped".into()),
+            }
+        }
+    }
+}
+
+impl Accessibility for WinAx {
+    fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
+        let id = self.submit(|id| Job::Tree {
+            id,
+            tag: None,
+            target,
+            region,
+            frame,
+        })?;
+        match self.wait(id, TREE_WAIT, "a read")? {
+            Done::Tree { result, .. } => result,
+            _ => Err("uia: mismatched reply".into()),
+        }
+    }
+
+    fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
+        let id = self.submit(|id| Job::Act {
+            id,
+            target,
+            element: Box::new(element.clone()),
+            action: action.clone(),
+        })?;
+        match self.wait(id, ACT_WAIT, "the action")? {
+            Done::Act { result, .. } => result,
+            _ => Err("uia: mismatched reply".into()),
+        }
+    }
+
+    fn element_at(&mut self, x: f64, y: f64) -> Option<(u32, [f64; 4])> {
+        let id = self.submit(|id| Job::At { id, x, y }).ok()?;
+        match self.wait(id, HIT_WAIT, "a hit test").ok()? {
+            Done::At { result, .. } => result,
+            _ => None,
+        }
+    }
+
+    fn begin_tree(&mut self, tag: u32, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> bool {
+        self.submit(|id| Job::Tree {
+            id,
+            tag: Some(tag),
+            target,
+            region,
+            frame,
+        })
+        .is_ok()
+    }
+
+    fn poll_tree(&mut self) -> Option<(u32, Result<Vec<AxNode>, String>)> {
+        while let Ok(d) = self.done.try_recv() {
+            if let Done::Tree {
+                tag: Some(tag), result, ..
+            } = d
+            {
+                self.parked.push_back((tag, result));
+            }
+        }
+        self.parked.pop_front()
     }
 }

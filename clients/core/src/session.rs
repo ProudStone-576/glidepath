@@ -15,7 +15,7 @@ use crate::backend::{AxAction, Backends};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 use crate::plan::{self, Mapping};
-use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
+use crate::privacy::{self, AxNode, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
 use crate::transport::{Incoming, Transport};
@@ -64,6 +64,29 @@ pub type StepObserver = Box<dyn FnMut(&str, Option<(f64, f64)>)>;
 pub type VoiceSink = Box<dyn FnMut(&[u8])>;
 
 const KEEP_FRAMES: usize = 16;
+/// A background element read is redone this often while the app and its
+/// windows stay put, and dropped if it has not finished within the limit.
+const TABLE_REFRESH: Duration = Duration::from_millis(1500);
+const TABLE_LIMIT: Duration = Duration::from_millis(2500);
+
+/// A background element-table read in flight: what it was asked for.
+struct PendingTable {
+    seq: u32,
+    target: TargetBinding,
+    size: [u32; 2],
+    /// The app's window rects when it was asked: moved windows make it stale.
+    rects: Vec<[f64; 4]>,
+    asked: Instant,
+}
+
+fn rects_of(windows: &[privacy::WindowInfo], target: TargetBinding) -> Vec<[f64; 4]> {
+    windows
+        .iter()
+        .filter(|w| w.owner == target && w.on_screen)
+        .map(|w| w.rect)
+        .collect()
+}
+
 pub const COVERED: &str = "off_target_window: another window is now over that point; nothing was clicked";
 pub const UNKNOWN_AT_POINT: &str =
     "off_target_window: Windows could not say what is under that point; nothing was clicked";
@@ -82,6 +105,10 @@ pub struct Client<T: Transport> {
     frames: VecDeque<(u32, Mapping)>,
     /// The windows on screen when each frame was captured (seq, windows).
     frame_windows: VecDeque<(u32, Vec<privacy::WindowInfo>)>,
+    /// Background element reads: the one in flight, and what the last table
+    /// was read from (app, its window rects, when).
+    pending: Option<PendingTable>,
+    table_basis: Option<(TargetBinding, Vec<[f64; 4]>, Instant)>,
     guard: FrameGuard,
     /// Recent element tables: id, the app instance they were read from, elements.
     tables: VecDeque<(String, TargetBinding, Vec<AxElement>)>,
@@ -123,6 +150,8 @@ impl<T: Transport> Client<T> {
             seq: 0,
             frames: VecDeque::new(),
             frame_windows: VecDeque::new(),
+            pending: None,
+            table_basis: None,
             guard,
             tables: VecDeque::new(),
             last_table: None,
@@ -255,6 +284,7 @@ impl<T: Transport> Client<T> {
         if self.stopped || self.guard.tripped().is_some() {
             return Ok(false);
         }
+        self.poll_tables()?;
         // Live layout first (#748): bounds, windows and input must agree
         // with the OS right now, not with startup coordinates.
         self.b.capture.refresh();
@@ -309,23 +339,100 @@ impl<T: Transport> Client<T> {
         while self.frame_windows.len() > KEEP_FRAMES {
             self.frame_windows.pop_front();
         }
-        if let Some(target) = self.binding() {
-            self.send_table(target, seq, plan.region, size)?;
-        } else if self.cfg.screen_elements
-            && let Some(front) =
-                privacy::frontmost(&windows, plan.region, &self.cfg.skip_pids, self.b.capture.foreground())
-            && let Err(e) = self.send_table(front, seq, plan.region, size)
-        {
+        let bound = self.binding();
+        let table_target = bound.or_else(|| {
+            self.cfg
+                .screen_elements
+                .then(|| privacy::frontmost(&windows, plan.region, &self.cfg.skip_pids, self.b.capture.foreground()))?
+        });
+        let Some(target) = table_target else { return Ok(true) };
+        if self.request_table(target, seq, plan.region, size, &windows) {
+            return Ok(true); // read in the background, sent when it is ready
+        }
+        match self.send_table(target, seq, plan.region, size) {
+            Ok(()) => {}
+            Err(e) if bound.is_some() => return Err(e),
             // An elevated, closing or hung app: the frame still went out and
             // the planner falls back to coordinates for this one.
-            self.log.push(format!("no element table for the frontmost app: {e}"));
+            Err(e) => self.log.push(format!("no element table for the frontmost app: {e}")),
         }
         Ok(true)
     }
 
+    /// Background element reads (backends that offer them): at most one in
+    /// flight; a new one only when the app, its windows or the frame size
+    /// changed, or the last table is older than TABLE_REFRESH. Returns false
+    /// when the backend reads only synchronously.
+    fn request_table(
+        &mut self,
+        target: TargetBinding,
+        seq: u32,
+        region: [f64; 4],
+        size: [u32; 2],
+        windows: &[privacy::WindowInfo],
+    ) -> bool {
+        if let Some(p) = &self.pending {
+            if p.asked.elapsed() < TABLE_LIMIT {
+                return true; // still reading; this frame goes without a new table
+            }
+            self.log
+                .push(format!("element read for frame {} took too long; dropped", p.seq));
+            self.pending = None;
+        }
+        let rects = rects_of(windows, target);
+        let same_size = self.last_table.as_ref().is_some_and(|(_, _, s)| *s == size);
+        if let Some((t, r, at)) = &self.table_basis
+            && *t == target
+            && *r == rects
+            && same_size
+            && at.elapsed() < TABLE_REFRESH
+        {
+            return true; // the last table still describes this app
+        }
+        if !self.b.ax.begin_tree(seq, target, region, size) {
+            return false;
+        }
+        self.pending = Some(PendingTable {
+            seq,
+            target,
+            size,
+            rects,
+            asked: Instant::now(),
+        });
+        true
+    }
+
+    /// Send a background read that has finished, tagged with the frame it
+    /// was read for. Dropped when it is not the read in flight or the app's
+    /// windows moved while it was read (its numbers would point elsewhere).
+    fn poll_tables(&mut self) -> Result<(), String> {
+        while let Some((tag, result)) = self.b.ax.poll_tree() {
+            let Some(p) = self.pending.take_if(|p| p.seq == tag) else {
+                continue; // a read already given up on
+            };
+            if rects_of(&self.b.capture.windows(), p.target) != p.rects {
+                self.log
+                    .push(format!("element read for frame {} dropped: the windows moved", p.seq));
+                continue;
+            }
+            match result {
+                Ok(tree) => {
+                    self.send_tree(p.target, p.seq, p.size, &tree)?;
+                    self.table_basis = Some((p.target, p.rects, Instant::now()));
+                }
+                Err(e) => self.log.push(format!("no element table: {e}")),
+            }
+        }
+        Ok(())
+    }
+
     fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
         let tree = self.b.ax.tree(target, region, size)?;
-        let (elements, truncated) = privacy::element_table(&tree, target, size);
+        self.send_tree(target, seq, size, &tree)
+    }
+
+    fn send_tree(&mut self, target: TargetBinding, seq: u32, size: [u32; 2], tree: &[AxNode]) -> Result<(), String> {
+        let (elements, truncated) = privacy::element_table(tree, target, size);
         if self.last_table.as_ref() == Some(&(target, elements.clone(), size))
             && let Some((table, _, _)) = self.tables.back()
         {
@@ -367,6 +474,7 @@ impl<T: Transport> Client<T> {
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
         let left = |t: Instant| t.saturating_duration_since(Instant::now());
         let timeout = self.wake.map_or(timeout, |t| timeout.min(left(t)));
+        self.poll_tables()?;
         let text = match self.t.recv(timeout)? {
             // Only when nothing has arrived: a stop already sent comes first.
             None => return self.run_queue().map(|_| None),

@@ -1153,3 +1153,63 @@ fn drive_refuses_clicks_that_would_land_on_a_window_that_covers_the_target() {
     );
     assert_eq!(h.posted.borrow().len(), posted, "nothing was clicked");
 }
+
+/// With background element reads (the Windows worker), a frame never waits
+/// for its table: the table follows, tagged with the frame it was read for;
+/// nothing is re-read while the app stays put; a read is dropped when the
+/// app's windows moved while it ran.
+#[test]
+fn element_tables_follow_their_frames_and_stale_reads_are_dropped() {
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    *h.ax_background.borrow_mut() = true;
+    h.tree.borrow_mut().push(button("Search", [600, 300, 80, 30], true));
+
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    assert!(brain.idle(), "the frame went out without waiting for its table");
+    assert_eq!(*h.ax_asked.borrow(), vec![1]);
+
+    // Another frame while frame 1's read runs: no second read in flight.
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    assert_eq!(*h.ax_asked.borrow(), vec![1]);
+
+    // The read finishes: its table is tagged with the frame it was read for.
+    h.ax_finished.borrow_mut().push(1);
+    assert!(c.pump(Duration::from_millis(20)).unwrap().is_none());
+    let table = brain.expect("ax.elements");
+    assert_eq!(table["frame_seq"], json!(1));
+    assert_eq!(table["elements"][0]["title"], json!("Search"));
+
+    // Nothing changed since: the next frame does not read again.
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    assert_eq!(*h.ax_asked.borrow(), vec![1]);
+    assert!(brain.idle());
+
+    // The window moves: a new read; it moves again before that read is
+    // done, so its numbers would point at the old place, and it is dropped.
+    use glidepath_client_core::privacy::WindowInfo;
+    let dialog = |rect| WindowInfo {
+        owner: APP,
+        rect,
+        on_screen: true,
+    };
+    h.popups.borrow_mut().push(dialog([150.0, 120.0, 300.0, 200.0])); // the app opens a dialog
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    assert_eq!(*h.ax_asked.borrow(), vec![1, 4]);
+    h.popups.borrow_mut()[0].rect = [400.0, 300.0, 300.0, 200.0]; // and the user drags it
+    h.ax_finished.borrow_mut().push(4);
+    assert!(c.pump(Duration::from_millis(20)).unwrap().is_none());
+    assert!(brain.idle(), "a stale table is never sent");
+    assert!(
+        c.log.iter().any(|l| l.contains("dropped: the windows moved")),
+        "{:?}",
+        c.log
+    );
+}

@@ -91,6 +91,12 @@ pub struct FakeAccessibility {
     pub tree: Rc<RefCell<Vec<AxNode>>>,
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub reads: Rc<RefCell<Vec<TargetBinding>>>,
+    /// Background reads, like the Windows worker: when on, `begin_tree`
+    /// records the tag in `asked`, and a tag a test moves to `finished` comes
+    /// back from `poll_tree` with the tree as it is then.
+    pub background: Rc<RefCell<bool>>,
+    pub asked: Rc<RefCell<Vec<u32>>>,
+    pub finished: Rc<RefCell<Vec<u32>>>,
 }
 
 impl Accessibility for FakeAccessibility {
@@ -110,6 +116,18 @@ impl Accessibility for FakeAccessibility {
             AxAction::Focus => "ax-focus",
             AxAction::Insert(_) => "ax-insert",
         })
+    }
+    fn begin_tree(&mut self, tag: u32, target: TargetBinding, _region: [f64; 4], _frame: [u32; 2]) -> bool {
+        if !*self.background.borrow() {
+            return false;
+        }
+        self.reads.borrow_mut().push(target);
+        self.asked.borrow_mut().push(tag);
+        true
+    }
+    fn poll_tree(&mut self) -> Option<(u32, Result<Vec<AxNode>, String>)> {
+        let mut done = self.finished.borrow_mut();
+        (!done.is_empty()).then(|| (done.remove(0), Ok(self.tree.borrow().clone())))
     }
     /// The smallest node containing the point (frames here are 1:1 with
     /// global points), whoever owns it: a node of another app on top of a
@@ -213,9 +231,13 @@ impl ProcessProbe for FakeProbe {
 /// Handles to inspect the fakes after they are boxed into `Backends`.
 pub struct FakeHandles {
     pub grabs: Rc<RefCell<u32>>,
+    pub popups: Rc<RefCell<Vec<WindowInfo>>>,
     pub tree: Rc<RefCell<Vec<AxNode>>>,
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub ax_reads: Rc<RefCell<Vec<TargetBinding>>>,
+    pub ax_background: Rc<RefCell<bool>>,
+    pub ax_asked: Rc<RefCell<Vec<u32>>>,
+    pub ax_finished: Rc<RefCell<Vec<u32>>>,
     pub posted: Rc<RefCell<Vec<(Mode, PlannedEvent)>>>,
     pub held: Rc<RefCell<Held>>,
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
@@ -241,9 +263,13 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
     let input = FakeInput::default();
     let handles = FakeHandles {
         grabs: capture.grabs.clone(),
+        popups: capture.popups.clone(),
         tree: ax.tree.clone(),
         acted: ax.acted.clone(),
         ax_reads: ax.reads.clone(),
+        ax_background: ax.background.clone(),
+        ax_asked: ax.asked.clone(),
+        ax_finished: ax.finished.clone(),
         posted: input.posted.clone(),
         held: input.held.clone(),
         released: input.released.clone(),

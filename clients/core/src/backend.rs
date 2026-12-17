@@ -68,6 +68,16 @@ pub trait Accessibility {
     fn element_at(&mut self, _x: f64, _y: f64) -> Option<(u32, [f64; 4])> {
         None
     }
+    /// Start reading `target`'s tree in the background; the result comes
+    /// back from `poll_tree` with `tag`. False: this backend reads only
+    /// synchronously (`tree`), and the session does that instead.
+    fn begin_tree(&mut self, _tag: u32, _target: TargetBinding, _region: [f64; 4], _frame: [u32; 2]) -> bool {
+        false
+    }
+    /// A background read that has finished, with its tag. Never blocks.
+    fn poll_tree(&mut self) -> Option<(u32, Result<Vec<AxNode>, String>)> {
+        None
+    }
 }
 
 pub trait Input {
