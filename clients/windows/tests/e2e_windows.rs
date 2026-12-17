@@ -946,3 +946,26 @@ fn open_finds_known_folders_by_name() {
     }
     assert!(win::launch::open("no such folder or app 42").is_err());
 }
+
+#[test]
+fn store_apps_open_by_their_start_menu_name() {
+    // Microsoft Store apps have no shortcut file: they are found in the
+    // Start menu's app list (the shell's Apps folder) and started by ID.
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    let apps = win::launch::start_apps();
+    assert!(
+        apps.iter().any(|(_, id)| id.contains('!')),
+        "no Store app listed: {apps:?}"
+    );
+    let Some((name, _)) = apps.iter().find(|(n, id)| n == "ChatGPT" && id.contains('!')) else {
+        println!("ChatGPT (Store app) not installed: skipped");
+        return;
+    };
+    let opened = win::launch::open(name).unwrap();
+    println!("{name}: {opened:?}");
+    assert_eq!(opened.via, "start_apps");
+    assert!(opened.ready, "{opened:?}");
+}

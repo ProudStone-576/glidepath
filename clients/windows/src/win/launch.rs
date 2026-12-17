@@ -63,6 +63,47 @@ fn known_folder(name: &str) -> Option<PathBuf> {
     found.into_iter().next()
 }
 
+/// Every app in the Start menu's "All apps" list as (name, AppUserModelID),
+/// Microsoft Store apps included (they have no shortcut file): the shell's
+/// Apps folder, which `Get-StartApps` also lists.
+pub fn start_apps() -> Vec<(String, String)> {
+    use windows::Win32::System::Com::{CoTaskMemFree, IBindCtx};
+    use windows::Win32::UI::Shell::{
+        BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, KF_FLAG_DEFAULT, SHGetKnownFolderItem,
+        SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
+    };
+    let mut apps = Vec::new();
+    // SAFETY: COM calls on this thread (initialized by win::init); each name
+    // the shell allocates is freed with CoTaskMemFree.
+    unsafe {
+        let Ok(folder) = SHGetKnownFolderItem::<IShellItem>(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None) else {
+            return apps;
+        };
+        let Ok(items) = folder.BindToHandler::<Option<&IBindCtx>, IEnumShellItems>(None, &BHID_EnumItems) else {
+            return apps;
+        };
+        loop {
+            let mut item = [None];
+            let mut got = 0u32;
+            if items.Next(&mut item, Some(&mut got)).is_err() || got == 0 {
+                break;
+            }
+            let Some(item) = item[0].take() else { break };
+            let text = |kind| {
+                item.GetDisplayName(kind).ok().map(|raw| {
+                    let s = raw.to_string().unwrap_or_default();
+                    CoTaskMemFree(Some(raw.0 as *const _));
+                    s
+                })
+            };
+            if let (Some(name), Some(id)) = (text(SIGDN_NORMALDISPLAY), text(SIGDN_PARENTRELATIVEPARSING)) {
+                apps.push((name, id));
+            }
+        }
+    }
+    apps
+}
+
 fn start_menus() -> Vec<PathBuf> {
     ["ProgramData", "APPDATA"]
         .iter()
@@ -271,12 +312,24 @@ pub fn open(name: &str) -> Result<Opened, String> {
                     .iter()
                     .map(|p| p.file_stem().unwrap_or_default().to_string_lossy().into_owned())
                     .collect();
-                let best = launch::best_shortcut(&app, &stems).ok_or_else(|| format!("{app} is not installed"))?;
-                let link = &found[stems.iter().position(|s| s == best).unwrap_or(0)];
-                if !shell_open(link) {
-                    return Err(format!("could not start {app}"));
+                if let Some(best) = launch::best_shortcut(&app, &stems) {
+                    let link = &found[stems.iter().position(|s| s == best).unwrap_or(0)];
+                    if !shell_open(link) {
+                        return Err(format!("could not start {app}"));
+                    }
+                    "start_menu"
+                } else {
+                    // Store apps (ChatGPT, Spotify, Calculator ...) have no
+                    // shortcut file: start them by their AppUserModelID.
+                    let apps = start_apps();
+                    let names: Vec<String> = apps.iter().map(|(n, _)| n.clone()).collect();
+                    let best = launch::best_shortcut(&app, &names).ok_or_else(|| format!("{app} is not installed"))?;
+                    let id = &apps[names.iter().position(|n| n == best).unwrap_or(0)].1;
+                    if !shell_open(Path::new(&format!("shell:AppsFolder\\{id}"))) {
+                        return Err(format!("could not start {app}"));
+                    }
+                    "start_apps"
                 }
-                "start_menu"
             };
             // A shortcut can start an exe of any name: any new front window counts.
             let known = (via == "shell").then_some(app.as_str());
