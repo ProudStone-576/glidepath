@@ -321,3 +321,102 @@ fn drive_is_granted_only_with_the_owner_token_of_the_app_that_started_the_brain(
     assert_eq!(refusal.code, "dry_run_only", "{refusal:?}");
     assert!(h.posted.borrow().is_empty(), "nothing was clicked or typed");
 }
+
+/// Live mode against the real brain with its scripted live model
+/// (`fake:fixture`): speech then silence ends an utterance, the model's act
+/// lines are grounded on the focused app's controls through `ax.query` and
+/// come back as commands, all on the whole screen with no app bound.
+#[test]
+fn live_mode_hears_an_utterance_and_acts_on_the_focused_app() {
+    use glidepath_client_core::privacy::{AxNode, WindowInfo};
+    let token = "l".repeat(44);
+    let Some(b) = brain_with_owner(Some(&token)) else {
+        return;
+    };
+    let (mut backends, h) = fakes::backends(None);
+    let mut capture = fakes::FakeCapture::new();
+    capture.windows = vec![WindowInfo {
+        owner: APP,
+        rect: [0.0, 0.0, 1280.0, 800.0],
+        on_screen: true,
+    }];
+    backends.capture = Box::new(capture);
+    let node = |role: &str, title: &str, rect| AxNode {
+        role: role.into(),
+        title: Some(title.into()),
+        enabled: true,
+        owner: Some(APP),
+        rect,
+        ..Default::default()
+    };
+    h.tree.borrow_mut().extend([
+        node("field", "Search field", [100, 40, 400, 30]),
+        node("button", "First result", [100, 120, 400, 30]),
+        node("button", "Second result", [100, 160, 400, 30]),
+    ]);
+    let mut cfg = ClientConfig::new("glidepath-windows/0.1");
+    cfg.screen_elements = true;
+    let t = WsTransport::connect(&b.url, Duration::from_secs(5)).unwrap();
+    let mut c = Client::new(cfg, t, backends);
+    c.start_with_owner(Duration::from_secs(5), Some(&token)).unwrap();
+    c.capture_once().unwrap();
+    c.start_live(Some("fake:fixture"), false).unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let on = loop {
+        assert!(Instant::now() < deadline, "no live.state: {:?}", c.log);
+        if let Some(BrainEvent::LiveState(s)) = c.pump(Duration::from_millis(100)).unwrap() {
+            break s;
+        }
+    };
+    assert!(on.on, "{on:?}");
+
+    // 300 ms of "speech" (a loud square wave), then 600 ms of silence, in 50 ms frames.
+    let loud: Vec<u8> = (0..1200)
+        .flat_map(|i| if i % 40 < 20 { 12000i16 } else { -12000i16 }.to_le_bytes())
+        .collect();
+    let quiet = vec![0u8; 2400];
+    let mut seq = 0;
+    for frame in std::iter::repeat_n(&loud, 6).chain(std::iter::repeat_n(&quiet, 12)) {
+        seq += 1;
+        c.send_audio(seq, frame).unwrap();
+        c.pump(Duration::from_millis(50)).unwrap();
+    }
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut last = Instant::now();
+    while c.results.len() < 3 {
+        assert!(
+            Instant::now() < deadline,
+            "the live model did not act: {:?} {:?}",
+            c.results,
+            c.log
+        );
+        c.pump(Duration::from_millis(100)).unwrap();
+        if last.elapsed() > Duration::from_millis(500) {
+            c.capture_once().unwrap();
+            last = Instant::now();
+        }
+    }
+    let planned: Vec<String> = c
+        .results
+        .iter()
+        .map(|r| {
+            r.observed
+                .as_ref()
+                .map(|o| o["planned"].to_string())
+                .unwrap_or_default()
+        })
+        .collect();
+    assert!(c.results.iter().all(|r| r.ok), "{:?}", c.results);
+    assert!(
+        planned[0].contains("mouse_down"),
+        "click on the search field: {planned:?}"
+    );
+    assert!(planned[1].contains("unicode 3 chars"), "type \"Jev\": {planned:?}");
+    assert!(h.posted.borrow().is_empty(), "dry-run posts nothing");
+    assert!(
+        h.ax_reads.borrow().iter().all(|b| *b == APP),
+        "only the focused app was read"
+    );
+    c.stop_live().unwrap();
+}

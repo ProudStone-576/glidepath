@@ -706,3 +706,49 @@ fn whole_screen_take_over_types_and_presses_by_number() {
         "pressed name=whole screen 7"
     );
 }
+
+/// Live mode's audio on this machine's default devices: one second of the
+/// microphone arrives as 50 ms frames, and a short tone plays to the end.
+#[test]
+fn live_audio_records_the_microphone_and_plays_speech() {
+    if !enabled() {
+        return;
+    }
+    use win::audio::{FRAME_BYTES, Player, Recorder};
+    let mut mic = Recorder::start().expect("a microphone");
+    let t = Instant::now();
+    let mut frames = Vec::new();
+    while t.elapsed() < Duration::from_millis(1000) {
+        frames.extend(mic.drain().unwrap());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(mic);
+    let bytes: usize = frames.iter().map(Vec::len).sum();
+    println!(
+        "microphone: {} frames, {} ms of audio",
+        frames.len(),
+        bytes * 1000 / 48_000
+    );
+    assert!(
+        frames.len() >= 15 && frames.iter().all(|f| f.len() <= FRAME_BYTES),
+        "{} frames",
+        frames.len()
+    );
+
+    let mut speaker = Player::open().expect("speakers");
+    let tone: Vec<u8> = (0..7200)
+        .flat_map(|i| ((((i as f32) * 440.0 * std::f32::consts::TAU / 24_000.0).sin() * 1500.0) as i16).to_le_bytes())
+        .collect();
+    speaker.play(&tone).unwrap();
+    assert!(speaker.pending_ms() > 0);
+    let t = Instant::now();
+    while speaker.pending_ms() > 0 {
+        assert!(t.elapsed() < Duration::from_secs(3), "the tone never finished playing");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    println!("speaker: 300 ms tone played in {} ms", t.elapsed().as_millis());
+    // Stop drops what is queued at once (the user spoke over the agent).
+    speaker.play(&tone).unwrap();
+    speaker.stop();
+    assert_eq!(speaker.pending_ms(), 0);
+}

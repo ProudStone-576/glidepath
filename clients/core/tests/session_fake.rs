@@ -984,3 +984,78 @@ fn whole_screen_sessions_number_the_frontmost_apps_controls() {
     );
     assert_eq!(r[0]["error"], json!("stale_target"));
 }
+
+/// Live mode from the client's side: `live.start` names the model and asks
+/// for speech, the agent's voice reaches the voice sink, and on the whole
+/// screen the brain's element query is answered for the focused app.
+#[test]
+fn live_mode_starts_plays_the_agents_voice_and_answers_queries_on_the_whole_screen() {
+    use glidepath_client_core::privacy::WindowInfo;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let (client_end, brain_end) = mem_pair();
+    let (mut backends, h) = fakes::backends(None);
+    let mut capture = fakes::FakeCapture::new();
+    capture.windows = vec![WindowInfo {
+        owner: APP,
+        rect: [0.0, 0.0, 1280.0, 800.0],
+        on_screen: true,
+    }];
+    backends.capture = Box::new(capture);
+    let mut cfg = ClientConfig::new("glidepath-windows/0.1");
+    cfg.screen_elements = true;
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "glidepath/0.2"}));
+    let mut c = Client::new(cfg, client_end, backends);
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let sink = heard.clone();
+    c.voice = Some(Box::new(move |pcm: &[u8]| sink.borrow_mut().extend_from_slice(pcm)));
+    c.start(Duration::from_secs(1)).unwrap();
+    brain.expect("session.create");
+
+    c.start_live(Some("gemini-live:test"), true).unwrap();
+    let start = brain.expect("live.start");
+    assert_eq!(start, json!({"provider": "gemini-live:test", "speak": true}));
+
+    // The agent speaks: PCM16 24 kHz mono frames go to the sink as they come.
+    brain
+        .0
+        .send_binary(media::encode(media::MediaKind::VoiceOut, 1.0, 1, &[1, 0, 2, 0]))
+        .unwrap();
+    brain
+        .0
+        .send_binary(media::encode(media::MediaKind::VoiceOut, 1.1, 2, &[3, 0]))
+        .unwrap();
+    assert!(c.pump(T).unwrap().is_none());
+    assert!(c.pump(T).unwrap().is_none());
+    assert_eq!(*heard.borrow(), vec![1, 0, 2, 0, 3, 0]);
+
+    brain.say(
+        "live.state",
+        json!({"on": true, "provider": "gemini-live:test", "fps": 1.0, "audio_rate": 24000}),
+    );
+    match c.pump(T).unwrap() {
+        Some(BrainEvent::LiveState(s)) => assert!(s.on && s.fps == Some(1.0)),
+        other => panic!("{other:?}"),
+    }
+    brain.say(
+        "live.activity",
+        json!({"who": "user", "active": true, "interrupted": true}),
+    );
+    assert!(matches!(c.pump(T).unwrap(), Some(BrainEvent::LiveActivity(a)) if a.interrupted));
+
+    // "Where is the search button?" on the whole screen: the focused app's controls.
+    h.tree.borrow_mut().push(button("Search", [600, 300, 80, 30], true));
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    brain.expect("ax.elements");
+    brain.say("ax.query", json!({"query_id": "q1"}));
+    c.pump(T).unwrap();
+    let res = brain.expect("ax.result");
+    assert_eq!(res["elements"][0]["title"], json!("Search"));
+    assert!(h.ax_reads.borrow().iter().all(|b| *b == APP));
+
+    c.stop_live().unwrap();
+    assert_eq!(brain.expect("live.stop"), json!({}));
+}

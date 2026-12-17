@@ -60,6 +60,8 @@ impl ClientConfig {
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 pub type Confirmation = Box<dyn FnMut(&ConfirmRequest) -> bool>;
 pub type StepObserver = Box<dyn FnMut(&str, Option<(f64, f64)>)>;
+/// Live mode's agent voice: PCM16, 24 kHz, mono, as it streams in.
+pub type VoiceSink = Box<dyn FnMut(&[u8])>;
 
 const KEEP_FRAMES: usize = 16;
 /// The accessibility backends' answer for a control with no press action.
@@ -94,6 +96,8 @@ pub struct Client<T: Transport> {
     monitor: Option<UserMonitor>,
     pub confirmation: Option<Confirmation>,
     pub observer: Option<StepObserver>,
+    /// Plays Live mode's agent voice; without one the audio is dropped.
+    pub voice: Option<VoiceSink>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -125,6 +129,7 @@ impl<T: Transport> Client<T> {
             monitor: None,
             confirmation: None,
             observer: None,
+            voice: None,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -216,6 +221,22 @@ impl<T: Transport> Client<T> {
     pub fn send_audio(&mut self, seq: u32, pcm: &[u8]) -> Result<(), String> {
         self.t
             .send_binary(media::encode(MediaKind::AudioIn, self.now(), seq, pcm))
+    }
+
+    /// Start Live mode: one realtime model hears the audio sent with
+    /// `send_audio`, watches the frames and acts through the usual commands.
+    /// `provider`: e.g. "gemini-live:..." or "openai-realtime:..."; None is the
+    /// brain's default. `speak`: the agent answers aloud (`voice`).
+    pub fn start_live(&mut self, provider: Option<&str>, speak: bool) -> Result<(), String> {
+        let start = LiveStart {
+            provider: provider.map(str::to_string),
+            speak: Some(speak),
+        };
+        self.send(ev::LIVE_START, &start)
+    }
+
+    pub fn stop_live(&mut self) -> Result<(), String> {
+        self.send(ev::LIVE_STOP, &json!({}))
     }
 
     pub fn end_audio(&mut self) -> Result<(), String> {
@@ -339,7 +360,15 @@ impl<T: Transport> Client<T> {
         let text = match self.t.recv(timeout)? {
             // Only when nothing has arrived: a stop already sent comes first.
             None => return self.run_queue().map(|_| None),
-            Some(Incoming::Binary(_)) => return Ok(None), // agent voice: not in this skeleton
+            Some(Incoming::Binary(b)) => {
+                // Live mode's agent voice; any other media from the brain is ignored.
+                if let Ok((MediaKind::VoiceOut, _, _, pcm)) = media::decode(&b)
+                    && let Some(play) = self.voice.as_mut()
+                {
+                    play(pcm);
+                }
+                return Ok(None);
+            }
             Some(Incoming::Closed) => return Err("brain closed the session".into()),
             Some(Incoming::Text(t)) => t,
         };
@@ -386,8 +415,22 @@ impl<T: Transport> Client<T> {
                 )?;
             }
             BrainEvent::AxQuery(q) => {
-                // Only the bound target's elements; without one, nothing (no other app is read).
-                let (elements, frame) = match (self.binding(), self.frames.back().map(|(_, m)| *m)) {
+                // Only the bound target's elements; on the whole screen with
+                // screen_elements, the focused app's (as with the tables);
+                // otherwise nothing (no other app is read).
+                let latest = self.frames.back().map(|(_, m)| *m);
+                let target = self.binding().or_else(|| {
+                    let m = latest?;
+                    self.cfg.screen_elements.then(|| {
+                        privacy::frontmost(
+                            &self.b.capture.windows(),
+                            m.region,
+                            &self.cfg.skip_pids,
+                            self.b.capture.foreground(),
+                        )
+                    })?
+                });
+                let (elements, frame) = match (target, latest) {
                     (Some(target), Some(m)) => {
                         let tree = self.b.ax.tree(target, m.region, m.frame)?;
                         (privacy::element_table(&tree, target, m.frame).0, Some(m.frame))
@@ -408,7 +451,11 @@ impl<T: Transport> Client<T> {
                     },
                 )?;
             }
-            BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
+            BrainEvent::LiveActivity(_)
+            | BrainEvent::LiveTranscript(_)
+            | BrainEvent::LiveState(_)
+            | BrainEvent::TaskUpdated(_)
+            | BrainEvent::Other(_) => {}
         }
         Ok(())
     }

@@ -24,7 +24,9 @@ mod host {
     use glidepath_windows::{CLIENT_NAME, win};
     use serde_json::{Value, json};
     use std::{
+        cell::RefCell,
         io::{self, Read, Write},
+        rc::Rc,
         sync::{
             Arc,
             atomic::{AtomicBool, Ordering},
@@ -197,12 +199,21 @@ mod host {
         if stop.load(Ordering::Acquire) {
             return Ok(());
         }
-        let owner = if client.cfg.mode == Mode::Drive {
+        // Live mode: one realtime model hears the microphone, watches the
+        // screen and acts, all in this session (the panel chose the model).
+        let live_model = config["live_provider"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        // Drive consent and the user's own Live model choice are only taken
+        // from the app that started the planner: it proves itself with its token.
+        let owner = if client.cfg.mode == Mode::Drive || live_model.is_some() {
             Some(
                 config["owner"]
                     .as_str()
                     .filter(|s| s.len() >= 32)
-                    .ok_or("Drive needs the matching Glidepath desktop app and host.")?,
+                    .ok_or("Drive and Live need the matching Glidepath desktop app and host.")?,
             )
         } else {
             None
@@ -211,18 +222,80 @@ mod host {
         if !client.capture_once()? {
             return Err("No initial frame available.".into());
         }
-        let live = config["live"] == true;
+        let live = config["live"] == true || live_model.is_some();
+        let mut talk = None;
+        let speaker = Rc::new(RefCell::new(None::<win::audio::Player>));
+        if let Some(model) = &live_model {
+            // Speech is optional (no speakers: transcripts only); the microphone is not.
+            *speaker.borrow_mut() = win::audio::Player::open().ok();
+            let sink = speaker.clone();
+            client.voice = Some(Box::new(move |pcm: &[u8]| {
+                if let Some(p) = sink.borrow_mut().as_mut() {
+                    let _ = p.play(pcm);
+                }
+            }));
+            let speaks = speaker.borrow().is_some();
+            client.start_live(Some(model), speaks)?;
+            talk = Some(win::audio::Recorder::start()?);
+        }
         emit(json!({"ready":true}));
         let mut frame = Instant::now();
+        let mut every = Duration::from_millis(650);
         let mut seq = 0;
         while live || client.now() < 180.0 {
-            if stop.load(Ordering::Acquire) || client.poll_user()? != Decision::Ignore || client.stopped() {
+            let user = client.poll_user()?;
+            // In Live the user's own mouse or keys pause what the agent is
+            // doing (in-flight commands are cancelled) and the conversation
+            // goes on; Esc twice ends it. A one-off request ends on either.
+            let ends = if live_model.is_some() {
+                user == Decision::KillAll
+            } else {
+                user != Decision::Ignore
+            };
+            if stop.load(Ordering::Acquire) || ends || client.stopped() {
                 break;
             }
+            if let Some(mic) = talk.as_mut() {
+                for chunk in mic.drain()? {
+                    seq += 1;
+                    client.send_audio(seq, &chunk)?;
+                }
+            }
             for data in rx.try_iter().take(8) {
-                deliver(&mut client, &data, &mut seq)?;
+                // In Live the host records the microphone itself.
+                if live_model.is_none() || data[0] == 1 {
+                    deliver(&mut client, &data, &mut seq)?;
+                }
             }
             let incoming = client.pump(Duration::from_millis(30))?;
+            let incoming = match incoming {
+                Some(BrainEvent::LiveState(s)) => {
+                    if let Some(fps) = s.fps.filter(|f| *f > 0.0) {
+                        every = Duration::from_secs_f64((1.0 / fps).max(0.25));
+                    }
+                    emit(json!({"live": {"on": s.on, "provider": s.provider, "error": s.error}}));
+                    if !s.on {
+                        return Err(s.error.unwrap_or_else(|| "Live mode ended.".into()));
+                    }
+                    None
+                }
+                Some(BrainEvent::LiveTranscript(t)) => {
+                    emit(json!({"transcript": {"role": t.role, "text": t.text, "final": t.is_final}}));
+                    None
+                }
+                Some(BrainEvent::LiveActivity(a)) => {
+                    // The user started talking over the agent: its voice stops at once.
+                    if a.who == "user"
+                        && (a.active || a.interrupted)
+                        && let Some(p) = speaker.borrow_mut().as_mut()
+                    {
+                        p.stop();
+                    }
+                    emit(json!({"activity": {"who": a.who, "active": a.active}}));
+                    None
+                }
+                other => other,
+            };
             client.labels.clear();
             client.said.clear();
             client.log.clear();
@@ -237,12 +310,15 @@ mod host {
             {
                 return Ok(());
             }
-            if frame.elapsed() >= Duration::from_millis(650) {
+            if frame.elapsed() >= every {
                 if !client.capture_once()? {
                     return Err("Capture target is unavailable.".into());
                 }
                 frame = Instant::now();
             }
+        }
+        if live_model.is_some() {
+            let _ = client.stop_live();
         }
         client.release_input();
         emit(json!({"state":"Stopped"}));
