@@ -70,6 +70,10 @@ const KEEP_FRAMES: usize = 240;
 /// A background element read is redone this often while the app and its
 /// windows stay put, and dropped if it has not finished within the limit.
 const TABLE_REFRESH: Duration = Duration::from_millis(1500);
+/// After input is posted, frames follow at these delays (then the host's
+/// usual pace), so the planner sees the app's reaction without waiting a
+/// whole capture interval.
+const FOLLOW_UP: [Duration; 2] = [Duration::from_millis(70), Duration::from_millis(250)];
 const TABLE_LIMIT: Duration = Duration::from_millis(2500);
 
 /// A background element-table read in flight: what it was asked for.
@@ -112,6 +116,8 @@ pub struct Client<T: Transport> {
     /// was read from (app, its window rects, when).
     pending: Option<PendingTable>,
     table_basis: Option<(TargetBinding, Vec<[f64; 4]>, Instant)>,
+    /// When input was last posted, and how many follow-up frames went out since.
+    follow_up: Option<(Instant, usize)>,
     guard: FrameGuard,
     /// Recent element tables: id, the app instance they were read from, elements.
     tables: VecDeque<(String, TargetBinding, Vec<AxElement>)>,
@@ -155,6 +161,7 @@ impl<T: Transport> Client<T> {
             frame_windows: VecDeque::new(),
             pending: None,
             table_basis: None,
+            follow_up: None,
             guard,
             tables: VecDeque::new(),
             last_table: None,
@@ -283,9 +290,25 @@ impl<T: Transport> Client<T> {
 
     /// Capture and send one frame if the scope allows it, then the target's
     /// element table (Private mode). Returns whether a frame was sent.
+    /// A follow-up frame is due now: input was posted and the next of the
+    /// FOLLOW_UP delays has passed. Hosts capture then, besides their pace.
+    pub fn frame_due(&self) -> bool {
+        self.follow_up
+            .is_some_and(|(at, n)| n < FOLLOW_UP.len() && at.elapsed() >= FOLLOW_UP[n])
+    }
+
+    fn posted_input(&mut self) {
+        self.follow_up = Some((Instant::now(), 0));
+    }
+
     pub fn capture_once(&mut self) -> Result<bool, String> {
         if self.stopped || self.guard.tripped().is_some() {
             return Ok(false);
+        }
+        if let Some((at, n)) = self.follow_up {
+            // A frame now counts for every follow-up delay already passed.
+            let n = FOLLOW_UP.iter().skip(n).take_while(|d| at.elapsed() >= **d).count() + n;
+            self.follow_up = (n < FOLLOW_UP.len()).then_some((at, n));
         }
         self.poll_tables()?;
         // Live layout first (#748): bounds, windows and input must agree
@@ -715,7 +738,10 @@ impl<T: Transport> Client<T> {
             self.check_point(&line, &mapping, seq)?;
         }
         match self.b.input.post(&events, self.cfg.mode, target) {
-            Ok(via) => Ok(json!({ "via": via })),
+            Ok(via) => {
+                self.posted_input();
+                Ok(json!({ "via": via }))
+            }
             Err(e) => {
                 // Part of the events may have gone out: let go of anything
                 // the agent still holds before reporting the failure.
@@ -817,6 +843,7 @@ impl<T: Transport> Client<T> {
         }
         let started = Instant::now();
         let opened = self.b.input.open(name)?;
+        self.posted_input();
         // How long until the app's window was in front and answering: the
         // planner needs no fixed wait after an open.
         Ok(json!({
@@ -907,7 +934,10 @@ impl<T: Transport> Client<T> {
             return Ok(json!({ "via": "dry-run", "planned": [format!("ax {verb} #{n}")], "element": read_back }));
         }
         match self.b.ax.act(target, &current, &action) {
-            Ok(via) => Ok(json!({ "via": via, "element": read_back })),
+            Ok(via) => {
+                self.posted_input();
+                Ok(json!({ "via": via, "element": read_back }))
+            }
             // A control with no accessible press action (custom-drawn
             // buttons): in Drive, click its centre, re-read a moment ago.
             Err(e) if self.cfg.mode == Mode::Drive && e == NO_PRESS => {
@@ -943,7 +973,10 @@ impl<T: Transport> Client<T> {
                 };
                 let events = plan::plan(&click, &m)?;
                 match self.b.input.post(&events, self.cfg.mode, None) {
-                    Ok(via) => Ok(json!({ "via": via, "element": read_back, "fallback": "click" })),
+                    Ok(via) => {
+                        self.posted_input();
+                        Ok(json!({ "via": via, "element": read_back, "fallback": "click" }))
+                    }
                     Err(e) => {
                         self.release_input();
                         Err(e)

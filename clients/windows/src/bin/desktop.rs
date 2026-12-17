@@ -310,7 +310,7 @@ mod host {
             {
                 return Ok(());
             }
-            if frame.elapsed() >= every {
+            if frame.elapsed() >= every || client.frame_due() {
                 if !client.capture_once()? {
                     return Err("Capture target is unavailable.".into());
                 }

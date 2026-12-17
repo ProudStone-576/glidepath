@@ -114,6 +114,34 @@ fn frames_say_they_were_captured_after_the_inputs_before_them() {
 }
 
 #[test]
+fn posted_input_asks_for_two_quick_frames_then_the_usual_pace() {
+    // After a click the host captures at about 70 ms and 250 ms, so the
+    // planner sees the reaction without waiting a whole capture interval.
+    let (mut c, mut brain, _h) = session(Mode::Background, true);
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    brain.expect("ax.elements");
+    assert!(!c.frame_due(), "nothing posted yet");
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c1", "line": "click 640 360", "frame_seq": 1, "mode": "background"}]),
+    );
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    assert!(!c.frame_due(), "too soon");
+    std::thread::sleep(Duration::from_millis(80));
+    assert!(c.frame_due());
+    assert!(c.capture_once().unwrap());
+    assert!(!c.frame_due(), "the first follow-up was sent");
+    std::thread::sleep(Duration::from_millis(180));
+    assert!(c.frame_due());
+    assert!(c.capture_once().unwrap());
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!c.frame_due(), "back to the host's pace");
+}
+
+#[test]
 fn commands_inherit_the_batch_frame_unless_they_name_their_own() {
     let (mut c, mut brain, h) = session(Mode::DryRun, false);
     assert!(c.capture_once().unwrap());
