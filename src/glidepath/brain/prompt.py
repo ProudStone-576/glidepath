@@ -129,6 +129,22 @@ SYSTEM_PROMPT = _platform_prompt()
 _MAC_SPOTLIGHT_LINE = """- Prefer keyboard shortcuts: cmd+space opens Spotlight, cmd+l focuses a browser address bar, cmd+t opens a new tab, cmd+tab switches apps."""
 _MAC_OPEN_LINES = """- To open an app or a folder, or to switch to an app, write open "Name" (open "Safari", open "TextEdit", open "Downloads"). Never use Spotlight (cmd+space) or cmd+tab for that: system-wide shortcuts do not reach the app you are working in.
 - Prefer keyboard shortcuts inside an app: cmd+l focuses a browser address bar, cmd+t opens a new tab, cmd+n a new window or document."""
+# The Glidepath Windows app opens apps by name through the shell (App Paths,
+# then Start menu shortcuts) and links in the default browser. It has no
+# picture copy, so only the open lines go in.
+_WIN_START_LINE = (
+    "- Press win to open Start, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps."
+)
+_WIN_OPEN_LINES = (
+    '- To open an app, or to switch to it, write open "Name" (open "Notepad", open "Chrome", open "File Explorer"); '
+    'to open a web page write open "https://...". It is one step: never search the Start menu for an app.\n'
+    "- Inside an app use its shortcuts: ctrl+l for the browser address bar, ctrl+t for a new tab, ctrl+n for a new "
+    "window or document."
+)
+WIN_OPEN_COMMAND_LINE = (
+    'open "https://example.com" or open "mailto:user@example.com" (draft only, never sends; encode spaces as %20)\n'
+    'open "Name"               (open an app, or switch to it: open "Notepad")\n'
+)
 OPEN_COMMAND_LINE = (
     'open "https://example.com" or open "mailto:user@example.com" (draft only, never sends; encode spaces as %20)\n'
     'open "Name"               (open an app or folder, or switch to an app: open "Safari")\n'
@@ -283,6 +299,10 @@ def system_prompt(
     if app_client and not guide and platform == "macos":
         prompt = prompt.replace(_MAC_SPOTLIGHT_LINE, _MAC_OPEN_LINES).replace(
             "wait MS ", OPEN_COMMAND_LINE + "wait MS ", 1
+        )
+    elif app_client and not guide and platform == "windows":
+        prompt = prompt.replace(_WIN_START_LINE, _WIN_OPEN_LINES).replace(
+            "wait MS ", WIN_OPEN_COMMAND_LINE + "wait MS ", 1
         )
     if not draw:
         prompt = prompt.replace(DRAW_SECTION, "")

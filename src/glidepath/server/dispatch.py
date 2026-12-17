@@ -339,6 +339,18 @@ RECOVERY_HINTS = {
     "and ask the user to switch to Drive mode.",
 }
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
+# The client refused a click, drag or scroll because the window under that
+# point is not the one the planner saw (a hit test, nothing posted).
+MOVED_HINT = (
+    "the screen changed under that point (a window opened, closed or moved), so nothing was clicked. "
+    "Look at the new screenshot and plan the step again."
+)
+
+
+def moved_under(error) -> bool:
+    return isinstance(error, str) and error.split(":")[0].strip() == "off_target_window"
+
+
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
 
 
@@ -487,6 +499,14 @@ class SessionBrain(Brain):
             self._refused_turn = True
             self.interrupt("command rejected")
             if error == "stale_target":
+                if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
+                    self.killswitch.trigger("no fresh frame")
+            elif moved_under(error) and self._recoveries < MAX_RECOVERIES:
+                # The client hit-tested the point and posted nothing: a window
+                # opened, closed or moved there since the frame. In every mode,
+                # Drive included, the next turn plans on a newer frame.
+                self._recoveries += 1
+                self.feedback.append(f"{cmd.raw} did not run: {MOVED_HINT}")
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
             elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:

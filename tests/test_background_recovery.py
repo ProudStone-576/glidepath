@@ -26,6 +26,7 @@ from brain_host import as_brain_host
 from test_server import ack, client, send, until
 
 import base64
+import json
 from io import BytesIO
 
 from PIL import Image
@@ -210,8 +211,12 @@ def test_recoverable_table_and_prompts():
     assert "cmd+space opens Spotlight" in system_prompt(platform="macos")
     app = system_prompt(platform="macos", app_client=True)
     assert "Spotlight (cmd+space)" in app and "cmd+tab switches apps" not in app
-    for platform in ("windows", "linux"):
-        assert system_prompt(platform=platform, app_client=True) == system_prompt(platform=platform)
+    # The Windows app opens apps by name; the Start menu is no longer suggested.
+    win = system_prompt(platform="windows", app_client=True)
+    assert 'open "Notepad"' in win and "never search the Start menu" in win and "Press win to open Start" not in win
+    assert "copy X Y W H" not in win, "the Windows app has no picture copy"
+    assert "Press win to open Start" in system_prompt(platform="windows")
+    assert system_prompt(platform="linux", app_client=True) == system_prompt(platform="linux")
     assert system_prompt(platform="macos", app_client=True, guide=True) == system_prompt(platform="macos", guide=True)
 
 
@@ -446,3 +451,46 @@ def test_an_opened_apps_name_never_changes_the_shared_app_or_the_excluded_apps(m
     opened = [r for r in results if r.command.verb == "open"]
     assert len(opened) == 1 and opened[0].error is None
     assert opened[0].opened_app == ("Other" if mode == "drive" else None)
+
+
+def test_a_click_refused_because_a_window_moved_over_it_is_retried_on_a_new_frame(monkeypatch):
+    # The Windows client hit-tests every Drive click on the whole screen and
+    # refuses one whose point now belongs to another window (a dialog opened,
+    # Notepad came up over the search box). Nothing was posted, so the task
+    # goes on: the planner is told why and plans again on a newer frame.
+    from test_server import frame
+
+    from glidepath.server.dispatch import MOVED_HINT
+
+    as_brain_host(monkeypatch, "windows")
+    seen = []
+    planner(monkeypatch, [["click 10 10"], ["click 20 20", 'done "clicked"']], seen)
+    covered = "off_target_window: another window is now over that point; nothing was clicked"
+
+    async def run():
+        async with client("background", platform="windows") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="click the search box")
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            assert first["line"] == "click 10 10"
+            await refuse(ws, first, covered)
+            await ws.send(frame(18, "grey"))  # the new screen
+            await send(ws, "media.frame.meta", seq=18, display=7)
+            lines, seq = [], 18
+            async with asyncio.timeout(10):
+                while True:
+                    event = json.loads(await ws.recv())
+                    if event["type"] == "computer.commands":
+                        for c in event["data"]["cmds"]:
+                            lines.append(c["line"])
+                            await ack(ws, c)
+                            seq += 1  # the screen after the step
+                            await ws.send(frame(seq, "grey"))
+                            await send(ws, "media.frame.meta", seq=seq, display=7)
+                    elif event["type"] == "task.updated" and event["data"].get("state") == "done":
+                        break
+            assert lines[0] == "click 20 20" and lines[-1] == 'done "clicked"', lines
+            assert not s.stopped
+
+    asyncio.run(run())
+    assert f"click 10 10 did not run: {MOVED_HINT}" in seen[1][1]
