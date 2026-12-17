@@ -478,6 +478,25 @@ class SessionBrain(Brain):
         super().__init__(*args, **kwargs)
         if isinstance(self.executor, WireSink):
             self.executor.stopping = self._stopping
+        self._opened_in_task: set[str] = set()  # what `open` opened in this task (case-folded)
+
+    def skips_reopen(self, cmd, timing, assessment) -> bool:
+        """An `open` of something this task already opened is not run again:
+        every open of an app makes one more window or tab (the screen changes,
+        so the repeat guard cannot see it). The model is told it is open."""
+        if cmd.verb != "open" or str(cmd.args.get("text", "")).casefold() not in self._opened_in_task:
+            return False
+        if assessment is not None:
+            assessment.cancel()
+        timing.dispatched_t = self.clock.now()
+        timing.extra["verdict"] = "deny"
+        timing.extra["soft"] = True  # not a refusal: the run goes on
+        why = "already opened in this task; it is open, so go on with the next step"
+        self.confirmed.append(f"{cmd.as_written} (not run: {why})")
+        self.feedback.append(f"{cmd.as_written} not run: {why}")
+        self._log("reopen_skipped", line=cmd.raw)
+        self._finish_timing(timing)
+        return True
 
     def frontmost_app(self):
         """The client's last report (client.state); None in Private mode when
@@ -517,6 +536,8 @@ class SessionBrain(Brain):
             return  # over a limit or not drawable on this client: no command id, the run goes on
         if self.skips_past_stroke_limit(cmd, timing, assessment):
             return  # past this turn's mouse-drawing limit: no command id, the run goes on next turn
+        if self.skips_reopen(cmd, timing, assessment):
+            return  # no command id, the run goes on
         if not s.local:
             self.executor.held.keys = list(s.state.get("held", []))
         s.serial += 1
@@ -540,6 +561,8 @@ class SessionBrain(Brain):
                 with suppress(Exception):
                     await s.emit("computer.safety.finished", cmd_id=cmd_id, withdrawn=True)
         timing.extra["cmd_id"] = s.cmd_id
+        if cmd.verb == "open" and not timing.extra.get("error") and timing.extra.get("verdict") in ("allow", "confirm"):
+            self._opened_in_task.add(str(cmd.args.get("text", "")).casefold())
         await self.report(timing)
         if timing.extra.get("repeat_skipped") or timing.extra.get("skipped"):
             # The repeat guard skipped it, or a stop landed while it was gated

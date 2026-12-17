@@ -1,0 +1,60 @@
+"""An `open` of something the task already opened is not run again: each
+open makes one more window or tab, so the screen changes and the repeat
+guard cannot catch it. The model is told the app is open."""
+
+import asyncio
+import json
+
+from brain_host import as_brain_host
+from test_background_recovery import planner
+from test_server import ack, client, send
+
+
+def run_task(monkeypatch, turns, text="open notepad and write a list"):
+    as_brain_host(monkeypatch, "windows")
+    seen = []
+    planner(monkeypatch, turns, seen)
+
+    async def run():
+        sent = []
+        async with client("background", platform="windows") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text=text)
+            async with asyncio.timeout(10):
+                while True:
+                    event = json.loads(await ws.recv())
+                    kind, data = event["type"], event["data"]
+                    if kind == "computer.commands":
+                        for c in data["cmds"]:
+                            sent.append(c["line"])
+                            await ack(ws, c)
+                    elif kind == "task.updated" and data.get("state") in ("done", "stopped", "failed"):
+                        return sent
+
+    return asyncio.run(run()), seen
+
+
+def test_a_second_open_of_the_same_app_is_not_sent(monkeypatch):
+    sent, seen = run_task(
+        monkeypatch,
+        [['open "Notepad"'], ['open "notepad"', 'type "milk"', 'done "wrote it"']],
+    )
+    assert sent == ['open "Notepad"', 'type "milk"', 'done "wrote it"']
+    assert len(seen) == 2
+
+
+def test_the_model_is_told_the_app_is_already_open(monkeypatch):
+    sent, seen = run_task(
+        monkeypatch,
+        [['open "Notepad"'], ['open "Notepad"'], ['done "ok"']],
+    )
+    assert sent.count('open "Notepad"') == 1
+    assert "already opened in this task" in seen[2][1]
+
+
+def test_a_different_app_still_opens(monkeypatch):
+    sent, _ = run_task(
+        monkeypatch,
+        [['open "Notepad"'], ['open "Calculator"', 'done "ok"']],
+    )
+    assert sent[:2] == ['open "Notepad"', 'open "Calculator"']
