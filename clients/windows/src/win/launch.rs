@@ -1,6 +1,7 @@
 //! `open "..."` on Windows: the shell starts the app or link, as the Run box
 //! and the Start menu do. What may be opened is decided in `crate::launch`.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -10,12 +11,14 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowThreadProcessId, SMTO_ABORTIFHUNG, SW_RESTORE, SW_SHOWNORMAL, SendMessageTimeoutW,
-    SetForegroundWindow, ShowWindow, WM_NULL,
+    GW_OWNER, GWL_EXSTYLE, GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowTextLengthW,
+    GetWindowThreadProcessId, SMTO_ABORTIFHUNG, SW_RESTORE, SW_SHOWNORMAL, SendMessageTimeoutW, SetForegroundWindow,
+    ShowWindow, WM_NULL, WS_EX_NOACTIVATE,
 };
 use windows::core::{HSTRING, w};
 
 use crate::launch::{self, Launch};
+use crate::winlist::RawWindow;
 
 fn shell_open(target: &Path) -> bool {
     let file = HSTRING::from(target.as_os_str());
@@ -23,6 +26,41 @@ fn shell_open(target: &Path) -> bool {
     let code = unsafe { ShellExecuteW(None, w!("open"), &file, None, None, SW_SHOWNORMAL) };
     // ShellExecute returns a value above 32 when it started something.
     code.0 as isize > 32
+}
+
+/// A folder Windows knows by this name (Downloads, Documents, Pictures, ...,
+/// in this PC's own names), from the Known Folder list. The user's own
+/// folder wins over a shared one of the same name.
+fn known_folder(name: &str) -> Option<PathBuf> {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
+    use windows::Win32::UI::Shell::{IKnownFolderManager, KnownFolderManager};
+    let profile = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    let mut found: Vec<PathBuf> = Vec::new();
+    // SAFETY: COM calls on this thread (initialized by win::init); every
+    // buffer the manager allocates is freed with CoTaskMemFree.
+    unsafe {
+        let manager: IKnownFolderManager = CoCreateInstance(&KnownFolderManager, None, CLSCTX_INPROC_SERVER).ok()?;
+        let mut ids = std::ptr::null_mut();
+        let mut count = 0u32;
+        manager.GetFolderIds(&mut ids, &mut count).ok()?;
+        for i in 0..count as usize {
+            let Ok(folder) = manager.GetFolder(ids.add(i)) else {
+                continue;
+            };
+            let Ok(raw) = folder.GetPath(0) else { continue }; // virtual folders have none
+            let path = PathBuf::from(raw.to_string().unwrap_or_default());
+            CoTaskMemFree(Some(raw.0 as *const _));
+            let named = path
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name));
+            if named && path.is_dir() {
+                found.push(path);
+            }
+        }
+        CoTaskMemFree(Some(ids as *const _));
+    }
+    found.sort_by_key(|p| !profile.as_ref().is_some_and(|home| p.starts_with(home)));
+    found.into_iter().next()
 }
 
 fn start_menus() -> Vec<PathBuf> {
@@ -65,20 +103,44 @@ fn image_stem(hwnd: HWND) -> Option<String> {
 /// top window forward itself.
 const FORWARD_AFTER: Duration = Duration::from_millis(1200);
 
-/// The app's topmost visible window, brought to the front (restored when
-/// minimized). Joins the foreground thread's input state for the switch, as
-/// Windows only lets the foreground's own queue hand the front over.
-fn bring_forward(app: &str) -> bool {
-    let Some(w) = super::probe::raw_windows().into_iter().find(|w| {
-        w.visible
-            && !w.cloaked
-            && !w.tool
-            && super::probe::image_path(w.pid)
-                .and_then(|p| Some(Path::new(&p).file_stem()?.to_string_lossy().to_lowercase()))
-                .is_some_and(|stem| stem.contains(app))
-    }) else {
-        return false;
-    };
+/// What was on screen before a launch: the front window and every window.
+struct Before {
+    front: HWND,
+    windows: HashSet<isize>,
+}
+
+fn snapshot() -> Before {
+    Before {
+        front: foreground(),
+        windows: super::probe::raw_windows().iter().map(|w| w.hwnd).collect(),
+    }
+}
+
+/// A window Alt+Tab would list: unowned, activatable and titled (not a
+/// flyout, tooltip or popup of the app).
+fn app_window(hwnd: HWND) -> bool {
+    // SAFETY: read-only queries on a window handle; a stale one reads as empty.
+    unsafe {
+        let unowned = GetWindow(hwnd, GW_OWNER).map_or(true, |o| o.0.is_null());
+        let activatable = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE.0 == 0;
+        unowned && activatable && GetWindowTextLengthW(hwnd) > 0
+    }
+}
+
+fn shows_app(w: &RawWindow, app: &str) -> bool {
+    w.visible
+        && !w.cloaked
+        && !w.tool
+        && app_window(super::probe::hwnd(w.hwnd))
+        && super::probe::image_path(w.pid)
+            .and_then(|p| Some(Path::new(&p).file_stem()?.to_string_lossy().to_lowercase()))
+            .is_some_and(|stem| stem.contains(app))
+}
+
+/// A window to the front (restored when minimized). Joins the foreground
+/// thread's input state for the switch, as Windows only lets the
+/// foreground's own queue hand the front over.
+fn bring_forward(w: &RawWindow) -> bool {
     let hwnd = super::probe::hwnd(w.hwnd);
     // SAFETY: window calls on a handle just listed; attach and detach pair up
     // on this thread, and a closed window only makes the calls fail.
@@ -102,61 +164,84 @@ const SAME_WINDOW_GRACE: Duration = Duration::from_millis(400);
 
 /// Wait for a new foreground window (of `app` when known) that answers
 /// messages: the app is ready for keys and clicks. Returns its image name.
-/// An app already in front that opens the request in its own window (a new
-/// Notepad tab) counts after SAME_WINDOW_GRACE.
-fn wait_ready(before: HWND, app: Option<&str>) -> Option<String> {
+/// A new window of the app that Windows keeps behind (its foreground lock)
+/// is brought forward as soon as it appears. An app already running that
+/// opens the request in its own window (a new Notepad tab) counts once it is
+/// in front: after SAME_WINDOW_GRACE when it already was, else its top
+/// window is brought forward after FORWARD_AFTER.
+fn wait_ready(before: &Before, app: Option<&str>) -> Option<String> {
     let started = Instant::now();
     let deadline = started + READY_LIMIT;
-    let mut forwarded = false;
+    let (mut forwarded_new, mut forwarded_old) = (false, false);
     while Instant::now() < deadline {
-        if let Some(want) = app
-            && !forwarded
-            && started.elapsed() >= FORWARD_AFTER
-        {
-            forwarded = true;
-            bring_forward(want);
-        }
         let now = foreground();
-        let same = now == before;
-        if !now.0.is_null() && (!same || (app.is_some() && started.elapsed() >= SAME_WINDOW_GRACE)) {
+        let windows = super::probe::raw_windows();
+        let fresh = app.and_then(|want| {
+            windows
+                .iter()
+                .find(|w| !before.windows.contains(&w.hwnd) && shows_app(w, want))
+        });
+        // An old window counts only when the app opened nothing new (it
+        // reused its window) and the grace has passed.
+        let old = before.windows.contains(&(now.0 as isize));
+        let settled = fresh.is_none() && started.elapsed() >= SAME_WINDOW_GRACE;
+        let candidate = match app {
+            Some(_) => !old || settled,
+            None => now != before.front,
+        };
+        if !now.0.is_null() && candidate {
             let stem = image_stem(now);
             let ours = match (app, &stem) {
                 (Some(want), Some(got)) => got.to_lowercase().contains(want),
-                _ => !same,
+                _ => true,
             };
-            let mut answer = 0usize;
-            // SAFETY: a no-op message with a timeout: a hung window just times out.
-            let alive = unsafe {
-                SendMessageTimeoutW(
-                    now,
-                    WM_NULL,
-                    WPARAM(0),
-                    LPARAM(0),
-                    SMTO_ABORTIFHUNG,
-                    1000,
-                    Some(&mut answer),
-                )
-            }
-            .0 != 0;
-            if ours && alive {
+            if ours && answers(now) {
                 return stem;
             }
         }
-        std::thread::sleep(Duration::from_millis(40));
+        if let Some(want) = app {
+            if !forwarded_new && let Some(w) = fresh {
+                forwarded_new = bring_forward(w);
+            } else if !forwarded_old && started.elapsed() >= FORWARD_AFTER {
+                forwarded_old = true;
+                if let Some(w) = windows.iter().find(|w| shows_app(w, want)) {
+                    bring_forward(w);
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(25));
     }
     None
+}
+
+/// The window answers messages (not hung), waiting at most a second.
+fn answers(hwnd: HWND) -> bool {
+    let mut answer = 0usize;
+    // SAFETY: a no-op message with a timeout: a hung window just times out.
+    unsafe {
+        SendMessageTimeoutW(
+            hwnd,
+            WM_NULL,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            1000,
+            Some(&mut answer),
+        )
+    }
+    .0 != 0
 }
 
 /// Opens an app by name or a link, then waits (up to READY_LIMIT) until its
 /// window is in front and answering.
 pub fn open(name: &str) -> Result<Opened, String> {
-    let before = foreground();
+    let before = snapshot();
     match launch::parse(name)? {
         Launch::Link(url) => {
             if !shell_open(Path::new(&url)) {
                 return Err(format!("could not open {url}"));
             }
-            let app = wait_ready(before, None);
+            let app = wait_ready(&before, None);
             Ok(Opened {
                 via: "shell",
                 ready: app.is_some(),
@@ -164,6 +249,17 @@ pub fn open(name: &str) -> Result<Opened, String> {
             })
         }
         Launch::App(app) => {
+            if let Some(folder) = known_folder(&app) {
+                if !shell_open(&folder) {
+                    return Err(format!("could not open the {app} folder"));
+                }
+                let shown = wait_ready(&before, Some("explorer"));
+                return Ok(Opened {
+                    via: "known_folder",
+                    ready: shown.is_some(),
+                    app: shown,
+                });
+            }
             let via = if shell_open(Path::new(&app)) {
                 "shell"
             } else {
@@ -184,7 +280,7 @@ pub fn open(name: &str) -> Result<Opened, String> {
             };
             // A shortcut can start an exe of any name: any new front window counts.
             let known = (via == "shell").then_some(app.as_str());
-            let shown = wait_ready(before, known);
+            let shown = wait_ready(&before, known);
             Ok(Opened {
                 via,
                 ready: shown.is_some(),

@@ -39,7 +39,7 @@ from ..tasks import TaskStore
 from ..tasks.routines import Recording
 from ..elements import ElementStore
 from ..types import Frame
-from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
+from .dispatch import FAILED_STOP, DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
 from . import routines
 
 HEADER = struct.Struct(">BdI")
@@ -1103,6 +1103,11 @@ class Session:
         "guide_mode": "Guide mode never acts; switch to Background or Drive to run it",
     }
 
+    # Client errors after which the model may finish the request: an app or
+    # folder the client could not find by that name, a screen that changed.
+    # Never after a safety denial, a stop, Guide mode or another app's window.
+    NO_FALLBACK = frozenset({"off_target_app", "mode_unavailable", "guide_mode"})
+
     def start_instant(self, text, intent, mode=None, decider=None, user=False):
         """Run an instant command as a task of its own (src/glidepath/instant.py)."""
         self.mode = mode or self.mode
@@ -1153,8 +1158,23 @@ class Session:
                         else "stopped"
                     )
                 )
-                why = self.INSTANT_ERRORS.get(why.split(":")[0], why)
-                await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
+                code = why.split(":")[0]
+                error = failed[0].extra.get("error") if failed else None
+                # A failed line stops the brain itself (FAILED_STOP); only a
+                # stop for another reason (Esc, the user) ends the task here.
+                user_stop = b.killswitch.stopped and b.killswitch.reason != FAILED_STOP
+                if error and code not in self.NO_FALLBACK and not user_stop:
+                    # Once, to the model, with what already ran: it plans from
+                    # the screen as it is now.
+                    ran = "; ".join(m.command for m in b.timings if m not in failed) or "nothing"
+                    note = f"(Already done: {ran}. Then {failed[0].command} failed: {error[:120]}.)"
+                    self.job.add_done_callback(
+                        lambda _: asyncio.ensure_future(self._planner_after_instant(t, note, t.id in self.user_tasks))
+                    )
+                    status = "fallback"
+                else:
+                    why = self.INSTANT_ERRORS.get(code, why)
+                    await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
             else:
                 status = "done"
         except AgentActing as exc:
@@ -1184,6 +1204,12 @@ class Session:
         self.current = None
         await self.publish_tasks()
         await self.label("Listening")
+
+    async def _planner_after_instant(self, t, note, user):
+        try:
+            await self.start(f"{t.title}\n{note}", user=user)
+        except Exception as exc:  # no model key, busy, a mode the model cannot use
+            await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {exc}"[:300])
 
     def _log_instant(self, kind, status, timings):
         # Omit arguments, client errors and the placeholder model timestamps from raw().

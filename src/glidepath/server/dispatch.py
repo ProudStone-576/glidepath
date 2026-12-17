@@ -367,6 +367,9 @@ def moved_under(error) -> bool:
 
 
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
+FOCUS_SETTLED_MS = 200
+# The killswitch reason when a command failed or was denied (not a user stop).
+FAILED_STOP = "command failed or denied"  # a focus read unchanged this long after the last command is current
 FOCUS_WAIT_S = 2.0  # how long a line with unknown focus waits for a fresh report before asking
 
 
@@ -382,11 +385,16 @@ def reported_focus(s):
     stale however recently it arrived (a slow read reports old focus).
     A report without `after_cmd` counts only before any line moved focus.
     Also, a report counts only once it arrived FOCUS_REPORT_LAG_S after
-    that line ran."""
-    if getattr(s, "state_t", 0.0) < getattr(s, "focus_moved_t", 0.0) + FOCUS_REPORT_LAG_S:
-        return None
+    that line ran, or at once when the client read it after that line ran
+    (its `after_cmd`) and polled it until it had not changed for
+    FOCUS_SETTLED_MS (`settled_ms`)."""
     f = s.state.get("ax_focus")
     if not isinstance(f, dict):
+        return None
+    state_t, moved_t = getattr(s, "state_t", 0.0), getattr(s, "focus_moved_t", 0.0)
+    settled = f.get("settled_ms")
+    settled = isinstance(settled, int) and not isinstance(settled, bool) and settled >= FOCUS_SETTLED_MS
+    if state_t < moved_t + FOCUS_REPORT_LAG_S and not settled:
         return None
     after = _cmd_serial(f.get("after_cmd"))
     if after < getattr(s, "focus_moved_serial", 0) or after > s.serial:
@@ -534,7 +542,7 @@ class SessionBrain(Brain):
                 self._recoveries += 1
                 self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
             else:
-                self.killswitch.trigger("command failed or denied")
+                self.killswitch.trigger(FAILED_STOP)
         elif cmd.verb == "note":
             await s.publish_tasks()
         elif cmd.verb in MUTATING:

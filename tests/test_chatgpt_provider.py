@@ -515,7 +515,9 @@ def test_tool_call_lines_stream_out_and_codex_gets_an_answer():
         await t.from_codex.put(note("turn/completed", turn={"id": "U", "status": "completed"}))
 
     async def consume(p):
-        return [c async for c in p.stream(MSGS, images=[FRAME])]
+        chunks = [c async for c in p.stream(MSGS, images=[FRAME])]
+        await asyncio.sleep(0.05)  # the interrupt goes out in the background
+        return chunks
 
     chunks, t = run_memory(turn, consume)
     assert chunks == ["press cmd+t\n", 'done "ok"\n']  # the chat text after the tool call is not a command
@@ -526,6 +528,40 @@ def test_tool_call_lines_stream_out_and_codex_gets_an_answer():
     assert [tool["name"] for tool in start["dynamicTools"]] == ["glidepath_commands"]
     init = next(m for m in t.sent if m.get("method") == "initialize")["params"]
     assert init["capabilities"] == {"experimentalApi": True}
+    assert not any(m.get("method") == "turn/interrupt" for m in t.sent)  # it completed within the grace
+
+
+def test_the_stream_ends_once_the_tool_call_delivers_its_lines():
+    # Codex never completes this turn: the lines alone end the stream.
+    async def turn(t):
+        await t.from_codex.put(
+            {
+                "id": 7,
+                **note("item/tool/call", callId="c", tool="glidepath_commands", arguments={"lines": ["press cmd+t"]}),
+            }
+        )
+
+    async def consume(p):
+        async with asyncio.timeout(2):
+            chunks = [c async for c in p.stream(MSGS)]
+        await asyncio.sleep(0.05)  # the interrupt goes out in the background
+        return chunks
+
+    chunks, t = run_memory(turn, consume)
+    assert chunks == ["press cmd+t\n"]
+    assert any(m.get("method") == "turn/interrupt" for m in t.sent)
+
+
+def test_a_text_only_turn_still_waits_for_completion():
+    async def turn(t):
+        await t.from_codex.put(note("item/agentMessage/delta", itemId="a", delta='done "ok"'))
+        await t.from_codex.put(note("turn/completed", turn={"id": "U", "status": "completed"}))
+
+    async def consume(p):
+        return [c async for c in p.stream(MSGS)]
+
+    chunks, t = run_memory(turn, consume)
+    assert chunks == ['done "ok"\n']
     assert not any(m.get("method") == "turn/interrupt" for m in t.sent)  # completed turns are not interrupted
 
 
@@ -574,12 +610,7 @@ def test_a_cancel_that_lands_as_a_message_arrives_still_cancels_the_turn():
     outcome: dict = {}
 
     async def turn(t):
-        await t.from_codex.put(
-            {
-                "id": 7,
-                **note("item/tool/call", callId="c", tool="glidepath_commands", arguments={"lines": ['done "ok"']}),
-            }
-        )
+        await t.from_codex.put(note("item/started", item={"type": "reasoning", "id": "r"}))
 
     async def consume(p):
         async def read():
@@ -587,10 +618,10 @@ def test_a_cancel_that_lands_as_a_message_arrives_still_cancels_the_turn():
                 got.append(chunk)
 
         task = asyncio.create_task(read())
-        while not got:
+        while not chatgpt._CLIENTS or "T" not in next(iter(chatgpt._CLIENTS.values()))._threads:
             await asyncio.sleep(0)
         for _ in range(5):
-            await asyncio.sleep(0)  # the stream is back waiting for Codex's next message
+            await asyncio.sleep(0)  # the stream is waiting for Codex's next message
         client = next(iter(chatgpt._CLIENTS.values()))
         # The message and the cancel in the same loop step: the turn is still
         # running when it is cancelled.
@@ -603,7 +634,7 @@ def test_a_cancel_that_lands_as_a_message_arrives_still_cancels_the_turn():
             outcome["result"] = "cancelled"
 
     run_memory(turn, consume)
-    assert got == ['done "ok"\n']
+    assert got == []
     assert outcome["result"] == "cancelled"
 
 
@@ -647,26 +678,20 @@ def test_stopping_mid_turn_interrupts_codex():
     """Esc twice cancels the brain's task while Codex is still thinking."""
 
     async def turn(t):
-        await t.from_codex.put(
-            {
-                "id": 7,
-                **note("item/tool/call", callId="c", tool="glidepath_commands", arguments={"lines": ["press cmd+t"]}),
-            }
-        )
+        await t.from_codex.put(note("item/started", item={"type": "reasoning", "id": "r"}))
 
     async def consume(p):
         gen = p.stream(MSGS)
-        first = await gen.__anext__()
         task = asyncio.ensure_future(gen.__anext__())
-        await asyncio.sleep(0.02)
+        while not chatgpt._CLIENTS or "T" not in next(iter(chatgpt._CLIENTS.values()))._threads:
+            await asyncio.sleep(0)
+        await asyncio.sleep(0.02)  # turn/start answered: Codex is thinking
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
         await asyncio.sleep(0.05)
-        return first
 
-    first, t = run_memory(turn, consume)
-    assert first == "press cmd+t\n"
+    _, t = run_memory(turn, consume)
     assert any(m.get("method") == "turn/interrupt" for m in t.sent)
 
 

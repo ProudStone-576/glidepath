@@ -915,3 +915,34 @@ fn focus_reads_name_the_editor_and_the_address_bar() {
         std::thread::sleep(Duration::from_millis(800));
     }
 }
+
+#[test]
+fn open_finds_known_folders_by_name() {
+    // `open "Downloads"`: the folder Windows lists under that name, shown in
+    // File Explorer, ready when its window answers in front.
+    if !enabled() {
+        return;
+    }
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW, PostMessageW, WM_CLOSE};
+    win::init().unwrap();
+    for name in ["Downloads", "documents"] {
+        let t = Instant::now();
+        let opened = win::launch::open(name).unwrap();
+        let ms = t.elapsed().as_millis();
+        // SAFETY: reads the foreground window's title into a local buffer.
+        let (front, title) = unsafe {
+            let front = GetForegroundWindow();
+            let mut buf = [0u16; 256];
+            let n = GetWindowTextW(front, &mut buf);
+            (front, String::from_utf16_lossy(&buf[..n.max(0) as usize]))
+        };
+        println!("open {name:<10} {ms:>5} ms {opened:?} title={title:?}");
+        assert_eq!(opened.via, "known_folder");
+        assert!(opened.ready, "{opened:?}");
+        assert!(title.to_lowercase().contains(&name.to_lowercase()), "{title}");
+        // SAFETY: a close request to the Explorer window this open showed.
+        let _ = unsafe { PostMessageW(Some(front), WM_CLOSE, Default::default(), Default::default()) };
+        std::thread::sleep(Duration::from_millis(600));
+    }
+    assert!(win::launch::open("no such folder or app 42").is_err());
+}

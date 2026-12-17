@@ -52,6 +52,9 @@ from .base import Delta, Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 TOOL_NAME = "glidepath_commands"
 MAX_LINES_PER_CALL = 24
+# After a tool call hands over lines, how long the turn waits for more (a
+# second call, a retry) before it ends without Codex's closing message.
+HANDOFF_GRACE_S = 0.25
 MAX_LINE_CHARS = 2000
 
 TOOL_DESCRIPTION = (
@@ -856,11 +859,20 @@ class ChatGPTProvider:
             # the message arrives, and the brain then waits forever for a
             # turn it cancelled (an early done during the Codex turn).
             deadline = asyncio.get_running_loop().time() + self.turn_timeout_s
+            handed_at = None  # when a tool call last handed over lines
             while True:
-                if deadline - asyncio.get_running_loop().time() <= 0:
+                limit = deadline if handed_at is None else min(deadline, handed_at + HANDOFF_GRACE_S)
+                if limit - asyncio.get_running_loop().time() <= 0:
+                    if limit < deadline:
+                        break  # lines in hand and nothing more came
                     raise TimeoutError
-                async with asyncio.timeout_at(deadline):
-                    msg = await queue.get()
+                try:
+                    async with asyncio.timeout_at(limit):
+                        msg = await queue.get()
+                except TimeoutError:
+                    if limit < deadline:
+                        break
+                    raise
                 if msg is None:
                     raise ProviderError(
                         "the Codex CLI stopped mid-turn"
@@ -894,6 +906,14 @@ class ChatGPTProvider:
                             sent_lines += 1
                             yield Delta(line + "\n", attempt_len, attempt)
                             attempt_len += len(line) + 1
+                        if lines:
+                            # The turn's lines are in hand. Codex would now send
+                            # the tool result back to the model for a closing
+                            # message nobody reads (a second round trip, about
+                            # 2 s). Wait only HANDOFF_GRACE_S for anything more
+                            # (another call, a retry), then end; `finally`
+                            # interrupts the rest of the turn.
+                            handed_at = asyncio.get_running_loop().time()
                         continue
                     await self._deny(client, msg)
                     raise ProviderError(

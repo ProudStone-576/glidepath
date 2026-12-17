@@ -28,7 +28,8 @@ def test_replay_instant_commands_without_their_arguments(tmp_path, monkeypatch, 
     assert "private" not in path.read_text(encoding="utf-8")
     assert main(["replay", str(path)]) == 0
     output = capsys.readouterr().out
-    assert "done: type" in output and "stopped: scroll" in output and "disp" in output
+    # The failed instant step went to the planner with what already ran.
+    assert "done: type" in output and "fallback: scroll" in output and "disp" in output
 
 
 def test_replay_selects_latest_app_session_by_modification_time(tmp_path, capsys):

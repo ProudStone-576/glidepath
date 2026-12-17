@@ -133,6 +133,15 @@ _BROWSER_FAMILY = re.compile(
 )
 
 
+# The system file manager by the names people use for it: opening a folder
+# opens it there, so "open file explorer and go to Downloads" is one open.
+_FILE_MANAGERS = frozenset({"file explorer", "windows explorer", "explorer", "files", "file manager", "finder"})
+
+
+def is_file_manager(app: str | None) -> bool:
+    return isinstance(app, str) and app.strip().lower() in _FILE_MANAGERS
+
+
 def is_browser(app: str | None) -> bool:
     """True when `app` (a reported or target app name) is a known web browser."""
     if not isinstance(app, str):
@@ -189,6 +198,12 @@ def _quoted(s: str) -> str | None:
 # three instant commands in a row. Each part must be one on its own.
 _STEPS = re.compile(r"\s*(?:,\s*)?\b(?:and\s+then|then|and)\b\s*|\s*;\s*", re.I)
 _GO_TO = re.compile(r"^(?:go\s+to|visit|navigate\s+to)\s+(.+)$", re.I)
+# "go to the Downloads folder", "go to my Documents folder": the folder, by
+# the name the OS knows it by (the client resolves it).
+_GO_TO_FOLDER = re.compile(r"^(?:go\s+to|navigate\s+to|show(?:\s+me)?)\s+(.+?\s+folder)$", re.I)
+# A web search in the browser just opened: its address bar and its own
+# search engine. The query is typed as written.
+_WEB_SEARCH = re.compile(r"^(?:search(?:\s+the\s+web|\s+online)?(?:\s+for)?|look\s+up)\s+(.+)$", re.I)
 SEQUENCE_KINDS = {"open", "type", "press"}
 MAX_SEQUENCE_CHARS = 200  # a spoken or typed command, not pasted text
 
@@ -214,22 +229,39 @@ def match(
     if not 2 <= len(parts) <= 3:
         return None
     steps: list[Intent] = []
+    mac = resolve_platform(platform) == "macos"
     for part in parts:
+        in_browser = bool(steps) and steps[-1].kind == "open" and is_browser(steps[-1].text)
+        query = _WEB_SEARCH.match(part.strip().rstrip(" .!")) if in_browser else None
+        if query:
+            q = query[1].strip()
+            if not q or len(q) > MAX_TYPE_CHARS or not q.isprintable():
+                return None
+            steps += _address_bar(q, mac)  # the browser's own search engine
+            continue
         step = match_one(part, platform=platform, app=app)
         if step is None or step.kind not in SEQUENCE_KINDS:
             return None
-        if step.kind == "open" and steps and steps[-1].kind == "open" and is_browser(steps[-1].text):
-            if instant_link(step.text) == step.text:  # an address, in the browser just opened
-                mac = resolve_platform(platform) == "macos"
-                address = step.text.removeprefix("https://")
-                steps += [
-                    Intent("press", keys=("cmd" if mac else "control", "l")),
-                    Intent("type", text=address),
-                    Intent("press", keys=("enter",)),
-                ]
+        if step.kind == "open" and in_browser and instant_link(step.text) == step.text:
+            steps += _address_bar(step.text.removeprefix("https://"), mac)  # in the browser just opened
+            continue
+        if step.kind == "open" and steps and steps[-1].kind == "open" and is_file_manager(steps[-1].text):
+            if instant_link(step.text) is None:
+                steps[-1] = step  # a folder opens in the file manager itself
                 continue
         steps.append(step)
+    if len(steps) == 1:
+        return steps[0]
     return Intent("sequence", steps=tuple(steps))
+
+
+def _address_bar(text: str, mac: bool) -> list[Intent]:
+    """Type into the focused browser's address bar and go."""
+    return [
+        Intent("press", keys=("cmd" if mac else "control", "l")),
+        Intent("type", text=text),
+        Intent("press", keys=("enter",)),
+    ]
 
 
 def match_one(
@@ -258,6 +290,8 @@ def match_one(
         request = request[: please.start()].rstrip().removesuffix(",")
     if (go := _GO_TO.match(request)) and (link := instant_link(go[1].strip())):
         return Intent("open", text=link)  # "go to youtube.com"
+    if folder := _GO_TO_FOLDER.match(request.rstrip(" .!")):
+        return match_one(f"open {folder[1]}", platform=platform, app=app)  # "go to the Downloads folder"
     if match_open := re.fullmatch(r"open\s+(.+)", request, re.I):
         rest = match_open[1]
         quoted = _quoted(rest)

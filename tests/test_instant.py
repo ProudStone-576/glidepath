@@ -477,6 +477,50 @@ def test_spoken_click_lands_at_the_pointer_from_push_to_talk(monkeypatch):
     asyncio.run(run())
 
 
+def test_a_failed_instant_step_hands_the_task_to_the_model_once(monkeypatch):
+    seen = []
+
+    class Planner:
+        name = "fake:test"
+        timing = None
+
+        async def stream(self, messages, *a, **kw):
+            seen.append(repr(messages))
+            yield 'done "ok"\n'
+
+    monkeypatch.setattr("glidepath.server.session.get_provider", lambda *a, **k: Planner())
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")  # stand-in planner (missing_key check)
+
+    async def run():
+        async with client("dry-run", decider="fake") as (ws, s):
+            await send(ws, "input.text.append", text="open notepad and type hello")
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            assert first["line"] == 'open "notepad"'
+            await ack(ws, first, ok=False, error="launch_failed: not found")
+            done = (await until(ws, "computer.commands"))["cmds"][0]  # the model's turn
+            assert done["line"] == 'done "ok"'
+            await ack(ws, done)
+            await until(ws, "task.updated", state="done")
+
+    asyncio.run(run())
+    assert len(seen) == 1
+    assert 'Already done: nothing. Then open "notepad" failed: launch_failed: not found.' in seen[0]
+
+
+def test_a_refused_instant_step_is_not_retried_by_the_model(monkeypatch):
+    NoNetwork(monkeypatch)  # no model may be built
+
+    async def run():
+        async with client("dry-run") as (ws, s):
+            await send(ws, "input.text.append", text="open notepad and type hello")
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            await ack(ws, first, ok=False, error="off_target_app: another app is in front")
+            await until(ws, "error", code="instant")
+            await asyncio.wait_for(s.job, 3)
+
+    asyncio.run(run())
+
+
 def test_unmatched_text_still_goes_to_the_model(monkeypatch):
     built = []
 
@@ -531,6 +575,39 @@ def test_two_or_three_instant_commands_in_a_row_run_without_the_model():
     ]
     assert lines("open safari and go to apple.com", "macos")[1] == "press cmd+l"
     assert lines("go to youtube.com") == ['open "https://youtube.com"']
+
+
+def test_folders_and_web_searches_are_general_forms_not_phrases():
+    from glidepath.instant import match, plan
+
+    def lines(text, platform="windows"):
+        i = match(text, platform=platform)
+        return plan(i, 1280, 800) if i else None
+
+    # Any folder name, by "go to / navigate to / show me ... folder"; a folder
+    # opened after a file manager opens in it (one step, not two windows).
+    for name in ("Downloads", "Pictures", "my Music", "the Projects"):
+        folder = name.split()[-1]
+        assert lines(f"go to the {folder} folder") == [f'open "{folder}"'], name
+        assert lines(f"show me {name} folder") == [f'open "{folder}"'], name
+        assert lines(f"open file explorer and go to {name} folder") == [f'open "{folder}"'], name
+        assert lines(f"open files then navigate to the {folder} folder") == [f'open "{folder}"'], name
+    # Any query, in any browser just opened: the browser's own search engine.
+    for browser in ("chrome", "edge", "firefox"):
+        for query in ("the weather in Toronto", "population of Canada", "flights to Lisbon"):
+            assert lines(f"open {browser} and search for {query}") == [
+                f'open "{browser}"',
+                "press control+l",
+                f'type "{query}"',
+                "press enter",
+            ], (browser, query)
+    assert lines("open safari and look up the time in Tokyo", "macos")[1:3] == [
+        "press cmd+l",
+        'type "the time in Tokyo"',
+    ]
+    # A search with no browser just opened needs judgement (search where?).
+    for text in ("search for the weather", "open notepad and search for x", "open file explorer and search for x"):
+        assert match(text, platform="windows") is None, text
 
 
 def test_a_sequence_with_any_part_that_needs_judgement_goes_to_the_model():

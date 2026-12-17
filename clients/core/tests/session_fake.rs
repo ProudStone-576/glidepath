@@ -885,37 +885,45 @@ fn focus(pid: u32, role: &str, title: &str) -> Option<Focused> {
     })
 }
 
+/// Pumps the client (no brain events) for about `ms`.
+fn pump_for(c: &mut Client<MemTransport>, ms: u64) {
+    let until = Instant::now() + Duration::from_millis(ms);
+    while Instant::now() < until {
+        c.pump(Duration::from_millis(10)).unwrap();
+    }
+}
+
 #[test]
 fn client_state_never_names_another_app_or_its_focus() {
     let (mut c, mut brain, h) = session(Mode::DryRun, true);
     *h.foreground.borrow_mut() = Some(TargetBinding { pid: 7, start_time: 7 });
     *h.focus.borrow_mut() = focus(7, "field", "Password");
     assert!(c.capture_once().unwrap());
+    pump_for(&mut c, 300);
     let state = brain.state();
     assert_eq!(state["frontmost_app"], Value::Null);
     assert!(state.get("ax_focus").is_none(), "{state}");
 }
 
 #[test]
-fn client_state_reports_the_target_focus_after_commands_and_again_later() {
-    // The brain trusts a focus report only 1.2 s after a line that moved
-    // focus: the client reports with the next frame and again 1.3 s later,
-    // naming the last command it had run.
+fn client_state_reports_the_focus_once_it_settles_after_commands() {
+    // Focus is polled after commands; the report goes out once it has not
+    // changed for 200 ms, naming the last command run (the brain trusts it
+    // at once), and only once per batch.
     let (mut c, mut brain, h) = session(Mode::DryRun, true);
     *h.foreground.borrow_mut() = Some(APP);
     *h.focus.borrow_mut() = focus(APP.pid, "document", "Untitled - Notepad");
     assert!(c.capture_once().unwrap());
+    pump_for(&mut c, 320);
     let first = brain.state();
     assert_eq!(first["frontmost_app"], json!("FixtureApp"));
-    assert_eq!(
-        first["ax_focus"],
-        json!({"role": "document", "title": "Untitled - Notepad"})
-    );
+    assert_eq!(first["ax_focus"]["title"], json!("Untitled - Notepad"));
+    assert!(first["ax_focus"]["settled_ms"].as_u64().unwrap() >= 200, "{first}");
     // The pointer at (300, 200) global, in pixels of the frame of the
     // target's region (92, 92, 816 x 516).
     let px = (300.0 - 92.0) * fakes::FIXTURE_SIZE[0] as f64 / 816.0;
     assert!((first["pointer"]["x"].as_f64().unwrap() - px).abs() < 1e-9, "{first}");
-    assert!(c.capture_once().unwrap());
+    pump_for(&mut c, 300);
     assert!(!sent_state(&mut brain), "nothing ran: no new report");
 
     command(
@@ -924,17 +932,38 @@ fn client_state_reports_the_target_focus_after_commands_and_again_later() {
         json!([{"cmd_id": "c_000000000001", "line": "click 640 360", "frame_seq": 1, "mode": "dry-run"}]),
     );
     *h.focus.borrow_mut() = focus(APP.pid, "field", "Search");
-    assert!(c.capture_once().unwrap());
+    let t = Instant::now();
+    pump_for(&mut c, 320);
     let after = brain.state();
     assert_eq!(after["ax_focus"]["title"], json!("Search"));
     assert_eq!(after["ax_focus"]["after_cmd"], json!("c_000000000001"));
+    assert!(after["ax_focus"]["settled_ms"].as_u64().unwrap() >= 200, "{after}");
+    assert!(t.elapsed() < Duration::from_millis(400));
+    pump_for(&mut c, 1500);
+    assert!(!sent_state(&mut brain), "a settled report is not sent again");
+}
+
+#[test]
+fn a_focus_that_keeps_changing_is_reported_unsettled_then_again_later() {
+    let (mut c, mut brain, h) = session(Mode::DryRun, true);
+    *h.foreground.borrow_mut() = Some(APP);
     assert!(c.capture_once().unwrap());
-    assert!(!sent_state(&mut brain), "too soon for the second report");
-    std::thread::sleep(Duration::from_millis(1350));
-    assert!(c.capture_once().unwrap());
-    assert_eq!(brain.state()["ax_focus"]["after_cmd"], json!("c_000000000001"));
-    assert!(c.capture_once().unwrap());
-    assert!(!sent_state(&mut brain), "two reports per batch");
+    let until = Instant::now() + Duration::from_millis(1100);
+    let mut n = 0;
+    while Instant::now() < until {
+        n += 1;
+        *h.focus.borrow_mut() = focus(APP.pid, "field", &format!("Field {n}"));
+        c.pump(Duration::from_millis(10)).unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let unsettled = brain.state();
+    assert!(
+        unsettled["ax_focus"]["settled_ms"].as_u64().unwrap() < 200,
+        "{unsettled}"
+    );
+    pump_for(&mut c, 400);
+    let again = brain.state();
+    assert!(again["ax_focus"].get("settled_ms").is_none(), "{again}");
 }
 
 fn is_state(text: &str) -> bool {

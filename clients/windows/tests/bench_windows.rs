@@ -23,18 +23,99 @@ use glidepath_client_core::transport::WsTransport;
 use glidepath_client_core::{Client, ClientConfig};
 use glidepath_windows::{CLIENT_NAME, win};
 
-const TASKS: &[(&str, &str)] = &[
-    ("Notepad", "open notepad and type hello from glidepath"),
-    (
-        "Notepad",
-        "open notepad and write a shopping list with milk, eggs and bread",
-    ),
-    ("File Explorer", "open file explorer"),
-    ("File Explorer", "open file explorer and go to the Downloads folder"),
-    ("Chrome", "open chrome and go to example.com"),
-    ("Chrome", "open chrome and search for the weather in Toronto"),
-    ("VS Code", "open vs code"),
+/// One benchmark task and how Windows shows it worked: the foreground
+/// window's process image (lower case, without .exe) and words its title
+/// must hold (lower case). Checked by the harness after the task, not taken
+/// from the planner's "done".
+struct Task {
+    app: &'static str,
+    text: &'static str,
+    image: &'static str,
+    title: &'static [&'static str],
+}
+
+const TASKS: &[Task] = &[
+    Task {
+        app: "Notepad",
+        text: "open notepad and type hello from glidepath",
+        image: "notepad",
+        title: &[],
+    },
+    Task {
+        app: "Notepad",
+        text: "open notepad and write a shopping list with milk, eggs and bread",
+        image: "notepad",
+        title: &[],
+    },
+    Task {
+        app: "File Explorer",
+        text: "open file explorer",
+        image: "explorer",
+        title: &["file explorer"],
+    },
+    Task {
+        app: "File Explorer",
+        text: "open file explorer and go to the Downloads folder",
+        image: "explorer",
+        title: &["downloads"],
+    },
+    Task {
+        app: "Chrome",
+        text: "open chrome and go to example.com",
+        image: "chrome",
+        title: &["example domain"],
+    },
+    Task {
+        app: "Chrome",
+        text: "open chrome and search for the weather in Toronto",
+        image: "chrome",
+        title: &["weather", "toronto"],
+    },
+    Task {
+        app: "VS Code",
+        text: "open vs code",
+        image: "code",
+        title: &[],
+    },
+    // Held out: not used while tuning the instant engine.
+    Task {
+        app: "File Explorer",
+        text: "show me the Pictures folder",
+        image: "explorer",
+        title: &["pictures"],
+    },
+    Task {
+        app: "Calculator",
+        text: "open calculator",
+        image: "applicationframehost",
+        title: &["calculator"],
+    },
+    Task {
+        app: "Edge",
+        text: "open edge and search for the population of Canada",
+        image: "msedge",
+        title: &["population", "canada"],
+    },
 ];
+
+/// The foreground window's process image and title, lower case.
+fn foreground() -> (String, String) {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW};
+    // SAFETY: reads the foreground window handle and its title into a local buffer.
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        let mut buf = [0u16; 512];
+        let n = GetWindowTextW(hwnd, &mut buf);
+        let (pid, _) = win::probe::owner_of(hwnd);
+        let image = win::probe::image_path(pid)
+            .and_then(|p| Some(std::path::Path::new(&p).file_stem()?.to_string_lossy().to_lowercase()))
+            .unwrap_or_default();
+        (
+            image,
+            String::from_utf16_lossy(&buf[..n.max(0) as usize]).to_lowercase(),
+        )
+    }
+}
 
 struct Brain(Child);
 
@@ -118,8 +199,18 @@ fn benchmark_real_tasks_end_to_end() {
         "{:<14} {:>3} {:>7} {:>7} {:>5} {:>4} {:>4}  task",
         "app", "run", "first", "total", "steps", "fail", "asks"
     );
+    let only = std::env::var("GLIDEPATH_BENCH_ONLY").unwrap_or_default().to_lowercase();
     for round in 1..=repeat {
-        for (app, task) in TASKS {
+        for Task {
+            app,
+            text: task,
+            image,
+            title,
+        } in TASKS
+        {
+            if !only.is_empty() && !task.contains(&only) {
+                continue;
+            }
             if *app == "Notepad" && running.contains("notepad.exe") {
                 println!("{app:<14} skipped: Notepad was already open (its window is never typed into)");
                 continue;
@@ -176,6 +267,10 @@ fn benchmark_real_tasks_end_to_end() {
                 }
             }
             let total = t0.elapsed();
+            // Let the result settle (a page finishing its load renames its window).
+            std::thread::sleep(Duration::from_millis(1200));
+            let (front_image, front_title) = foreground();
+            let verified = front_image.contains(image) && title.iter().all(|w| front_title.contains(w));
             let fails: Vec<String> = c
                 .results
                 .iter()
@@ -190,12 +285,13 @@ fn benchmark_real_tasks_end_to_end() {
                 .cloned()
                 .collect();
             println!(
-                "{app:<14} {round:>3} {:>6.1}s {:>6.1}s {:>5} {:>4} {:>4}  {task} [{ended}]{}",
+                "{app:<14} {round:>3} {:>6.1}s {:>6.1}s {:>5} {:>4} {:>4}  {task} [{ended}{}]{}",
                 first.map_or(f64::NAN, |d| d.as_secs_f64()),
                 total.as_secs_f64(),
                 c.results.len(),
                 fails.len(),
                 prompts.borrow().len(),
+                if verified { ", verified" } else { ", NOT verified" },
                 if fails.is_empty() {
                     String::new()
                 } else {
@@ -209,6 +305,7 @@ fn benchmark_real_tasks_end_to_end() {
                     "ended": ended, "first_s": first.map(|d| d.as_secs_f64()),
                     "total_s": total.as_secs_f64(), "steps": c.results.len(), "fails": fails,
                     "confirmations": *prompts.borrow(), "session_ms": session_ms,
+                    "verified": verified, "front": [front_image, front_title],
                     "capture_ms": captures, "opens": opens,
                 });
                 let mut f = std::fs::OpenOptions::new()
@@ -226,7 +323,13 @@ fn benchmark_real_tasks_end_to_end() {
 }
 
 /// The apps the tasks open: only their new windows are closed after a task.
-const BENCH_IMAGES: &[&str] = &["\\notepad.exe", "\\explorer.exe", "\\chrome.exe", "\\code.exe"];
+const BENCH_IMAGES: &[&str] = &[
+    "\\notepad.exe",
+    "\\explorer.exe",
+    "\\chrome.exe",
+    "\\code.exe",
+    "\\msedge.exe",
+];
 
 fn image_names() -> HashSet<String> {
     let out = Command::new("tasklist").args(["/FO", "CSV", "/NH"]).output().unwrap();

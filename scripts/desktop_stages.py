@@ -9,13 +9,18 @@ time went:
 
   session    connect and handshake (client)
   capture    one capture cycle: frame plus element table (client)
-  model      one planner turn, request to last line; ttft is time to first token
+  model      one planner turn: request sent -> its first command line
+             (waiting for the model only; actions are not in it)
   action     line complete -> input posted (safety gate included)
   ready      open: launch until the app's window answers in front (client)
   react      input posted -> first changed frame (screen reacted)
   verify     that frame -> next planner request that includes it
 
-Medians and 95th percentiles are over every sample of a task across runs.
+Per task: runs, verified (the harness saw the expected window: app and title,
+not the planner's "done"), unattended (verified with no failed step and no
+confirmation asked), warm total (request -> done) and cold total (session
+start + first frame + warm). Medians and 95th percentiles are over every
+sample of a task across runs.
 """
 
 from __future__ import annotations
@@ -28,7 +33,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bench_speed import pct  # noqa: E402
 
-STAGES = ("session", "capture", "model", "ttft", "action", "ready", "react", "verify")
+STAGES = ("session", "capture", "model", "action", "ready", "react", "verify")
 
 
 def brain_samples(log: Path) -> dict[str, list[float]]:
@@ -36,21 +41,19 @@ def brain_samples(log: Path) -> dict[str, list[float]]:
     out: dict[str, list[float]] = defaultdict(list)
     if not log.exists():
         return out
-    turn_t: dict[int, float] = {}
+    first_line: dict[int, float] = {}
     for line in log.read_text(encoding="utf-8-sig").splitlines():
         e = json.loads(line)
         kind = e.get("type")
-        if kind == "turn":
-            turn_t[e["turn"]] = e["t"]
-        elif kind == "turn_done" and e.get("turn") in turn_t:
-            out["model"].append((e["t"] - turn_t[e["turn"]]) * 1000)
-            if e.get("ttft_ms") is not None:
-                out["ttft"].append(e["ttft_ms"])
-        elif kind == "timing":
+        if kind == "timing":
+            if e.get("request_t") is not None and e.get("line_start_t") is not None:
+                wait = (e["line_start_t"] - e["request_t"]) * 1000
+                first_line[e["turn"]] = min(first_line.get(e["turn"], wait), wait)
             clocks = e.get("clocks") or {}
             for name, key in (("action", "dispatch"), ("react", "app_response"), ("verify", "feedback")):
                 if isinstance(clocks.get(key), (int, float)):
                     out[name].append(clocks[key])
+    out["model"].extend(first_line.values())
     return out
 
 
@@ -66,10 +69,10 @@ def report(runs: Path) -> str:
         r = json.loads(line)
         tasks[r["task"]].append(r)
     rows = [
-        "| task | runs | done | total s p50/p95 | asks/run | failed steps | "
+        "| task | runs | verified | unattended | warm s p50/p95 | cold s p50 | asks/run | failed steps | "
         + " | ".join(f"{s} ms" for s in STAGES)
         + " |",
-        "|---" * (6 + len(STAGES)) + "|",
+        "|---" * (8 + len(STAGES)) + "|",
     ]
     for task, rs in tasks.items():
         samples: dict[str, list[float]] = defaultdict(list)
@@ -81,11 +84,14 @@ def report(runs: Path) -> str:
                 for k, v in brain_samples(runs / f"{r['session']}.jsonl").items():
                     samples[k].extend(v)
         totals = [r["total_s"] for r in rs]
-        done = sum(r["ended"] == "done" and not r["fails"] for r in rs)
+        cold = [r["total_s"] + (r["session_ms"] + r["capture_ms"][0]) / 1000 for r in rs]
+        verified = sum(bool(r.get("verified")) for r in rs)
+        alone = sum(bool(r.get("verified")) and not r["fails"] and not r["confirmations"] for r in rs)
         asks = sum(len(r["confirmations"]) for r in rs) / len(rs)
         fails = sum(len(r["fails"]) for r in rs)
         rows.append(
-            f"| {task} | {len(rs)} | {done}/{len(rs)} | {pct(totals, 0.5):.1f}/{pct(totals, 0.95):.1f} "
+            f"| {task} | {len(rs)} | {verified}/{len(rs)} | {alone}/{len(rs)} "
+            f"| {pct(totals, 0.5):.1f}/{pct(totals, 0.95):.1f} | {pct(cold, 0.5):.1f} "
             f"| {asks:.1f} | {fails} | " + " | ".join(cell(samples[s]) for s in STAGES) + " |"
         )
     return "\n".join(rows)

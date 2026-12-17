@@ -283,6 +283,10 @@ pub struct AxFocus {
     /// The last command this client had run when it read the focus.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub after_cmd: Option<String>,
+    /// How long the focus had been unchanged when it was read after the
+    /// last command (polled; the brain trusts a settled read at once).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_ms: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]

@@ -74,10 +74,18 @@ const TABLE_REFRESH: Duration = Duration::from_millis(1500);
 /// usual pace), so the planner sees the app's reaction without waiting a
 /// whole capture interval.
 const FOLLOW_UP: [Duration; 2] = [Duration::from_millis(70), Duration::from_millis(250)];
-/// After commands run, `client.state` (held keys, keyboard focus) goes out
-/// with the next frame and again after this long: the brain trusts a focus
-/// report only once it arrives 1.2 s after a line that moved focus.
+/// After commands run, keyboard focus is polled every FOCUS_POLL and
+/// `client.state` goes out once it has not changed for FOCUS_SETTLED (the
+/// brain trusts such a report at once), or after FOCUS_SETTLE_LIMIT as it
+/// is; an unsettled report is sent again after STATE_AGAIN, when the brain
+/// trusts any report.
+const FOCUS_POLL: Duration = Duration::from_millis(40);
+const FOCUS_SETTLED: Duration = Duration::from_millis(200);
+const FOCUS_SETTLE_LIMIT: Duration = Duration::from_millis(1000);
 const STATE_AGAIN: Duration = Duration::from_millis(1300);
+
+/// A focus read while it settles: what, unchanged since when, read when.
+type FocusSeen = (Option<(String, String)>, Instant, Instant);
 const TABLE_LIMIT: Duration = Duration::from_millis(2500);
 
 /// A background element-table read in flight: what it was asked for.
@@ -126,6 +134,7 @@ pub struct Client<T: Transport> {
     state_due: Option<(Instant, usize)>,
     /// The id of the last command this client ran.
     last_cmd: Option<String>,
+    focus_seen: Option<FocusSeen>,
     guard: FrameGuard,
     /// Recent element tables: id, the app instance they were read from, elements.
     tables: VecDeque<(String, TargetBinding, Vec<AxElement>)>,
@@ -172,6 +181,7 @@ impl<T: Transport> Client<T> {
             follow_up: None,
             state_due: Some((Instant::now(), 0)),
             last_cmd: None,
+            focus_seen: None,
             guard,
             tables: VecDeque::new(),
             last_table: None,
@@ -532,6 +542,12 @@ impl<T: Transport> Client<T> {
         let left = |t: Instant| t.saturating_duration_since(Instant::now());
         let timeout = self.wake.map_or(timeout, |t| timeout.min(left(t)));
         self.poll_tables()?;
+        self.report_state()?;
+        let timeout = if self.state_due.is_some() {
+            timeout.min(FOCUS_POLL)
+        } else {
+            timeout
+        };
         let text = match self.t.recv(timeout)? {
             // Only when nothing has arrived: a stop already sent comes first.
             None => return self.run_queue().map(|_| None),
@@ -648,6 +664,7 @@ impl<T: Transport> Client<T> {
             self.queue.pop_front();
             self.last_cmd = Some(c.cmd_id.clone());
             self.state_due = Some((Instant::now(), 0));
+            self.focus_seen = None;
         }
         self.send_results()
     }
@@ -1062,29 +1079,65 @@ impl<T: Transport> Client<T> {
         })
     }
 
-    /// `client.state`: held keys, the pointer and keyboard focus. Sent with
-    /// the first frame, then after commands run (with the next frame and
-    /// again STATE_AGAIN later).
+    /// The focused element (role, name) when it belongs to the app that may
+    /// be read; None otherwise.
+    fn read_focus(&mut self) -> Option<(String, String)> {
+        let app = self.readable_app()?;
+        let f = self.b.ax.focused().filter(|f| f.pid == app.pid)?;
+        Some((f.role, f.title))
+    }
+
+    /// `client.state`: held keys, the pointer and keyboard focus. Sent once
+    /// the first frame is out, then after commands run: when the focus has
+    /// settled (or FOCUS_SETTLE_LIMIT passed), and if it had not, again
+    /// STATE_AGAIN after the commands.
     fn report_state(&mut self) -> Result<(), String> {
         let Some((at, sent)) = self.state_due else {
             return Ok(());
         };
-        let delays = [Duration::ZERO, STATE_AGAIN];
-        if at.elapsed() < delays[sent] {
-            return Ok(());
+        if self.frames.is_empty() {
+            return Ok(()); // nothing shown yet: no app to read focus in
         }
-        let sent = sent + delays.iter().skip(sent + 1).take_while(|d| at.elapsed() >= **d).count() + 1;
-        self.state_due = (sent < delays.len()).then_some((at, sent));
+        let settled = if sent == 0 {
+            if self
+                .focus_seen
+                .as_ref()
+                .is_some_and(|(_, _, read)| read.elapsed() < FOCUS_POLL)
+            {
+                return Ok(());
+            }
+            let now = Instant::now();
+            let focus = self.read_focus();
+            let since = match &self.focus_seen {
+                Some((seen, since, _)) if *seen == focus => *since,
+                _ => now,
+            };
+            self.focus_seen = Some((focus, since, now));
+            let steady = now - since;
+            if steady < FOCUS_SETTLED && at.elapsed() < FOCUS_SETTLE_LIMIT {
+                return Ok(());
+            }
+            self.state_due = (steady < FOCUS_SETTLED).then_some((at, 1));
+            Some(steady)
+        } else if at.elapsed() >= STATE_AGAIN {
+            self.state_due = None;
+            self.focus_seen = Some((self.read_focus(), Instant::now(), Instant::now()));
+            None
+        } else {
+            return Ok(());
+        };
         let after_cmd = self.last_cmd.clone();
-        let ax_focus = self.readable_app().and_then(|app| {
-            let f = self.b.ax.focused().filter(|f| f.pid == app.pid)?;
-            Some(AxFocus {
-                role: f.role,
-                title: f.title,
+        let ax_focus = self
+            .focus_seen
+            .take()
+            .and_then(|(f, _, _)| f)
+            .map(|(role, title)| AxFocus {
+                role,
+                title,
                 context: None,
                 after_cmd,
-            })
-        });
+                settled_ms: settled.map(|d| d.as_millis() as u64),
+            });
         let pointer = match (self.b.capture.pointer(), self.frames.back()) {
             (Some((x, y)), Some((_, m))) => m.to_frame(x, y),
             _ => Point { x: 0.0, y: 0.0 },
