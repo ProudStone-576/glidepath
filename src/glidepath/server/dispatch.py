@@ -382,6 +382,14 @@ RECOVERY_HINTS = {
     "does. Click it by its position, or type into it with type #N; if it really needs focus, say so with say "
     "and ask the user to switch to Drive mode.",
 }
+# The app did not answer the read of its elements in time: nothing was posted
+# (the read comes before any input), so in every mode, Drive too, the planner
+# may try again. A timeout of the action itself still stops: it may have run.
+SLOW_READ = "uia_timeout: the app did not answer a read"
+SLOW_READ_HINT = (
+    "the app was too slow to list its elements, so nothing was typed or clicked. Look at the new "
+    "screenshot and try again, or click the field by its position and type without #N."
+)
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 # The client refused a click, drag or scroll because the window under that
 # point is not the one the planner saw (a hit test, nothing posted).
@@ -486,7 +494,11 @@ def _cmd_serial(cmd_id) -> int:
 
 def recoverable(error, mode):
     """The planner hint for a client refusal it may recover from, else None."""
-    if not isinstance(error, str) or mode not in ("background", "dry-run"):
+    if not isinstance(error, str):
+        return None
+    if error.startswith(SLOW_READ):
+        return SLOW_READ_HINT
+    if mode not in ("background", "dry-run"):
         return None
     return RECOVERY_HINTS.get(error.split(":")[0].strip())
 

@@ -203,6 +203,10 @@ def test_recoverable_table_and_prompts():
         == (RECOVERY_HINTS["background_focus"])
     )
     assert recoverable("background_focus: x", "drive") is None  # never in Drive: fail closed
+    # A slow element read posted nothing: recoverable in every mode; a slow action is not.
+    for mode in ("drive", "background"):
+        assert recoverable("uia_timeout: the app did not answer a read within 1500 ms", mode)
+        assert recoverable("uia_timeout: the app did not answer the action within 3000 ms", mode) is None
     for mode in ("drive", "guide"):
         assert recoverable("no_target_app", mode) is None
     for error in ("stale_target", "open_failed", "", None, "deny"):
