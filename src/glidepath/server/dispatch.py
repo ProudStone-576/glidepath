@@ -12,7 +12,7 @@ from PIL import Image
 from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
-from ..brain.loop import STOPPED_BEFORE_SEND, Brain
+from ..brain.loop import STOPPED_BEFORE_SEND, TEXT_ROLES, Brain
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
@@ -188,10 +188,7 @@ class WireGate(SafetyGate):
         return await super().finalize(cmd, v)
 
     async def fresh_focus(self) -> dict | None:
-        deadline = time.monotonic() + FOCUS_WAIT_S
-        while (focus := reported_focus(self.s)) is None and time.monotonic() < deadline:
-            await asyncio.sleep(0.05)
-        return focus
+        return await wait_for_focus(self.s)
 
 
 class DryRunOnly(ValueError):
@@ -371,6 +368,30 @@ FOCUS_SETTLED_MS = 200
 # The killswitch reason when a command failed or was denied (not a user stop).
 FAILED_STOP = "command failed or denied"  # a focus read unchanged this long after the last command is current
 FOCUS_WAIT_S = 2.0  # how long a line with unknown focus waits for a fresh report before asking
+# Where a typed line of a direct (instant) plan may go: a text field, or a
+# document (an editor such as Notepad's). Focus anywhere else (a list, a
+# button, a browser's profile picker) means the app is not where the plan
+# assumed, and the typing would go astray.
+TYPING_ROLES = frozenset(TEXT_ROLES | {"document"})
+
+
+class NotATextField(Exception):
+    """A direct `type` line was not sent: the client reports the focus on
+    something that takes no text."""
+
+    def __init__(self, line: str, focus: dict):
+        self.line, self.focus = line, focus
+        title = str(focus.get("title") or "")[:60]
+        super().__init__(f'not_a_text_field: the focus is a {focus.get("role")} "{title}", not a text field')
+
+
+async def wait_for_focus(s) -> dict | None:
+    """The client's focus report for the screen after the last command, if
+    one arrives within FOCUS_WAIT_S (None: no report)."""
+    deadline = time.monotonic() + FOCUS_WAIT_S
+    while (focus := reported_focus(s)) is None and time.monotonic() < deadline:
+        await asyncio.sleep(0.05)
+    return focus
 
 
 def reported_focus(s):
@@ -588,7 +609,11 @@ class SessionBrain(Brain):
         await self.report_updates()
         return result
 
-    async def raw(self, lines):
+    async def raw(self, lines, *, typing_needs_a_field: bool = False):
+        """Run these lines in order. With `typing_needs_a_field` (a plan made
+        without looking at the screen), a `type` line first checks the
+        client's focus report and raises NotATextField instead of typing
+        into something that is not a text field."""
         frame = self.ring.newest()
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
@@ -600,6 +625,11 @@ class SessionBrain(Brain):
         with self.acting():
             try:
                 for i, cmd in enumerate(commands, 1):
+                    s = self.executor.s
+                    if typing_needs_a_field and cmd.verb == "type" and getattr(s, "focus_reports", False):
+                        focus = await wait_for_focus(s)
+                        if focus is not None and focus.get("role") not in TYPING_ROLES:
+                            raise NotATextField(cmd.raw, focus)
                     t = self.clock.now()
                     await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame)
                     last = self.timings[-1].extra

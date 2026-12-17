@@ -103,3 +103,44 @@ def test_no_fresh_report_still_asks(monkeypatch):
     lines, asked, _ = scenario(monkeypatch, "field", "Search", report=False)
     assert len(asked) == 1 and "the focused element is unknown" in asked[0], asked
     assert "press enter" not in lines
+
+
+def instant_search(monkeypatch, role, title):
+    """'open chrome and search for kites' runs as an instant plan; after
+    Ctrl+L the client reports `role`/`title` as the focus. Returns the lines
+    run and what the planner was sent."""
+    as_brain_host(monkeypatch, "windows")
+    seen = []
+    planner(monkeypatch, [['done "picked a profile"']], seen)
+
+    async def run():
+        async with client("background", platform="windows") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await report_focus(ws, None, "document", "Text editor")  # this client reports focus
+
+            async def on_line(c):
+                if c["line"] != 'open "chrome"':  # as the client does: a settled report after each line
+                    await report_focus(ws, c["cmd_id"], role, title, FOCUS_SETTLED_MS)
+
+            await send(ws, "input.text.append", text="open chrome and search for kites")
+            lines, _ = await run_until_done_or_asked(ws, on_line)
+            await asyncio.sleep(0.2)  # a hand-over to the planner starts after the instant task ends
+            if s.job is not None and not s.job.done():
+                lines += (await run_until_done_or_asked(ws, on_line))[0]
+            return lines
+
+    return asyncio.run(run()), seen
+
+
+def test_an_instant_search_types_into_the_address_bar(monkeypatch):
+    lines, seen = instant_search(monkeypatch, "field", "Address and search bar")
+    assert lines == ['open "chrome"', "press control+l", 'type "kites"', "press enter"]
+    assert seen == []  # no model
+
+
+def test_an_instant_plan_never_types_into_something_that_is_not_a_text_field(monkeypatch):
+    # Chrome opened on its profile picker: Ctrl+L leaves the focus on a profile.
+    lines, seen = instant_search(monkeypatch, "row", "Work profile")
+    assert 'type "kites"' not in lines and "press enter" not in lines
+    assert lines[-1] == 'done "picked a profile"'  # the planner took over
+    assert len(seen) == 1 and 'Then type "kites" failed: not_a_text_field: the focus is a row' in seen[0][1]

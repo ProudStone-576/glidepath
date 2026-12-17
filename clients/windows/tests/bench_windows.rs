@@ -87,7 +87,7 @@ const TASKS: &[Task] = &[
     Task {
         app: "Calculator",
         text: "open calculator",
-        image: "applicationframehost",
+        image: "calculator",
         title: &["calculator"],
     },
     Task {

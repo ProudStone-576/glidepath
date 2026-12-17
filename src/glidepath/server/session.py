@@ -39,7 +39,7 @@ from ..tasks import TaskStore
 from ..tasks.routines import Recording
 from ..elements import ElementStore
 from ..types import Frame
-from .dispatch import FAILED_STOP, DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
+from .dispatch import FAILED_STOP, DryRunOnly, NotATextField, MissingKey, SessionBrain, WireGate, WireSink, scripted
 from . import routines
 
 HEADER = struct.Struct(">BdI")
@@ -1132,6 +1132,7 @@ class Session:
         """The matched lines go through the same safety gate, mode checks and
         client acknowledgements as a model's lines; no model is called."""
         b = None
+        not_typed = None  # NotATextField: a typed line found no text field
         status = "stopped"
         try:
             async with asyncio.timeout(self.cfg.max_seconds):
@@ -1142,7 +1143,10 @@ class Session:
                 lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
                 b = self.brain(decider=decider, model=NoModel())
                 await self.publish_tasks()
-                await b.raw(lines)
+                try:
+                    await b.raw(lines, typing_needs_a_field=True)
+                except NotATextField as exc:
+                    not_typed = exc
             failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
             self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
             if failed or len(b.timings) < len(lines):
@@ -1158,8 +1162,12 @@ class Session:
                         else "stopped"
                     )
                 )
-                code = why.split(":")[0]
                 error = failed[0].extra.get("error") if failed else None
+                failed_line = failed[0].command if failed else None
+                if not_typed is not None:
+                    why = error = str(not_typed)
+                    failed_line = not_typed.line
+                code = why.split(":")[0]
                 # A failed line stops the brain itself (FAILED_STOP); only a
                 # stop for another reason (Esc, the user) ends the task here.
                 user_stop = b.killswitch.stopped and b.killswitch.reason != FAILED_STOP
@@ -1167,7 +1175,7 @@ class Session:
                     # Once, to the model, with what already ran: it plans from
                     # the screen as it is now.
                     ran = "; ".join(m.command for m in b.timings if m not in failed) or "nothing"
-                    note = f"(Already done: {ran}. Then {failed[0].command} failed: {error[:120]}.)"
+                    note = f"(Already done: {ran}. Then {failed_line} failed: {error[:120]}.)"
                     self.job.add_done_callback(
                         lambda _: asyncio.ensure_future(self._planner_after_instant(t, note, t.id in self.user_tasks))
                     )
