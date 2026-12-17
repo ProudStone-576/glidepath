@@ -63,7 +63,10 @@ pub type StepObserver = Box<dyn FnMut(&str, Option<(f64, f64)>)>;
 /// Live mode's agent voice: PCM16, 24 kHz, mono, as it streams in.
 pub type VoiceSink = Box<dyn FnMut(&[u8])>;
 
-const KEEP_FRAMES: usize = 16;
+/// Frames are kept this long (and at most KEEP_FRAMES of them), so a slow
+/// model's commands still map to the frame it planned from.
+const KEEP_FOR: Duration = Duration::from_secs(60);
+const KEEP_FRAMES: usize = 240;
 /// A background element read is redone this often while the app and its
 /// windows stay put, and dropped if it has not finished within the limit.
 const TABLE_REFRESH: Duration = Duration::from_millis(1500);
@@ -104,7 +107,7 @@ pub struct Client<T: Transport> {
     seq: u32,
     frames: VecDeque<(u32, Mapping)>,
     /// The windows on screen when each frame was captured (seq, windows).
-    frame_windows: VecDeque<(u32, Vec<privacy::WindowInfo>)>,
+    frame_windows: VecDeque<(u32, Instant, Vec<privacy::WindowInfo>)>,
     /// Background element reads: the one in flight, and what the last table
     /// was read from (app, its window rects, when).
     pending: Option<PendingTable>,
@@ -332,11 +335,16 @@ impl<T: Transport> Client<T> {
                 frame: size,
             },
         ));
-        while self.frames.len() > KEEP_FRAMES {
+        self.frame_windows.push_back((seq, Instant::now(), windows.clone()));
+        // Both lists grow together: trim them together, oldest first.
+        while self.frames.len() > 1
+            && (self.frames.len() > KEEP_FRAMES
+                || self
+                    .frame_windows
+                    .front()
+                    .is_some_and(|(_, at, _)| at.elapsed() > KEEP_FOR))
+        {
             self.frames.pop_front();
-        }
-        self.frame_windows.push_back((seq, windows.clone()));
-        while self.frame_windows.len() > KEEP_FRAMES {
             self.frame_windows.pop_front();
         }
         let bound = self.binding();
@@ -685,13 +693,19 @@ impl<T: Transport> Client<T> {
         if let Line::Open { target } = &line {
             return self.open(target);
         }
-        let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
-        let mapping = self
-            .frames
-            .iter()
-            .find(|(s, _)| *s == seq)
-            .map(|(_, m)| *m)
-            .ok_or("no_frame_mapping")?;
+        let seq = c.frame_seq.or(c.seq);
+        let named = seq.and_then(|seq| self.frames.iter().find(|(s, _)| *s == seq).map(|(_, m)| *m));
+        // Keys, text, holds and waits act where the keyboard focus is: they
+        // need no frame. Pointer lines need the exact frame they were planned on.
+        let mapping = match (named, line.point()) {
+            (Some(m), _) => m,
+            (None, None) => self.frames.back().map(|(_, m)| *m).unwrap_or(Mapping {
+                region: [0.0, 0.0, 1.0, 1.0],
+                frame: [1, 1],
+            }),
+            (None, Some(_)) => return Err("no_frame_mapping".into()),
+        };
+        let seq = seq.unwrap_or(0);
         let events = plan::plan(&line, &mapping)?;
         if self.cfg.mode == Mode::DryRun {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
@@ -727,8 +741,8 @@ impl<T: Transport> Client<T> {
         let seen = self
             .frame_windows
             .iter()
-            .find(|(s, _)| *s == seq)
-            .and_then(|(_, w)| privacy::owner_at(w, gx, gy, &self.cfg.skip_pids));
+            .find(|(s, _, _)| *s == seq)
+            .and_then(|(_, _, w)| privacy::owner_at(w, gx, gy, &self.cfg.skip_pids));
         let Some(seen) = seen else {
             return Ok(()); // the desktop itself was there: nothing to compare with
         };

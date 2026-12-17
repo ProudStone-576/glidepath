@@ -1213,3 +1213,35 @@ fn element_tables_follow_their_frames_and_stale_reads_are_dropped() {
         c.log
     );
 }
+
+/// A slow planner (ChatGPT through Codex takes seconds per turn) refers to
+/// the frame it planned from many frames later: its clicks still map to that
+/// frame, and keys and text never needed one.
+#[test]
+fn a_slow_planners_commands_still_map_to_the_frame_it_planned_from() {
+    let (mut c, mut brain, h) = drive_session();
+    for _ in 0..20 {
+        assert!(c.capture_once().unwrap());
+        while !brain.idle() {}
+    }
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "c1", "line": "press enter", "frame_seq": 1, "mode": "drive"},
+            {"cmd_id": "c2", "line": "type \"milk\"", "frame_seq": 1, "mode": "drive"},
+            {"cmd_id": "c3", "line": "click 640 360", "frame_seq": 1, "mode": "drive"},
+            {"cmd_id": "c4", "line": "press enter", "frame_seq": 999, "mode": "drive"},
+            {"cmd_id": "c5", "line": "click 640 360", "frame_seq": 999, "mode": "drive"},
+        ]),
+    );
+    for (i, want_ok) in [true, true, true, true, false].into_iter().enumerate() {
+        assert_eq!(r[i]["ok"], json!(want_ok), "{}", r[i]);
+    }
+    assert_eq!(
+        r[4]["error"],
+        json!("no_frame_mapping"),
+        "a click needs the frame it was planned on"
+    );
+    assert!(!h.posted.borrow().is_empty());
+}
