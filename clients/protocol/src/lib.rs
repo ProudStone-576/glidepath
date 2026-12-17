@@ -266,6 +266,23 @@ pub struct ClientState {
     pub pointer: Point,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drive_consent: Option<bool>,
+    /// What has keyboard focus in the target app (the frontmost app on the
+    /// whole screen): what typing, Space or Return would reach. None when
+    /// unknown or in another app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ax_focus: Option<AxFocus>,
+}
+
+/// The focused element: its role and name, never its value.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct AxFocus {
+    pub role: String,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+    /// The last command this client had run when it read the focus.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after_cmd: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]

@@ -856,3 +856,62 @@ fn launch_benchmark_opens_apps_until_ready() {
         }
     }
 }
+
+#[test]
+fn focus_reads_name_the_editor_and_the_address_bar() {
+    // What the brain's safety gate gets as `ax_focus`: the focused element of
+    // the app in front, by role and name, never its text.
+    if !enabled() {
+        return;
+    }
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, PostMessageW, WM_CLOSE};
+    win::init().unwrap();
+    let mut ax = win::ax::WinAx::new(false).unwrap();
+    for (name, keys) in [("Notepad", None), ("Chrome", Some("ctrl+l"))] {
+        let existing: Vec<isize> = win::probe::raw_windows().iter().map(|w| w.hwnd).collect();
+        let Ok(opened) = win::launch::open(name) else {
+            println!("{name}: not installed");
+            continue;
+        };
+        assert!(opened.ready, "{name}: {opened:?}");
+        if let Some(keys) = keys {
+            let mut input = win::input::WinInput::default();
+            let line = glidepath_client_core::lines::parse(&format!("press {keys}")).unwrap();
+            let any = glidepath_client_core::plan::Mapping {
+                region: [0.0, 0.0, 100.0, 100.0],
+                frame: [100, 100],
+            };
+            let events = glidepath_client_core::plan::plan(&line, &any).unwrap();
+            glidepath_client_core::backend::Input::post(&mut input, &events, Mode::Drive, None).unwrap();
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        let mut focus = None;
+        for _ in 0..6 {
+            let t = Instant::now();
+            focus = ax.focused();
+            println!("{name:<8} focus {:?} in {} ms", focus, t.elapsed().as_millis());
+            // Chrome builds its accessibility tree on the first UIA client's
+            // request: the first read can name only the window.
+            if focus.as_ref().is_some_and(|f| f.role != "window") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        let focus = focus.unwrap_or_else(|| panic!("{name}: no focus read"));
+        // Notepad's editor is a document; Chrome's address bar a field (or,
+        // on a PC with several profiles, the profile picker in front).
+        assert!(focus.role != "window", "{name}: {focus:?}");
+        assert!(!focus.title.is_empty(), "{name}: unnamed focus {focus:?}");
+        let t = Instant::now();
+        assert_eq!(ax.focused().as_ref(), Some(&focus));
+        println!("{name:<8} warm read {} ms", t.elapsed().as_millis());
+        // SAFETY: reads the foreground window and posts it a close request.
+        unsafe {
+            let front = GetForegroundWindow();
+            if !existing.contains(&(front.0 as isize)) {
+                let _ = PostMessageW(Some(front), WM_CLOSE, Default::default(), Default::default());
+            }
+        }
+        std::thread::sleep(Duration::from_millis(800));
+    }
+}

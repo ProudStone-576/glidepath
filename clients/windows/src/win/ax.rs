@@ -13,7 +13,7 @@
 //! none of those patterns). One action is chosen in `uia::plan_act`; never a
 //! password field.
 
-use glidepath_client_core::backend::{Accessibility, AxAction};
+use glidepath_client_core::backend::{Accessibility, AxAction, Focused};
 use glidepath_client_core::privacy::{AxNode, TargetBinding};
 use glidepath_client_core::protocol::AxElement;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
@@ -57,6 +57,9 @@ const READ_BUDGET: Duration = Duration::from_millis(1200);
 const TREE_WAIT: Duration = Duration::from_millis(1500);
 const ACT_WAIT: Duration = Duration::from_millis(2000);
 const HIT_WAIT: Duration = Duration::from_millis(500);
+/// How far up a focused element without a name looks for one.
+const FOCUS_ANCESTORS: usize = 4;
+const FOCUS_TITLE_CHARS: usize = 120;
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |e| format!("uia: {what}: {e}")
@@ -218,6 +221,49 @@ impl Uia {
         Ok(self.last.iter().map(|e| uia::to_ax(e, &start)).collect())
     }
 
+    /// The focused element: role and name only (never its value). An
+    /// unnamed one (a bare text area) takes its nearest named ancestor's.
+    fn focused(&mut self) -> Option<Focused> {
+        // SAFETY: current-property reads on elements from this thread's client.
+        unsafe {
+            let e = self.uia.GetFocusedElement().ok()?;
+            let pid = e.CurrentProcessId().ok()? as u32;
+            let role = uia::role(e.CurrentControlType().map(|c| c.0).unwrap_or(0));
+            let named = |e: &IUIAutomationElement| {
+                [e.CurrentName(), e.CurrentHelpText()]
+                    .into_iter()
+                    .flatten()
+                    .map(|s| s.to_string().trim().to_string())
+                    .find(|s| !s.is_empty())
+            };
+            let mut title = named(&e);
+            if title.is_none() {
+                let walker = self.uia.ControlViewWalker().ok()?;
+                let mut up = e.clone();
+                for _ in 0..FOCUS_ANCESTORS {
+                    let Ok(parent) = walker.GetParentElement(&up) else {
+                        break;
+                    };
+                    if parent.CurrentProcessId().ok() != Some(pid as i32) {
+                        break; // the desktop or another app: not this element's name
+                    }
+                    title = named(&parent);
+                    if title.is_some() {
+                        break;
+                    }
+                    up = parent;
+                }
+            }
+            Some(Focused {
+                pid,
+                role: role.to_string(),
+                title: title
+                    .map(|t| t.chars().take(FOCUS_TITLE_CHARS).collect())
+                    .unwrap_or_default(),
+            })
+        }
+    }
+
     fn element_at(&mut self, x: f64, y: f64) -> Option<(u32, [f64; 4])> {
         use windows::Win32::Foundation::POINT;
         let point = POINT {
@@ -322,6 +368,9 @@ enum Job {
         x: f64,
         y: f64,
     },
+    Focus {
+        id: u64,
+    },
 }
 
 enum Done {
@@ -338,12 +387,16 @@ enum Done {
         id: u64,
         result: Option<(u32, [f64; 4])>,
     },
+    Focus {
+        id: u64,
+        result: Option<Focused>,
+    },
 }
 
 impl Done {
     fn id(&self) -> u64 {
         match self {
-            Done::Tree { id, .. } | Done::Act { id, .. } | Done::At { id, .. } => *id,
+            Done::Tree { id, .. } | Done::Act { id, .. } | Done::At { id, .. } | Done::Focus { id, .. } => *id,
         }
     }
 }
@@ -408,6 +461,10 @@ impl WinAx {
                         Job::At { id, x, y } => Done::At {
                             id,
                             result: uia.element_at(x, y),
+                        },
+                        Job::Focus { id } => Done::Focus {
+                            id,
+                            result: uia.focused(),
                         },
                     };
                     if outbox.send(reply).is_err() {
@@ -494,6 +551,14 @@ impl Accessibility for WinAx {
         let id = self.submit(|id| Job::At { id, x, y }).ok()?;
         match self.wait(id, HIT_WAIT, "a hit test").ok()? {
             Done::At { result, .. } => result,
+            _ => None,
+        }
+    }
+
+    fn focused(&mut self) -> Option<Focused> {
+        let id = self.submit(|id| Job::Focus { id }).ok()?;
+        match self.wait(id, HIT_WAIT, "a focus read").ok()? {
+            Done::Focus { result, .. } => result,
             _ => None,
         }
     }

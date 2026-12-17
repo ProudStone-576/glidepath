@@ -104,85 +104,166 @@ fn benchmark_real_tasks_end_to_end() {
     );
     win::init().unwrap();
     let url = format!("ws://127.0.0.1:{port}/v1/session");
+    let repeat: usize = std::env::var("GLIDEPATH_BENCH_REPEAT")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(1);
+    let record = std::env::var("GLIDEPATH_BENCH_RUNS")
+        .ok()
+        .map(|d| std::path::Path::new(&d).join("bench.jsonl"));
+    // Typing goes to the app's window: an app the user already has open
+    // (Notepad opens a tab in its window) is never typed into.
+    let running: HashSet<String> = image_names();
     println!(
-        "{:<14} {:>8} {:>8} {:>6} {:>6}  task",
-        "app", "first", "total", "steps", "fail"
+        "{:<14} {:>3} {:>7} {:>7} {:>5} {:>4} {:>4}  task",
+        "app", "run", "first", "total", "steps", "fail", "asks"
     );
-    for (app, task) in TASKS {
-        let before = processes();
-        let mut cfg = ClientConfig::new(CLIENT_NAME);
-        cfg.mode = Mode::Drive;
-        cfg.drive_consent = true;
-        cfg.screen_elements = true;
-        cfg.skip_pids = win::own_processes();
-        let t = WsTransport::connect(&url, Duration::from_secs(5)).unwrap();
-        let mut c = Client::new(cfg, t, win::backends(None, false).unwrap());
-        // The user's answer to the planner's confirmations: allowed, and each
-        // one counted and shown (in the app every one is a dialog to click).
-        let prompts = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
-        let asked = prompts.clone();
-        c.confirmation = Some(Box::new(move |r| {
-            asked.borrow_mut().push(r.summary.clone());
-            true
-        }));
-        c.start_with_owner(Duration::from_secs(5), Some(&token)).unwrap();
-        assert!(c.capture_once().unwrap(), "{:?}", c.log);
-        let t0 = Instant::now();
-        c.send_text(task).unwrap();
-        let mut first = None;
-        let mut frame = Instant::now();
-        let mut ended = "timeout";
-        while t0.elapsed() < Duration::from_secs(120) {
-            match c.pump(Duration::from_millis(30)).unwrap() {
-                Some(BrainEvent::TaskUpdated(u)) if u.state == "done" => {
-                    ended = "done";
-                    break;
+    for round in 1..=repeat {
+        for (app, task) in TASKS {
+            if *app == "Notepad" && running.contains("notepad.exe") {
+                println!("{app:<14} skipped: Notepad was already open (its window is never typed into)");
+                continue;
+            }
+            let before = processes();
+            let windows_before: HashSet<isize> = win::probe::raw_windows().iter().map(|w| w.hwnd).collect();
+            let mut cfg = ClientConfig::new(CLIENT_NAME);
+            cfg.mode = Mode::Drive;
+            cfg.drive_consent = true;
+            cfg.screen_elements = true;
+            cfg.skip_pids = win::own_processes();
+            let t_session = Instant::now();
+            let t = WsTransport::connect(&url, Duration::from_secs(5)).unwrap();
+            let mut c = Client::new(cfg, t, win::backends(None, false).unwrap());
+            // The user's answer to the planner's confirmations: allowed, and
+            // each one counted (in the app every one is a dialog to click).
+            let prompts = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+            let asked = prompts.clone();
+            c.confirmation = Some(Box::new(move |r| {
+                asked.borrow_mut().push(r.summary.clone());
+                true
+            }));
+            c.start_with_owner(Duration::from_secs(5), Some(&token)).unwrap();
+            let session_ms = t_session.elapsed().as_secs_f64() * 1000.0;
+            let mut captures = Vec::new();
+            let t_cap = Instant::now();
+            assert!(c.capture_once().unwrap(), "{:?}", c.log);
+            captures.push(t_cap.elapsed().as_secs_f64() * 1000.0);
+            let t0 = Instant::now();
+            c.send_text(task).unwrap();
+            let mut first = None;
+            let mut frame = Instant::now();
+            let mut ended = "timeout";
+            while t0.elapsed() < Duration::from_secs(120) {
+                match c.pump(Duration::from_millis(30)).unwrap() {
+                    Some(BrainEvent::TaskUpdated(u)) if u.state == "done" => {
+                        ended = "done";
+                        break;
+                    }
+                    Some(BrainEvent::TaskUpdated(u)) if u.state == "stopped" => {
+                        ended = "stopped";
+                        break;
+                    }
+                    _ => {}
                 }
-                Some(BrainEvent::TaskUpdated(u)) if u.state == "stopped" => {
-                    ended = "stopped";
-                    break;
+                if first.is_none() && !c.results.is_empty() {
+                    first = Some(t0.elapsed());
                 }
-                _ => {}
+                if frame.elapsed() >= Duration::from_millis(650) || c.frame_due() {
+                    let t_cap = Instant::now();
+                    let _ = c.capture_once();
+                    captures.push(t_cap.elapsed().as_secs_f64() * 1000.0);
+                    frame = Instant::now();
+                }
             }
-            if first.is_none() && !c.results.is_empty() {
-                first = Some(t0.elapsed());
+            let total = t0.elapsed();
+            let fails: Vec<String> = c
+                .results
+                .iter()
+                .filter(|r| !r.ok)
+                .map(|r| r.error.clone().unwrap_or_default())
+                .collect();
+            let opens: Vec<serde_json::Value> = c
+                .results
+                .iter()
+                .filter_map(|r| r.observed.as_ref())
+                .filter(|o| o.get("ready").is_some())
+                .cloned()
+                .collect();
+            println!(
+                "{app:<14} {round:>3} {:>6.1}s {:>6.1}s {:>5} {:>4} {:>4}  {task} [{ended}]{}",
+                first.map_or(f64::NAN, |d| d.as_secs_f64()),
+                total.as_secs_f64(),
+                c.results.len(),
+                fails.len(),
+                prompts.borrow().len(),
+                if fails.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {fails:?}")
+                }
+            );
+            if let Some(path) = &record {
+                use std::io::Write;
+                let line = serde_json::json!({
+                    "app": app, "task": task, "run": round, "session": c.session,
+                    "ended": ended, "first_s": first.map(|d| d.as_secs_f64()),
+                    "total_s": total.as_secs_f64(), "steps": c.results.len(), "fails": fails,
+                    "confirmations": *prompts.borrow(), "session_ms": session_ms,
+                    "capture_ms": captures, "opens": opens,
+                });
+                let mut f = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .unwrap();
+                writeln!(f, "{line}").unwrap();
             }
-            if frame.elapsed() >= Duration::from_millis(650) || c.frame_due() {
-                let _ = c.capture_once();
-                frame = Instant::now();
-            }
+            c.release_input();
+            drop(c);
+            close_new(&before, &windows_before);
         }
-        let total = t0.elapsed();
-        let fails: Vec<String> = c
-            .results
-            .iter()
-            .filter(|r| !r.ok)
-            .map(|r| r.error.clone().unwrap_or_default())
-            .collect();
-        println!(
-            "{app:<14} {:>7.1}s {:>7.1}s {:>6} {:>6}  {task} [{ended}]{}",
-            first.map_or(f64::NAN, |d| d.as_secs_f64()),
-            total.as_secs_f64(),
-            c.results.len(),
-            fails.len(),
-            if fails.is_empty() {
-                String::new()
-            } else {
-                format!(" {fails:?}")
-            }
-        );
-        for p in prompts.borrow().iter() {
-            println!("{:<14} confirmation asked: {p}", "");
-        }
-        c.release_input();
-        drop(c);
-        // Close what this task started (a new Notepad, a new Explorer
-        // process); apps that were already running keep their windows.
-        for pid in processes().difference(&before) {
-            let _ = Command::new("taskkill")
-                .args(["/PID", &pid.to_string(), "/T", "/F"])
-                .output();
-        }
-        std::thread::sleep(Duration::from_millis(700));
     }
+}
+
+/// The apps the tasks open: only their new windows are closed after a task.
+const BENCH_IMAGES: &[&str] = &["\\notepad.exe", "\\explorer.exe", "\\chrome.exe", "\\code.exe"];
+
+fn image_names() -> HashSet<String> {
+    let out = Command::new("tasklist").args(["/FO", "CSV", "/NH"]).output().unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| Some(l.split("\",\"").next()?.trim_matches('"').to_lowercase()))
+        .collect()
+}
+
+/// Closes what a task created: new windows of apps that were already running
+/// (a Chrome window, a File Explorer window), then new processes. Windows
+/// that were open before the task are never touched.
+fn close_new(before: &HashSet<u32>, windows_before: &HashSet<isize>) {
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+    let own = win::own_processes();
+    for w in win::probe::raw_windows() {
+        let benchmarked = win::probe::image_path(w.pid).is_some_and(|p| {
+            let p = p.to_lowercase();
+            BENCH_IMAGES.iter().any(|i| p.ends_with(i))
+        });
+        if benchmarked && w.visible && !w.tool && !windows_before.contains(&w.hwnd) && !own.contains(&w.pid) {
+            // SAFETY: a close request to a window this task opened.
+            let _ = unsafe {
+                PostMessageW(
+                    Some(win::probe::hwnd(w.hwnd)),
+                    WM_CLOSE,
+                    Default::default(),
+                    Default::default(),
+                )
+            };
+        }
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    for pid in processes().difference(before) {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .output();
+    }
+    std::thread::sleep(Duration::from_millis(700));
 }

@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use glidepath_client_core::backend::AxAction;
+use glidepath_client_core::backend::{AxAction, Focused};
 use glidepath_client_core::fakes::{self, FakeHandles};
 use glidepath_client_core::media;
 use glidepath_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
@@ -40,13 +40,37 @@ impl Brain {
             Incoming::Closed => panic!("closed"),
         }
     }
+    /// The next event of `kind`. State reports in between are skipped: they
+    /// go out with frames and after commands (see the client_state tests).
     fn expect(&mut self, kind: &str) -> Value {
-        let (k, d) = self.next();
-        assert_eq!(k, kind, "{d}");
-        d
+        loop {
+            let (k, d) = self.next();
+            if k == "client.state" {
+                continue;
+            }
+            assert_eq!(k, kind, "{d}");
+            return d;
+        }
     }
+    /// Nothing more was sent, state reports aside.
     fn idle(&mut self) -> bool {
-        self.0.recv(Duration::from_millis(20)).unwrap().is_none()
+        loop {
+            match self.0.recv(Duration::from_millis(20)).unwrap() {
+                None => return true,
+                Some(Incoming::Text(t)) if is_state(&t) => {}
+                Some(_) => return false,
+            }
+        }
+    }
+    /// The next state report, skipping frames and tables before it.
+    fn state(&mut self) -> Value {
+        loop {
+            if let (k, d) = self.next()
+                && k == "client.state"
+            {
+                return d;
+            }
+        }
     }
 }
 
@@ -853,14 +877,79 @@ fn open_is_planned_in_dry_run_and_never_leaves_the_target() {
     assert!(h.posted.borrow().is_empty());
 }
 
+fn focus(pid: u32, role: &str, title: &str) -> Option<Focused> {
+    Some(Focused {
+        pid,
+        role: role.into(),
+        title: title.into(),
+    })
+}
+
 #[test]
-fn client_state_never_names_another_app() {
-    let (mut c, mut brain, _) = session(Mode::DryRun, true);
-    let other = TargetBinding { pid: 7, start_time: 7 };
-    c.send_state(vec![], Point { x: 1.0, y: 2.0 }, Some(other)).unwrap();
-    assert_eq!(brain.expect("client.state")["frontmost_app"], Value::Null);
-    c.send_state(vec![], Point { x: 1.0, y: 2.0 }, Some(APP)).unwrap();
-    assert_eq!(brain.expect("client.state")["frontmost_app"], json!("FixtureApp"));
+fn client_state_never_names_another_app_or_its_focus() {
+    let (mut c, mut brain, h) = session(Mode::DryRun, true);
+    *h.foreground.borrow_mut() = Some(TargetBinding { pid: 7, start_time: 7 });
+    *h.focus.borrow_mut() = focus(7, "field", "Password");
+    assert!(c.capture_once().unwrap());
+    let state = brain.state();
+    assert_eq!(state["frontmost_app"], Value::Null);
+    assert!(state.get("ax_focus").is_none(), "{state}");
+}
+
+#[test]
+fn client_state_reports_the_target_focus_after_commands_and_again_later() {
+    // The brain trusts a focus report only 1.2 s after a line that moved
+    // focus: the client reports with the next frame and again 1.3 s later,
+    // naming the last command it had run.
+    let (mut c, mut brain, h) = session(Mode::DryRun, true);
+    *h.foreground.borrow_mut() = Some(APP);
+    *h.focus.borrow_mut() = focus(APP.pid, "document", "Untitled - Notepad");
+    assert!(c.capture_once().unwrap());
+    let first = brain.state();
+    assert_eq!(first["frontmost_app"], json!("FixtureApp"));
+    assert_eq!(
+        first["ax_focus"],
+        json!({"role": "document", "title": "Untitled - Notepad"})
+    );
+    // The pointer at (300, 200) global, in pixels of the frame of the
+    // target's region (92, 92, 816 x 516).
+    let px = (300.0 - 92.0) * fakes::FIXTURE_SIZE[0] as f64 / 816.0;
+    assert!((first["pointer"]["x"].as_f64().unwrap() - px).abs() < 1e-9, "{first}");
+    assert!(c.capture_once().unwrap());
+    assert!(!sent_state(&mut brain), "nothing ran: no new report");
+
+    command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c_000000000001", "line": "click 640 360", "frame_seq": 1, "mode": "dry-run"}]),
+    );
+    *h.focus.borrow_mut() = focus(APP.pid, "field", "Search");
+    assert!(c.capture_once().unwrap());
+    let after = brain.state();
+    assert_eq!(after["ax_focus"]["title"], json!("Search"));
+    assert_eq!(after["ax_focus"]["after_cmd"], json!("c_000000000001"));
+    assert!(c.capture_once().unwrap());
+    assert!(!sent_state(&mut brain), "too soon for the second report");
+    std::thread::sleep(Duration::from_millis(1350));
+    assert!(c.capture_once().unwrap());
+    assert_eq!(brain.state()["ax_focus"]["after_cmd"], json!("c_000000000001"));
+    assert!(c.capture_once().unwrap());
+    assert!(!sent_state(&mut brain), "two reports per batch");
+}
+
+fn is_state(text: &str) -> bool {
+    serde_json::from_str::<Value>(text).unwrap()["type"] == "client.state"
+}
+
+/// Drains what the client sent; true when a state report was among it.
+fn sent_state(brain: &mut Brain) -> bool {
+    let mut seen = false;
+    while let Some(m) = brain.0.recv(Duration::from_millis(20)).unwrap() {
+        if let Incoming::Text(t) = m {
+            seen |= is_state(&t);
+        }
+    }
+    seen
 }
 
 #[test]

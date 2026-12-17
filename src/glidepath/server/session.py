@@ -687,6 +687,8 @@ class Session:
                 # client cannot tell): never keep an older focus.
                 self.state.pop("ax_focus", None)
                 self.state.update(d)
+                if d.get("ax_focus"):
+                    self.focus_reports = True  # this client reports focus (WireGate waits for it)
                 self.state_t = time.monotonic()
                 if "drive_consent" in d:
                     self.consent = self.drive_consent(d["drive_consent"])

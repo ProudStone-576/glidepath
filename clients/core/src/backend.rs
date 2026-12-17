@@ -39,6 +39,11 @@ pub trait Capture {
     }
     /// The process whose top-level window is under a global point right now
     /// (click-through windows skipped), as a click there would land.
+    /// The pointer in global points, when the OS reports it.
+    fn pointer(&self) -> Option<(f64, f64)> {
+        None
+    }
+
     fn window_at(&self, _x: f64, _y: f64) -> Option<u32> {
         None
     }
@@ -55,6 +60,15 @@ pub enum AxAction {
     Insert(String),
 }
 
+/// The element with keyboard focus, from the accessibility API.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Focused {
+    pub pid: u32,
+    pub role: String,
+    /// Its name (else help text, else the nearest named ancestor's), never its value.
+    pub title: String,
+}
+
 pub trait Accessibility {
     /// The bound target's accessibility tree, rects in pixels of the frame
     /// that shows `region` at `frame` size. Reads only that process.
@@ -65,6 +79,12 @@ pub trait Accessibility {
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String>;
     /// The control under a global point right now: its process and global
     /// `[x, y, w, h]`. None when unknown (a coordinate fallback is then refused).
+    /// The element with keyboard focus anywhere on the desktop, or None when
+    /// unknown. The session only sends it when it belongs to the target app.
+    fn focused(&mut self) -> Option<Focused> {
+        None
+    }
+
     fn element_at(&mut self, _x: f64, _y: f64) -> Option<(u32, [f64; 4])> {
         None
     }

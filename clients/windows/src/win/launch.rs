@@ -7,9 +7,11 @@ use std::time::{Duration, Instant};
 use glidepath_client_core::backend::Opened;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, SMTO_ABORTIFHUNG, SW_SHOWNORMAL, SendMessageTimeoutW, WM_NULL,
+    GetForegroundWindow, GetWindowThreadProcessId, SMTO_ABORTIFHUNG, SW_RESTORE, SW_SHOWNORMAL, SendMessageTimeoutW,
+    SetForegroundWindow, ShowWindow, WM_NULL,
 };
 use windows::core::{HSTRING, w};
 
@@ -58,17 +60,69 @@ fn image_stem(hwnd: HWND) -> Option<String> {
     Some(Path::new(&path).file_stem()?.to_string_lossy().into_owned())
 }
 
+/// An app that was already running can get the request (a new Notepad tab)
+/// without being allowed to come to the front: after this, open brings its
+/// top window forward itself.
+const FORWARD_AFTER: Duration = Duration::from_millis(1200);
+
+/// The app's topmost visible window, brought to the front (restored when
+/// minimized). Joins the foreground thread's input state for the switch, as
+/// Windows only lets the foreground's own queue hand the front over.
+fn bring_forward(app: &str) -> bool {
+    let Some(w) = super::probe::raw_windows().into_iter().find(|w| {
+        w.visible
+            && !w.cloaked
+            && !w.tool
+            && super::probe::image_path(w.pid)
+                .and_then(|p| Some(Path::new(&p).file_stem()?.to_string_lossy().to_lowercase()))
+                .is_some_and(|stem| stem.contains(app))
+    }) else {
+        return false;
+    };
+    let hwnd = super::probe::hwnd(w.hwnd);
+    // SAFETY: window calls on a handle just listed; attach and detach pair up
+    // on this thread, and a closed window only makes the calls fail.
+    unsafe {
+        if w.iconic {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        let ours = GetCurrentThreadId();
+        let theirs = GetWindowThreadProcessId(foreground(), None);
+        let joined = theirs != 0 && theirs != ours && AttachThreadInput(ours, theirs, true).as_bool();
+        let moved = SetForegroundWindow(hwnd).as_bool();
+        if joined {
+            let _ = AttachThreadInput(ours, theirs, false);
+        }
+        moved
+    }
+}
+
+/// How long an app already in front gets to open the request in its own window.
+const SAME_WINDOW_GRACE: Duration = Duration::from_millis(400);
+
 /// Wait for a new foreground window (of `app` when known) that answers
 /// messages: the app is ready for keys and clicks. Returns its image name.
+/// An app already in front that opens the request in its own window (a new
+/// Notepad tab) counts after SAME_WINDOW_GRACE.
 fn wait_ready(before: HWND, app: Option<&str>) -> Option<String> {
-    let deadline = Instant::now() + READY_LIMIT;
+    let started = Instant::now();
+    let deadline = started + READY_LIMIT;
+    let mut forwarded = false;
     while Instant::now() < deadline {
+        if let Some(want) = app
+            && !forwarded
+            && started.elapsed() >= FORWARD_AFTER
+        {
+            forwarded = true;
+            bring_forward(want);
+        }
         let now = foreground();
-        if !now.0.is_null() && now != before {
+        let same = now == before;
+        if !now.0.is_null() && (!same || (app.is_some() && started.elapsed() >= SAME_WINDOW_GRACE)) {
             let stem = image_stem(now);
             let ours = match (app, &stem) {
                 (Some(want), Some(got)) => got.to_lowercase().contains(want),
-                _ => true,
+                _ => !same,
             };
             let mut answer = 0usize;
             // SAFETY: a no-op message with a timeout: a hung window just times out.

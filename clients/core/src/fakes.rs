@@ -23,6 +23,8 @@ pub struct FakeCapture {
     pub grabs: Rc<RefCell<u32>>,
     /// Windows that pop up on top of `windows` (a test adds them after a frame).
     pub popups: Rc<RefCell<Vec<WindowInfo>>>,
+    /// The app with keyboard focus, as the OS reports it.
+    pub foreground: Rc<RefCell<Option<TargetBinding>>>,
 }
 
 impl FakeCapture {
@@ -39,6 +41,7 @@ impl FakeCapture {
             owner: None,
             grabs: Rc::new(RefCell::new(0)),
             popups: Rc::new(RefCell::new(Vec::new())),
+            foreground: Rc::new(RefCell::new(None)),
         }
     }
 }
@@ -69,6 +72,12 @@ impl Capture for FakeCapture {
     fn hit_tests(&self) -> bool {
         true
     }
+    fn foreground(&self) -> Option<TargetBinding> {
+        *self.foreground.borrow()
+    }
+    fn pointer(&self) -> Option<(f64, f64)> {
+        Some((300.0, 200.0))
+    }
     fn window_at(&self, x: f64, y: f64) -> Option<u32> {
         crate::privacy::owner_at(&self.windows(), x, y, &[])
     }
@@ -97,6 +106,8 @@ pub struct FakeAccessibility {
     pub background: Rc<RefCell<bool>>,
     pub asked: Rc<RefCell<Vec<u32>>>,
     pub finished: Rc<RefCell<Vec<u32>>>,
+    /// What has keyboard focus, in any app.
+    pub focus: Rc<RefCell<Option<crate::backend::Focused>>>,
 }
 
 impl Accessibility for FakeAccessibility {
@@ -116,6 +127,9 @@ impl Accessibility for FakeAccessibility {
             AxAction::Focus => "ax-focus",
             AxAction::Insert(_) => "ax-insert",
         })
+    }
+    fn focused(&mut self) -> Option<crate::backend::Focused> {
+        self.focus.borrow().clone()
     }
     fn begin_tree(&mut self, tag: u32, target: TargetBinding, _region: [f64; 4], _frame: [u32; 2]) -> bool {
         if !*self.background.borrow() {
@@ -238,6 +252,8 @@ pub struct FakeHandles {
     pub ax_background: Rc<RefCell<bool>>,
     pub ax_asked: Rc<RefCell<Vec<u32>>>,
     pub ax_finished: Rc<RefCell<Vec<u32>>>,
+    pub focus: Rc<RefCell<Option<crate::backend::Focused>>>,
+    pub foreground: Rc<RefCell<Option<TargetBinding>>>,
     pub posted: Rc<RefCell<Vec<(Mode, PlannedEvent)>>>,
     pub held: Rc<RefCell<Held>>,
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
@@ -270,6 +286,8 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         ax_background: ax.background.clone(),
         ax_asked: ax.asked.clone(),
         ax_finished: ax.finished.clone(),
+        focus: ax.focus.clone(),
+        foreground: capture.foreground.clone(),
         posted: input.posted.clone(),
         held: input.held.clone(),
         released: input.released.clone(),

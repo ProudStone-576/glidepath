@@ -372,6 +372,13 @@ impl Capture for WinCapture {
         Some(super::probe::owner_of(root).0)
     }
 
+    fn pointer(&self) -> Option<(f64, f64)> {
+        let mut p = windows::Win32::Foundation::POINT::default();
+        // SAFETY: GetCursorPos writes the point it is given.
+        unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) }.ok()?;
+        Some((p.x as f64, p.y as f64))
+    }
+
     fn foreground(&self) -> Option<TargetBinding> {
         // SAFETY: reads the current foreground window handle; no ownership taken.
         let hwnd = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };

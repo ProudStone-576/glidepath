@@ -74,6 +74,10 @@ const TABLE_REFRESH: Duration = Duration::from_millis(1500);
 /// usual pace), so the planner sees the app's reaction without waiting a
 /// whole capture interval.
 const FOLLOW_UP: [Duration; 2] = [Duration::from_millis(70), Duration::from_millis(250)];
+/// After commands run, `client.state` (held keys, keyboard focus) goes out
+/// with the next frame and again after this long: the brain trusts a focus
+/// report only once it arrives 1.2 s after a line that moved focus.
+const STATE_AGAIN: Duration = Duration::from_millis(1300);
 const TABLE_LIMIT: Duration = Duration::from_millis(2500);
 
 /// A background element-table read in flight: what it was asked for.
@@ -118,6 +122,10 @@ pub struct Client<T: Transport> {
     table_basis: Option<(TargetBinding, Vec<[f64; 4]>, Instant)>,
     /// When input was last posted, and how many follow-up frames went out since.
     follow_up: Option<(Instant, usize)>,
+    /// When commands last ran, and how many state reports went out since.
+    state_due: Option<(Instant, usize)>,
+    /// The id of the last command this client ran.
+    last_cmd: Option<String>,
     guard: FrameGuard,
     /// Recent element tables: id, the app instance they were read from, elements.
     tables: VecDeque<(String, TargetBinding, Vec<AxElement>)>,
@@ -162,6 +170,8 @@ impl<T: Transport> Client<T> {
             pending: None,
             table_basis: None,
             follow_up: None,
+            state_due: Some((Instant::now(), 0)),
+            last_cmd: None,
             guard,
             tables: VecDeque::new(),
             last_table: None,
@@ -370,24 +380,40 @@ impl<T: Transport> Client<T> {
             self.frames.pop_front();
             self.frame_windows.pop_front();
         }
+        self.table_for_frame(seq, plan.region, size, &windows)?;
+        self.report_state()?;
+        Ok(true)
+    }
+
+    /// The element table for the frame just sent: read now, or begun in the
+    /// background and sent when ready.
+    fn table_for_frame(
+        &mut self,
+        seq: u32,
+        region: [f64; 4],
+        size: [u32; 2],
+        windows: &[privacy::WindowInfo],
+    ) -> Result<(), String> {
         let bound = self.binding();
         let table_target = bound.or_else(|| {
             self.cfg
                 .screen_elements
-                .then(|| privacy::frontmost(&windows, plan.region, &self.cfg.skip_pids, self.b.capture.foreground()))?
+                .then(|| privacy::frontmost(windows, region, &self.cfg.skip_pids, self.b.capture.foreground()))?
         });
-        let Some(target) = table_target else { return Ok(true) };
-        if self.request_table(target, seq, plan.region, size, &windows) {
-            return Ok(true); // read in the background, sent when it is ready
+        let Some(target) = table_target else { return Ok(()) };
+        if self.request_table(target, seq, region, size, windows) {
+            return Ok(()); // read in the background, sent when it is ready
         }
-        match self.send_table(target, seq, plan.region, size) {
-            Ok(()) => {}
-            Err(e) if bound.is_some() => return Err(e),
+        match self.send_table(target, seq, region, size) {
+            Ok(()) => Ok(()),
+            Err(e) if bound.is_some() => Err(e),
             // An elevated, closing or hung app: the frame still went out and
             // the planner falls back to coordinates for this one.
-            Err(e) => self.log.push(format!("no element table for the frontmost app: {e}")),
+            Err(e) => {
+                self.log.push(format!("no element table for the frontmost app: {e}"));
+                Ok(())
+            }
         }
-        Ok(true)
     }
 
     /// Background element reads (backends that offer them): at most one in
@@ -568,17 +594,7 @@ impl<T: Transport> Client<T> {
                 // screen_elements, the focused app's (as with the tables);
                 // otherwise nothing (no other app is read).
                 let latest = self.frames.back().map(|(_, m)| *m);
-                let target = self.binding().or_else(|| {
-                    let m = latest?;
-                    self.cfg.screen_elements.then(|| {
-                        privacy::frontmost(
-                            &self.b.capture.windows(),
-                            m.region,
-                            &self.cfg.skip_pids,
-                            self.b.capture.foreground(),
-                        )
-                    })?
-                });
+                let target = self.readable_app();
                 let (elements, frame) = match (target, latest) {
                     (Some(target), Some(m)) => {
                         let tree = self.b.ax.tree(target, m.region, m.frame)?;
@@ -630,6 +646,8 @@ impl<T: Transport> Client<T> {
             let result = self.execute(&c);
             self.finished.push(result);
             self.queue.pop_front();
+            self.last_cmd = Some(c.cmd_id.clone());
+            self.state_due = Some((Instant::now(), 0));
         }
         self.send_results()
     }
@@ -1027,19 +1045,56 @@ impl<T: Transport> Client<T> {
         Ok(d)
     }
 
-    /// `client.state` with the pointer and held keys. `frontmost` is the
-    /// frontmost app instance; only the target's name is ever sent.
-    pub fn send_state(
-        &mut self,
-        held: Vec<String>,
-        pointer: Point,
-        frontmost: Option<TargetBinding>,
-    ) -> Result<(), String> {
+    /// The app whose elements and focus may be read: the bound target, or on
+    /// the whole screen with screen_elements the frontmost app (never this
+    /// client's own windows). None otherwise: no other app is read.
+    fn readable_app(&self) -> Option<TargetBinding> {
+        self.binding().or_else(|| {
+            let (_, m) = self.frames.back()?;
+            self.cfg.screen_elements.then(|| {
+                privacy::frontmost(
+                    &self.b.capture.windows(),
+                    m.region,
+                    &self.cfg.skip_pids,
+                    self.b.capture.foreground(),
+                )
+            })?
+        })
+    }
+
+    /// `client.state`: held keys, the pointer and keyboard focus. Sent with
+    /// the first frame, then after commands run (with the next frame and
+    /// again STATE_AGAIN later).
+    fn report_state(&mut self) -> Result<(), String> {
+        let Some((at, sent)) = self.state_due else {
+            return Ok(());
+        };
+        let delays = [Duration::ZERO, STATE_AGAIN];
+        if at.elapsed() < delays[sent] {
+            return Ok(());
+        }
+        let sent = sent + delays.iter().skip(sent + 1).take_while(|d| at.elapsed() >= **d).count() + 1;
+        self.state_due = (sent < delays.len()).then_some((at, sent));
+        let after_cmd = self.last_cmd.clone();
+        let ax_focus = self.readable_app().and_then(|app| {
+            let f = self.b.ax.focused().filter(|f| f.pid == app.pid)?;
+            Some(AxFocus {
+                role: f.role,
+                title: f.title,
+                context: None,
+                after_cmd,
+            })
+        });
+        let pointer = match (self.b.capture.pointer(), self.frames.back()) {
+            (Some((x, y)), Some((_, m))) => m.to_frame(x, y),
+            _ => Point { x: 0.0, y: 0.0 },
+        };
         let state = ClientState {
-            held,
-            frontmost_app: privacy::frontmost_for_wire(frontmost, &self.cfg.scope),
+            held: self.b.input.held(),
+            frontmost_app: privacy::frontmost_for_wire(self.b.capture.foreground(), &self.cfg.scope),
             pointer,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
+            ax_focus,
         };
         self.send(ev::CLIENT_STATE, &state)
     }

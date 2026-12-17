@@ -15,6 +15,17 @@ pub struct Mapping {
 }
 
 impl Mapping {
+    /// A global point in frame pixels, clamped to the frame's edge.
+    pub fn to_frame(&self, x: f64, y: f64) -> crate::protocol::Point {
+        let [w, h] = self.frame;
+        let fx = (x - self.region[0]) * w as f64 / self.region[2];
+        let fy = (y - self.region[1]) * h as f64 / self.region[3];
+        crate::protocol::Point {
+            x: fx.clamp(0.0, (w as f64 - 1.0).max(0.0)),
+            y: fy.clamp(0.0, (h as f64 - 1.0).max(0.0)),
+        }
+    }
+
     pub fn to_global(&self, px: i64, py: i64) -> Result<(f64, f64), String> {
         let [w, h] = self.frame;
         if px < 0 || py < 0 || px >= w as i64 || py >= h as i64 {
