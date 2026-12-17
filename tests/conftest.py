@@ -53,7 +53,8 @@ WINDOWS_KNOWN_FAILURES: dict[str, str] = {
     "tests/test_elements.py::test_element_command_reaches_the_client_with_its_table": TMP_PATH,
     "tests/test_elements.py::test_planner_gets_the_table_and_acts_by_id": TMP_PATH,
     "tests/test_elements.py::test_stale_element_result_replans_on_a_newer_frame": TMP_PATH,
-    "tests/test_elements.py::test_tables_only_from_a_target_app_client": TMP_PATH,
+    "tests/test_elements.py::test_tables_only_from_a_client_that_sends_them": TMP_PATH,
+    "tests/test_elements.py::test_whole_screen_client_with_tables_acts_on_the_frontmost_app_by_id": TMP_PATH,
     # tests/test_instant.py
     "tests/test_instant.py::test_again_repeats_the_last_scroll_and_click_uses_the_pointer": LOOPBACK,
     "tests/test_instant.py::test_done_check_scroll_down_text_to_posted_event_under_50_ms_no_network": LOOPBACK,

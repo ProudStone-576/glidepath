@@ -31,6 +31,14 @@ pub struct ClientConfig {
     /// `platform` in session.create (macos, windows, linux): the brain plans
     /// ctrl shortcuts on Windows and Linux. From the client name by default.
     pub platform: Option<String>,
+    /// Whole-screen sessions: send the frontmost app's element table with
+    /// each frame, so the planner can act on controls by number everywhere,
+    /// not only in a session bound to one app. The frame already shows the
+    /// whole screen; secure fields stay out of every table.
+    pub screen_elements: bool,
+    /// Processes whose windows are never read or picked as frontmost (the
+    /// client's own panel and overlay).
+    pub skip_pids: Vec<u32>,
 }
 
 impl ClientConfig {
@@ -42,6 +50,8 @@ impl ClientConfig {
             drive_consent: false,
             confirm: ConfirmPolicy::Deny,
             platform: platform_of(client_name).map(str::to_string),
+            screen_elements: false,
+            skip_pids: Vec::new(),
         }
     }
 }
@@ -52,6 +62,8 @@ pub type Confirmation = Box<dyn FnMut(&ConfirmRequest) -> bool>;
 pub type StepObserver = Box<dyn FnMut(&str, Option<(f64, f64)>)>;
 
 const KEEP_FRAMES: usize = 16;
+/// The accessibility backends' answer for a control with no press action.
+pub const NO_PRESS: &str = "bad_command: element has no press action";
 const KEEP_TABLES: usize = 8;
 
 pub struct Client<T: Transport> {
@@ -64,8 +76,9 @@ pub struct Client<T: Transport> {
     seq: u32,
     frames: VecDeque<(u32, Mapping)>,
     guard: FrameGuard,
-    tables: VecDeque<(String, Vec<AxElement>)>,
-    last_table: Option<(Vec<AxElement>, [u32; 2])>,
+    /// Recent element tables: id, the app instance they were read from, elements.
+    tables: VecDeque<(String, TargetBinding, Vec<AxElement>)>,
+    last_table: Option<(TargetBinding, Vec<AxElement>, [u32; 2])>,
     table_serial: u32,
     arbiter: InputArbiter,
     /// Commands not finished yet, the running one first.
@@ -153,8 +166,9 @@ impl<T: Transport> Client<T> {
             CaptureScope::FullScreen { .. } => None,
         };
         let mut capabilities = vec![CAPABILITIES[0].to_string()];
-        if target_app.is_some() {
-            capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
+        if target_app.is_some() || self.cfg.screen_elements {
+            // Tables for the bound app, or for the frontmost app on the whole screen.
+            capabilities.push(CAPABILITIES[1].to_string());
         }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
@@ -266,6 +280,14 @@ impl<T: Transport> Client<T> {
         }
         if let Some(target) = self.binding() {
             self.send_table(target, seq, plan.region, size)?;
+        } else if self.cfg.screen_elements
+            && let Some(front) =
+                privacy::frontmost(&windows, plan.region, &self.cfg.skip_pids, self.b.capture.foreground())
+            && let Err(e) = self.send_table(front, seq, plan.region, size)
+        {
+            // An elevated, closing or hung app: the frame still went out and
+            // the planner falls back to coordinates for this one.
+            self.log.push(format!("no element table for the frontmost app: {e}"));
         }
         Ok(true)
     }
@@ -273,8 +295,8 @@ impl<T: Transport> Client<T> {
     fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
         let tree = self.b.ax.tree(target, region, size)?;
         let (elements, truncated) = privacy::element_table(&tree, target, size);
-        if self.last_table.as_ref() == Some(&(elements.clone(), size))
-            && let Some((table, _)) = self.tables.back()
+        if self.last_table.as_ref() == Some(&(target, elements.clone(), size))
+            && let Some((table, _, _)) = self.tables.back()
         {
             let table = table.clone();
             return self.send(
@@ -291,11 +313,11 @@ impl<T: Transport> Client<T> {
         }
         self.table_serial += 1;
         let table = format!("t{}", self.table_serial);
-        self.tables.push_back((table.clone(), elements.clone()));
+        self.tables.push_back((table.clone(), target, elements.clone()));
         while self.tables.len() > KEEP_TABLES {
             self.tables.pop_front();
         }
-        self.last_table = Some((elements.clone(), size));
+        self.last_table = Some((target, elements.clone(), size));
         self.send(
             ev::AX_ELEMENTS,
             &AxElements {
@@ -466,7 +488,7 @@ impl<T: Transport> Client<T> {
             }
             _ => {
                 let reference = c.element.as_ref()?;
-                let (_, table) = self.tables.iter().find(|(id, _)| id == &reference.table)?;
+                let (_, _, table) = self.tables.iter().find(|(id, _, _)| id == &reference.table)?;
                 let e = table.iter().find(|e| e.n == Some(reference.n))?;
                 (e.x + e.w / 2, e.y + e.h / 2)
             }
@@ -591,7 +613,9 @@ impl<T: Transport> Client<T> {
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
-        let target = self.binding().ok_or("no_target_app")?;
+        if self.binding().is_none() && !self.cfg.screen_elements {
+            return Err("no_target_app".into()); // this session sends no tables
+        }
         let r = c.element.as_ref().ok_or("bad_command: element line without a table")?;
         let n = match line {
             Line::PressElement { n } | Line::TypeElement { n, .. } | Line::FocusElement { n } => *n,
@@ -600,7 +624,17 @@ impl<T: Transport> Client<T> {
         if n != r.n {
             return Err("bad_command: element id differs from the table reference".into());
         }
-        let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table).ok_or("stale_target")?;
+        // The app the table was read from: the bound app, or on the whole
+        // screen the app that was frontmost for that frame.
+        let (_, target, table) = self
+            .tables
+            .iter()
+            .find(|(t, _, _)| *t == r.table)
+            .ok_or("stale_target")?;
+        let target = *target;
+        if self.binding().is_some_and(|b| b != target) {
+            return Err("off_target_app".into());
+        }
         let el = table.iter().find(|e| e.n == Some(n)).cloned().ok_or("stale_target")?;
         // Re-read: the element must still be there with the same role, name and frame.
         let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
@@ -657,8 +691,28 @@ impl<T: Transport> Client<T> {
             };
             return Ok(json!({ "via": "dry-run", "planned": [format!("ax {verb} #{n}")], "element": read_back }));
         }
-        let via = self.b.ax.act(target, &current, &action)?;
-        Ok(json!({ "via": via, "element": read_back }))
+        match self.b.ax.act(target, &current, &action) {
+            Ok(via) => Ok(json!({ "via": via, "element": read_back })),
+            // A control with no accessible press action (custom-drawn
+            // buttons): in Drive, click its centre, re-read a moment ago.
+            Err(e) if self.cfg.mode == Mode::Drive && e == NO_PRESS => {
+                let click = Line::Click {
+                    x: current.x + current.w / 2,
+                    y: current.y + current.h / 2,
+                    button: lines::Button::Left,
+                    count: 1,
+                };
+                let events = plan::plan(&click, &m)?;
+                match self.b.input.post(&events, self.cfg.mode, None) {
+                    Ok(via) => Ok(json!({ "via": via, "element": read_back, "fallback": "click" })),
+                    Err(e) => {
+                        self.release_input();
+                        Err(e)
+                    }
+                }
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Feed one user input event from the OS monitor. Esc twice stops the

@@ -31,6 +31,24 @@ pub fn init() -> Result<(), String> {
     Ok(())
 }
 
+/// This process and every windowed process started from the same install
+/// folder (the Glidepath panel and its on-screen companion): their windows are
+/// never read for an element table nor taken for the frontmost app.
+pub fn own_processes() -> Vec<u32> {
+    let mut pids = vec![std::process::id()];
+    let root = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent()?.parent().map(|d| d.to_string_lossy().to_lowercase()));
+    let Some(root) = root else { return pids };
+    for (_, w) in probe::windows() {
+        let pid = w.owner.pid;
+        if !pids.contains(&pid) && probe::image_path(pid).is_some_and(|p| p.to_lowercase().starts_with(&root)) {
+            pids.push(pid);
+        }
+    }
+    pids
+}
+
 /// The app instance for `--private NAME`: the process of the topmost visible
 /// window whose executable is NAME.exe.
 pub fn find_target(name: &str) -> Result<TargetBinding, String> {

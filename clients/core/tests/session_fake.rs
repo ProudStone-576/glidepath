@@ -899,3 +899,88 @@ fn stop_cuts_a_wait_short_and_drops_what_follows() {
     let once = ["key_down shift", "key_up shift"];
     assert_eq!(posted, [once, once].concat(), "never `press a`");
 }
+
+/// Whole screen with `screen_elements`: each frame carries the frontmost
+/// app's table (never the client's own windows), element lines act on that
+/// app, and a control without a press action is clicked in Drive.
+#[test]
+fn whole_screen_sessions_number_the_frontmost_apps_controls() {
+    use glidepath_client_core::privacy::WindowInfo;
+    let own = TargetBinding { pid: 9, start_time: 1 };
+    let (client_end, brain_end) = mem_pair();
+    let (mut backends, h) = fakes::backends(None);
+    let mut capture = fakes::FakeCapture::new();
+    capture.windows = vec![
+        WindowInfo {
+            owner: own,
+            rect: [900.0, 0.0, 380.0, 300.0],
+            on_screen: true,
+        },
+        WindowInfo {
+            owner: APP,
+            rect: [0.0, 0.0, 1280.0, 800.0],
+            on_screen: true,
+        },
+    ];
+    backends.capture = Box::new(capture);
+    let mut cfg = ClientConfig::new("glidepath-windows/0.1");
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    cfg.screen_elements = true;
+    cfg.skip_pids = vec![own.pid];
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "glidepath/0.2"}));
+    let mut c = Client::new(cfg, client_end, backends);
+    c.start(Duration::from_secs(1)).unwrap();
+    let create = brain.expect("session.create");
+    assert!(create["target_app"].is_null(), "still a whole-screen session");
+    assert!(
+        create["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("ax.elements"))
+    );
+
+    h.tree.borrow_mut().extend([
+        button("Search", [600, 300, 80, 30], true),
+        button("Drawn play button", [200, 500, 40, 40], true),
+    ]);
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    let meta = brain.expect("media.frame.meta");
+    assert!(meta["region"].is_null(), "whole-screen frames carry no private region");
+    let table = brain.expect("ax.elements");
+    assert_eq!(table["elements"].as_array().unwrap().len(), 2);
+    assert!(
+        h.ax_reads.borrow().iter().all(|b| *b == APP),
+        "only the frontmost app, never our own window"
+    );
+
+    let el = |n| json!({"table": "t1", "n": n});
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "c1", "line": "press #1", "frame_seq": 1, "mode": "drive", "element": el(1)},
+            {"cmd_id": "c2", "line": "press #2", "frame_seq": 1, "mode": "drive", "element": el(2)},
+        ]),
+    );
+    assert_eq!(r[0]["observed"]["via"], json!("ax-press"), "{}", r[0]);
+    assert_eq!(r[0]["observed"]["element"]["title"], json!("Search"));
+    assert_eq!(r[1]["observed"]["fallback"], json!("click"), "{}", r[1]);
+    let posted: Vec<String> = h.posted.borrow().iter().map(|(_, e)| e.to_string()).collect();
+    assert_eq!(
+        posted,
+        ["mouse_move 220.5 520.5", "mouse_down left", "mouse_up left"],
+        "the centre of the drawn button"
+    );
+
+    // The window moved: the old numbers no longer hold.
+    h.tree.borrow_mut()[0].rect = [10, 10, 80, 30];
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c3", "line": "press #1", "frame_seq": 1, "mode": "drive", "element": el(1)}]),
+    );
+    assert_eq!(r[0]["error"], json!("stale_target"));
+}

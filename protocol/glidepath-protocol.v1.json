@@ -352,7 +352,7 @@
     },
     "AXElements": {
       "x-events": ["ax.elements"], "x-direction": "client-to-brain",
-      "description": "Only from a client bound to one target app (pid plus start time).",
+      "description": "From a client bound to one target app (pid plus start time), or from a whole-screen client that declared ax.elements in session.create: its table holds the frontmost app's elements (the app with keyboard focus, never the client's own windows) for that frame. Secure fields are in no table.",
       "type": "object", "required": ["table", "frame_seq", "frame"], "additionalProperties": false,
       "properties": {
         "table": {"type": "string"},

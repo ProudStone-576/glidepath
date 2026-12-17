@@ -346,6 +346,19 @@ impl Capture for WinCapture {
         self.refresh_layout();
     }
 
+    fn foreground(&self) -> Option<TargetBinding> {
+        // SAFETY: reads the current foreground window handle; no ownership taken.
+        let hwnd = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+        if hwnd.0.is_null() {
+            return None;
+        }
+        let (pid, _) = super::probe::owner_of(hwnd);
+        Some(TargetBinding {
+            pid,
+            start_time: super::probe::start_time(pid)?,
+        })
+    }
+
     fn displays(&self) -> Vec<DisplayInfo> {
         // Per-monitor DPI aware: points are physical pixels on Windows.
         self.monitors

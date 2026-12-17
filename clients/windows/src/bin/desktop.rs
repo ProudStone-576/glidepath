@@ -123,6 +123,11 @@ mod host {
                 name: name.into(),
             };
         }
+        if !demo && target.is_none() {
+            // Whole screen: number the frontmost app's controls with each frame.
+            cfg.screen_elements = true;
+            cfg.skip_pids = win::own_processes();
+        }
         let socket = WsTransport::connect(config["url"].as_str().ok_or("Missing planner")?, Duration::from_secs(5))?;
         let mut client = Client::new(cfg, socket, devices);
         let monitor = if demo {

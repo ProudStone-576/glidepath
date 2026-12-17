@@ -27,6 +27,11 @@ pub trait Capture {
     fn display_bounds(&self, display: u32) -> Option<[f64; 4]>;
     /// Top-level windows with their owning process (for Private mode).
     fn windows(&self) -> Vec<WindowInfo>;
+    /// The app instance that owns the window with keyboard focus, when the
+    /// OS can tell. Default: unknown (the stacking order decides).
+    fn foreground(&self) -> Option<TargetBinding> {
+        None
+    }
     /// Capture what `plan` allows: its region, masked to `plan.keep` when set.
     /// Windows: Windows.Graphics.Capture (per window in Private mode).
     /// Linux: X11 per-window capture, or the ScreenCast portal on Wayland.

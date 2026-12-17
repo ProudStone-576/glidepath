@@ -89,6 +89,10 @@ impl Accessibility for FakeAccessibility {
     }
     fn act(&mut self, _target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
         let name = element.title.clone().or(element.label.clone()).unwrap_or_default();
+        // A custom-drawn control: no accessible press action, as UIA reports it.
+        if name.starts_with("Drawn") && *action == AxAction::Press {
+            return Err(crate::session::NO_PRESS.into());
+        }
         self.acted.borrow_mut().push((name, action.clone()));
         Ok(match action {
             AxAction::Press => "ax-press",

@@ -491,3 +491,218 @@ fn open_starts_an_app_by_name_and_refuses_command_lines() {
         ])
         .status();
 }
+
+/// Gives the fixture keyboard focus, as the user's last click would. Windows
+/// lets a background process take focus only sometimes, so when asking is not
+/// enough this clicks the window's title bar for real.
+fn bring_to_front(target: TargetBinding) {
+    use glidepath_client_core::backend::Input;
+    use glidepath_client_core::{lines, plan};
+    use windows::Win32::UI::WindowsAndMessaging::{SW_RESTORE, SetForegroundWindow, ShowWindow};
+    let (raw, window) = win::probe::windows()
+        .into_iter()
+        .find(|(_, w)| w.owner == target && w.on_screen)
+        .expect("fixture window");
+    // SAFETY: plain window calls on a window of a process this test started.
+    unsafe {
+        let _ = ShowWindow(win::probe::hwnd(raw), SW_RESTORE);
+        let _ = SetForegroundWindow(win::probe::hwnd(raw));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    if focused() != Some(target) {
+        let map = plan::Mapping {
+            region: window.rect,
+            frame: [window.rect[2] as u32, window.rect[3] as u32],
+        };
+        let title_bar = format!("click {} 12", (window.rect[2] / 2.0) as i64);
+        let events = plan::plan(&lines::parse(&title_bar).unwrap(), &map).unwrap();
+        // Windows can refuse synthetic input (a key the user holds, a UAC
+        // prompt); the frontmost check that follows then says what is wrong.
+        if let Err(e) = win::input::WinInput::default().post(&events, Mode::Drive, Some(target)) {
+            eprintln!("could not click the fixture's title bar: {e}");
+        }
+        std::thread::sleep(Duration::from_millis(400));
+    }
+}
+
+fn focused() -> Option<TargetBinding> {
+    win::backends(None, false).unwrap().capture.foreground()
+}
+
+fn frontmost_now(skip: &[u32]) -> Option<TargetBinding> {
+    let screen = win::backends(None, false).unwrap();
+    let bounds = screen.capture.display_bounds(1).unwrap();
+    privacy::frontmost(&screen.capture.windows(), bounds, skip, screen.capture.foreground())
+}
+
+/// Whole screen, the real brain, Preview: each frame carries the frontmost
+/// app's table (the fixture, never this test's own windows), the brain takes
+/// it, and its element line comes back numbered against that table.
+#[test]
+fn whole_screen_preview_sends_the_frontmost_apps_table_to_the_brain() {
+    if !enabled() {
+        return;
+    }
+    let script = repo().join(".scratch").join("windows-e2e-screen-script.txt");
+    std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+    std::fs::write(&script, "done \"nothing yet\"\n").unwrap();
+    let Some((_brain, url)) = brain(&script) else { return };
+    win::init().unwrap();
+    let _fx = fixture();
+    let target = win::find_target("glidepath-fixture").unwrap();
+    let skip = win::own_processes();
+    bring_to_front(target);
+    assert_eq!(
+        frontmost_now(&skip),
+        Some(target),
+        "the fixture must be the frontmost window for this test"
+    );
+
+    let mut b = win::backends(None, false).unwrap();
+    let trees = Rc::new(RefCell::new(Vec::new()));
+    let reads = Rc::new(RefCell::new(Vec::new()));
+    b.ax = Box::new(RecordingAx {
+        inner: b.ax,
+        trees: trees.clone(),
+        reads: reads.clone(),
+    });
+    let mut cfg = ClientConfig::new(CLIENT_NAME);
+    cfg.screen_elements = true;
+    cfg.skip_pids = skip;
+    let t = WsTransport::connect(&url, Duration::from_secs(5)).unwrap();
+    let mut c = Client::new(cfg, t, b);
+    c.start(Duration::from_secs(10)).unwrap();
+    assert!(c.capture_once().unwrap(), "{:?}", c.log);
+    assert_eq!(*reads.borrow(), vec![target], "only the frontmost app was read");
+
+    // Number as the client did. The fixture is on screen, so every control's
+    // centre is inside the frame and the frame size does not change the order.
+    let tree = trees.borrow().last().unwrap().clone();
+    let frames = privacy::element_table(&tree, target, [u32::MAX, u32::MAX]).0;
+    let button = frames
+        .iter()
+        .find(|e| e.title.as_deref() == Some("Press me"))
+        .unwrap_or_else(|| panic!("no button in {frames:?}"));
+    assert!(!frames.iter().any(|e| e.title.as_deref() == Some(SECRET)));
+    std::fs::write(&script, format!("press #{}\ndone \"pressed\"\n", button.n.unwrap())).unwrap();
+    c.send_text("press the button").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        assert!(Instant::now() < deadline, "no result: {:?} {:?}", c.results, c.log);
+        if let Some(BrainEvent::TaskUpdated(t)) = c.pump(Duration::from_millis(100)).unwrap()
+            && t.state == "done"
+        {
+            break;
+        }
+    }
+    let r = c
+        .results
+        .iter()
+        .find(|r| {
+            r.observed
+                .as_ref()
+                .is_some_and(|o| o["planned"].to_string().contains("ax press"))
+        })
+        .unwrap_or_else(|| panic!("no element press: {:?}", c.results));
+    assert!(r.ok, "{r:?}");
+    assert_eq!(r.observed.as_ref().unwrap()["element"]["title"], "Press me");
+}
+
+/// Whole screen, Take over: the fixture's controls are typed into and pressed
+/// by number through UI Automation, on the app that was frontmost, with no
+/// target bound. A stand-in brain speaks the protocol (the real brain never
+/// lets a scripted model act outside Preview).
+#[test]
+fn whole_screen_take_over_types_and_presses_by_number() {
+    if !enabled() {
+        return;
+    }
+    use glidepath_client_core::transport::{Incoming, Transport, mem_pair};
+    win::init().unwrap();
+    let fx = fixture();
+    let target = win::find_target("glidepath-fixture").unwrap();
+    let skip = win::own_processes();
+    bring_to_front(target);
+    assert_eq!(
+        frontmost_now(&skip),
+        Some(target),
+        "the fixture must be the frontmost window for this test"
+    );
+
+    let mut cfg = ClientConfig::new(CLIENT_NAME);
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    cfg.screen_elements = true;
+    cfg.skip_pids = skip;
+    let (client_end, mut brain) = mem_pair();
+    let say = |brain: &mut glidepath_client_core::transport::MemTransport, kind: &str, data: serde_json::Value| {
+        let env = serde_json::json!({"type": kind, "id": "evt_b", "session": "s_1", "ts": 1.0, "data": data});
+        brain.send_text(env.to_string()).unwrap();
+    };
+    say(
+        &mut brain,
+        "session.created",
+        serde_json::json!({"session": "s_1", "brain": "glidepath/0.2"}),
+    );
+    let mut c = Client::new(cfg, client_end, win::backends(None, false).unwrap());
+    c.start(Duration::from_secs(5)).unwrap();
+
+    // Speed: a whole-screen frame with the frontmost app's table.
+    let mut cycles = Vec::new();
+    let mut table = None;
+    for _ in 0..5 {
+        let t = Instant::now();
+        assert!(c.capture_once().unwrap(), "{:?}", c.log);
+        cycles.push(t.elapsed().as_millis());
+        while let Ok(Some(m)) = brain.recv(Duration::from_millis(50)) {
+            if let Incoming::Text(text) = m {
+                let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+                if v["type"] == "ax.elements" && v["data"]["elements"].is_array() {
+                    table = Some(v["data"].clone());
+                }
+            }
+        }
+    }
+    println!("whole-screen frame + table, ms: {cycles:?}");
+    let table = table.expect("an element table with the frames");
+    let elements = table["elements"].as_array().unwrap();
+    let find = |pred: &dyn Fn(&serde_json::Value) -> bool| elements.iter().find(|e| pred(e)).cloned();
+    let field = find(&|e| e["role"] == "field").unwrap_or_else(|| panic!("no field: {elements:?}"));
+    let button = find(&|e| e["title"] == "Press me").unwrap_or_else(|| panic!("no button: {elements:?}"));
+    assert_eq!(
+        elements.iter().filter(|e| e["role"] == "field").count(),
+        1,
+        "the password field is never listed"
+    );
+    let id = |e: &serde_json::Value| e["n"].as_u64().unwrap();
+    let el = |e: &serde_json::Value| serde_json::json!({"table": table["table"], "n": id(e)});
+    let seq = table["frame_seq"].clone();
+    say(
+        &mut brain,
+        "computer.commands",
+        serde_json::json!({"cmds": [
+            {"cmd_id": "c1", "line": format!("type #{} \"whole screen 7\"", id(&field)), "frame_seq": seq, "mode": "drive", "element": el(&field)},
+            {"cmd_id": "c2", "line": format!("press #{}", id(&button)), "frame_seq": seq, "mode": "drive", "element": el(&button)},
+        ]}),
+    );
+    let t = Instant::now();
+    c.pump(Duration::from_secs(2)).unwrap();
+    println!("type + press by number, ms: {}", t.elapsed().as_millis());
+    let results = loop {
+        match brain.recv(Duration::from_secs(2)).unwrap() {
+            Some(Incoming::Text(text)) => {
+                let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+                if v["type"] == "computer.command.results" {
+                    break v["data"]["results"].clone();
+                }
+            }
+            Some(_) => {}
+            None => panic!("no results"),
+        }
+    };
+    assert!(results.as_array().unwrap().iter().all(|r| r["ok"] == true), "{results}");
+    assert_eq!(
+        fx.out.recv_timeout(Duration::from_secs(5)).unwrap(),
+        "pressed name=whole screen 7"
+    );
+}

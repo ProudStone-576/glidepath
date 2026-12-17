@@ -220,6 +220,28 @@ const CONTENT: [&str; 2] = ["text", "image"];
 /// then disabled ones, then text and images, each in reading order; at most
 /// 150 (`truncated` when more). Nodes of other processes, secure fields and
 /// their subtrees, and nodes whose centre is outside the frame are dropped.
+/// The app instance whose element table goes with a whole-screen frame: the
+/// app with keyboard focus (`foreground`) when it has a visible window on the
+/// captured region, else the first such window, topmost first as the OS lists
+/// them (an always-on-top widget can sit above the app the user works in).
+/// Windows of `skip` (the client's own processes) never count.
+pub fn frontmost(
+    windows: &[WindowInfo],
+    region: [f64; 4],
+    skip: &[u32],
+    foreground: Option<TargetBinding>,
+) -> Option<TargetBinding> {
+    let candidates = || {
+        windows
+            .iter()
+            .filter(|w| w.on_screen && !skip.contains(&w.owner.pid))
+            .filter(|w| intersect(w.rect, region).is_some_and(|r| r[2] >= 1.0 && r[3] >= 1.0))
+    };
+    foreground
+        .filter(|f| candidates().any(|w| w.owner == *f))
+        .or_else(|| candidates().next().map(|w| w.owner))
+}
+
 pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) -> (Vec<AxElement>, bool) {
     let mut found: Vec<(u8, &AxNode)> = Vec::new();
     fn walk<'a>(n: &'a AxNode, binding: TargetBinding, frame: [u32; 2], out: &mut Vec<(u8, &'a AxNode)>) {
@@ -396,6 +418,48 @@ mod tests {
             rect,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn frontmost_is_the_topmost_visible_window_on_the_captured_display_not_ours() {
+        let me = TargetBinding { pid: 9, start_time: 1 };
+        let other = TargetBinding { pid: 30, start_time: 3 };
+        let w = |owner, rect, on_screen| WindowInfo { owner, rect, on_screen };
+        let screen = [0.0, 0.0, 1920.0, 1080.0];
+        let windows = [
+            w(me, [100.0, 100.0, 400.0, 300.0], true),  // our own panel, topmost
+            w(other, [0.0, 0.0, 300.0, 200.0], false),  // minimized or cloaked
+            w(APP, [2000.0, 0.0, 800.0, 600.0], true),  // on the second display
+            w(other, [50.0, 50.0, 800.0, 600.0], true), // the answer
+            w(APP, [0.0, 0.0, 1920.0, 1080.0], true),
+        ];
+        assert_eq!(frontmost(&windows, screen, &[9], None), Some(other), "stacking order");
+        assert_eq!(
+            frontmost(&windows, screen, &[9], Some(APP)),
+            Some(APP),
+            "focus beats an always-on-top window"
+        );
+        assert_eq!(
+            frontmost(&windows, screen, &[9], Some(me)),
+            Some(other),
+            "our own focus never counts"
+        );
+        let gone = TargetBinding { pid: 77, start_time: 1 };
+        assert_eq!(
+            frontmost(&windows, screen, &[9], Some(gone)),
+            Some(other),
+            "focus on no visible window"
+        );
+        assert_eq!(
+            frontmost(&windows, [1920.0, 0.0, 1920.0, 1080.0], &[9], None),
+            Some(APP),
+            "second display"
+        );
+        assert_eq!(
+            frontmost(&windows[..1], screen, &[9], None),
+            None,
+            "only our own window"
+        );
     }
 
     #[test]
