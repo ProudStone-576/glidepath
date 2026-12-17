@@ -58,3 +58,26 @@ def test_a_different_app_still_opens(monkeypatch):
         [['open "Notepad"'], ['open "Calculator"', 'done "ok"']],
     )
     assert sent[:2] == ['open "Notepad"', 'open "Calculator"']
+
+
+def test_a_line_that_was_never_sent_is_never_reported():
+    # A skipped reopen has no command id; the brain may still stamp it with
+    # the screen's response later. Re-sending clocks used to raise KeyError.
+    from types import SimpleNamespace
+
+    from glidepath.clock import ActionTiming
+    from glidepath.server.dispatch import SessionBrain
+
+    sent = []
+
+    async def report(t):
+        sent.append(t.extra["cmd_id"])
+
+    skipped = ActionTiming(1, 1, 'open "Notepad"', 0.0, 0.0, 0.0, 0.0, 0.0)
+    skipped.app_response_t = 1.0
+    ran = ActionTiming(1, 2, 'type "milk"', 0.0, 0.0, 0.0, 0.0, 0.0)
+    ran.app_response_t = 1.0
+    ran.extra["cmd_id"] = "c_000000000002"
+    brain = SimpleNamespace(timings=[skipped, ran], report=report)
+    asyncio.run(SessionBrain.report_updates(brain))
+    assert sent == ["c_000000000002"]
