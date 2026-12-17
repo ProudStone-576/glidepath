@@ -242,6 +242,16 @@ pub fn frontmost(
         .or_else(|| candidates().next().map(|w| w.owner))
 }
 
+/// The process whose window was on top at a global point, topmost first as
+/// the OS lists them, skipping `skip` (the client's own windows).
+pub fn owner_at(windows: &[WindowInfo], x: f64, y: f64, skip: &[u32]) -> Option<u32> {
+    windows
+        .iter()
+        .filter(|w| w.on_screen && !skip.contains(&w.owner.pid))
+        .find(|w| x >= w.rect[0] && y >= w.rect[1] && x < w.rect[0] + w.rect[2] && y < w.rect[1] + w.rect[3])
+        .map(|w| w.owner.pid)
+}
+
 pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) -> (Vec<AxElement>, bool) {
     let mut found: Vec<(u8, &AxNode)> = Vec::new();
     fn walk<'a>(n: &'a AxNode, binding: TargetBinding, frame: [u32; 2], out: &mut Vec<(u8, &'a AxNode)>) {

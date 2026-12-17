@@ -32,6 +32,16 @@ pub trait Capture {
     fn foreground(&self) -> Option<TargetBinding> {
         None
     }
+    /// Whether `window_at` answers: hit testing is checked before Drive
+    /// clicks only on backends that can do it.
+    fn hit_tests(&self) -> bool {
+        false
+    }
+    /// The process whose top-level window is under a global point right now
+    /// (click-through windows skipped), as a click there would land.
+    fn window_at(&self, _x: f64, _y: f64) -> Option<u32> {
+        None
+    }
     /// Capture what `plan` allows: its region, masked to `plan.keep` when set.
     /// Windows: Windows.Graphics.Capture (per window in Private mode).
     /// Linux: X11 per-window capture, or the ScreenCast portal on Wayland.
@@ -53,6 +63,11 @@ pub trait Accessibility {
     /// Act on an element without the pointer (invoke, focus, set value).
     /// Returns the `observed.via` value: ax-press, ax-focus, ax-insert, ax-value.
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String>;
+    /// The control under a global point right now: its process and global
+    /// `[x, y, w, h]`. None when unknown (a coordinate fallback is then refused).
+    fn element_at(&mut self, _x: f64, _y: f64) -> Option<(u32, [f64; 4])> {
+        None
+    }
 }
 
 pub trait Input {

@@ -64,6 +64,9 @@ pub type StepObserver = Box<dyn FnMut(&str, Option<(f64, f64)>)>;
 pub type VoiceSink = Box<dyn FnMut(&[u8])>;
 
 const KEEP_FRAMES: usize = 16;
+pub const COVERED: &str = "off_target_window: another window is now over that point; nothing was clicked";
+pub const UNKNOWN_AT_POINT: &str =
+    "off_target_window: Windows could not say what is under that point; nothing was clicked";
 /// The accessibility backends' answer for a control with no press action.
 pub const NO_PRESS: &str = "bad_command: element has no press action";
 const KEEP_TABLES: usize = 8;
@@ -77,6 +80,8 @@ pub struct Client<T: Transport> {
     pub session: Option<String>,
     seq: u32,
     frames: VecDeque<(u32, Mapping)>,
+    /// The windows on screen when each frame was captured (seq, windows).
+    frame_windows: VecDeque<(u32, Vec<privacy::WindowInfo>)>,
     guard: FrameGuard,
     /// Recent element tables: id, the app instance they were read from, elements.
     tables: VecDeque<(String, TargetBinding, Vec<AxElement>)>,
@@ -117,6 +122,7 @@ impl<T: Transport> Client<T> {
             session: None,
             seq: 0,
             frames: VecDeque::new(),
+            frame_windows: VecDeque::new(),
             guard,
             tables: VecDeque::new(),
             last_table: None,
@@ -298,6 +304,10 @@ impl<T: Transport> Client<T> {
         ));
         while self.frames.len() > KEEP_FRAMES {
             self.frames.pop_front();
+        }
+        self.frame_windows.push_back((seq, windows.clone()));
+        while self.frame_windows.len() > KEEP_FRAMES {
+            self.frame_windows.pop_front();
         }
         if let Some(target) = self.binding() {
             self.send_table(target, seq, plan.region, size)?;
@@ -579,6 +589,9 @@ impl<T: Transport> Client<T> {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
         }
+        if self.cfg.mode == Mode::Drive && target.is_none() {
+            self.check_point(&line, &mapping, seq)?;
+        }
         match self.b.input.post(&events, self.cfg.mode, target) {
             Ok(via) => Ok(json!({ "via": via })),
             Err(e) => {
@@ -590,6 +603,31 @@ impl<T: Transport> Client<T> {
                 }
                 Err(e)
             }
+        }
+    }
+
+    /// Drive on the whole screen: a click, drag or scroll lands only on the
+    /// app whose window was on top there in the frame the planner saw. A
+    /// window that appeared over the point since then (a popup, another app)
+    /// makes it refuse instead of clicking it.
+    fn check_point(&self, line: &Line, mapping: &Mapping, seq: u32) -> Result<(), String> {
+        if !self.b.capture.hit_tests() || matches!(line, Line::Move { .. }) {
+            return Ok(());
+        }
+        let Some((x, y)) = line.point() else { return Ok(()) };
+        let (gx, gy) = mapping.to_global(x, y)?;
+        let seen = self
+            .frame_windows
+            .iter()
+            .find(|(s, _)| *s == seq)
+            .and_then(|(_, w)| privacy::owner_at(w, gx, gy, &self.cfg.skip_pids));
+        let Some(seen) = seen else {
+            return Ok(()); // the desktop itself was there: nothing to compare with
+        };
+        match self.b.capture.window_at(gx, gy) {
+            Some(now) if now == seen => Ok(()),
+            Some(_) => Err(COVERED.into()),
+            None => Err(UNKNOWN_AT_POINT.into()),
         }
     }
 
@@ -743,9 +781,33 @@ impl<T: Transport> Client<T> {
             // A control with no accessible press action (custom-drawn
             // buttons): in Drive, click its centre, re-read a moment ago.
             Err(e) if self.cfg.mode == Mode::Drive && e == NO_PRESS => {
+                let (cx, cy) = (current.x + current.w / 2, current.y + current.h / 2);
+                // Only if this very control (or one of its parts) is what a
+                // click there hits now: never a window that covers it.
+                let (gx, gy) = m.to_global(cx, cy)?;
+                let (left, top) = m.to_global(current.x.max(0), current.y.max(0))?;
+                let sx = m.region[2] / m.frame[0] as f64;
+                let sy = m.region[3] / m.frame[1] as f64;
+                let rect = [
+                    left - 2.0,
+                    top - 2.0,
+                    current.w as f64 * sx + 4.0,
+                    current.h as f64 * sy + 4.0,
+                ];
+                let inside = |r: [f64; 4]| {
+                    r[0] >= rect[0]
+                        && r[1] >= rect[1]
+                        && r[0] + r[2] <= rect[0] + rect[2]
+                        && r[1] + r[3] <= rect[1] + rect[3]
+                };
+                match self.b.ax.element_at(gx, gy) {
+                    Some((pid, hit)) if pid == target.pid && inside(hit) => {}
+                    Some(_) => return Err(COVERED.into()),
+                    None => return Err(UNKNOWN_AT_POINT.into()),
+                }
                 let click = Line::Click {
-                    x: current.x + current.w / 2,
-                    y: current.y + current.h / 2,
+                    x: cx,
+                    y: cy,
                     button: lines::Button::Left,
                     count: 1,
                 };

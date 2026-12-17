@@ -346,6 +346,32 @@ impl Capture for WinCapture {
         self.refresh_layout();
     }
 
+    fn hit_tests(&self) -> bool {
+        true
+    }
+
+    fn window_at(&self, x: f64, y: f64) -> Option<u32> {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, WindowFromPoint};
+        let point = POINT {
+            x: x.floor() as i32,
+            y: y.floor() as i32,
+        };
+        // SAFETY: plain hit test; the handles are only read. WindowFromPoint
+        // skips click-through windows, as a real click would.
+        let root = unsafe {
+            let hwnd = WindowFromPoint(point);
+            if hwnd.0.is_null() {
+                return None;
+            }
+            GetAncestor(hwnd, GA_ROOT)
+        };
+        if root.0.is_null() {
+            return None;
+        }
+        Some(super::probe::owner_of(root).0)
+    }
+
     fn foreground(&self) -> Option<TargetBinding> {
         // SAFETY: reads the current foreground window handle; no ownership taken.
         let hwnd = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };

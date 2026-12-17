@@ -202,6 +202,29 @@ impl Accessibility for WinAx {
         Ok(self.last.iter().map(|e| uia::to_ax(e, &start)).collect())
     }
 
+    fn element_at(&mut self, x: f64, y: f64) -> Option<(u32, [f64; 4])> {
+        use windows::Win32::Foundation::POINT;
+        let point = POINT {
+            x: x.floor() as i32,
+            y: y.floor() as i32,
+        };
+        // SAFETY: a UIA hit test; the element is only read.
+        unsafe {
+            let e = self.uia.ElementFromPoint(point).ok()?;
+            let pid = e.CurrentProcessId().ok()? as u32;
+            let r = e.CurrentBoundingRectangle().ok()?;
+            Some((
+                pid,
+                [
+                    r.left as f64,
+                    r.top as f64,
+                    (r.right - r.left) as f64,
+                    (r.bottom - r.top) as f64,
+                ],
+            ))
+        }
+    }
+
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
         let start = probe::memo_start_time();
         let found = uia::locate(&self.last, element, &start, target)

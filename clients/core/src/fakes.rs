@@ -21,6 +21,8 @@ pub struct FakeCapture {
     /// The owner the next frames report (Private mode). None = full screen.
     pub owner: Option<TargetBinding>,
     pub grabs: Rc<RefCell<u32>>,
+    /// Windows that pop up on top of `windows` (a test adds them after a frame).
+    pub popups: Rc<RefCell<Vec<WindowInfo>>>,
 }
 
 impl FakeCapture {
@@ -36,6 +38,7 @@ impl FakeCapture {
             windows: Vec::new(),
             owner: None,
             grabs: Rc::new(RefCell::new(0)),
+            popups: Rc::new(RefCell::new(Vec::new())),
         }
     }
 }
@@ -59,7 +62,15 @@ impl Capture for FakeCapture {
         ])
     }
     fn windows(&self) -> Vec<WindowInfo> {
-        self.windows.clone()
+        let mut all = self.popups.borrow().clone();
+        all.extend(self.windows.iter().cloned());
+        all
+    }
+    fn hit_tests(&self) -> bool {
+        true
+    }
+    fn window_at(&self, x: f64, y: f64) -> Option<u32> {
+        crate::privacy::owner_at(&self.windows(), x, y, &[])
     }
     fn grab(&mut self, _display: u32, plan: &CapturePlan) -> Result<Frame, String> {
         *self.grabs.borrow_mut() += 1;
@@ -99,6 +110,27 @@ impl Accessibility for FakeAccessibility {
             AxAction::Focus => "ax-focus",
             AxAction::Insert(_) => "ax-insert",
         })
+    }
+    /// The smallest node containing the point (frames here are 1:1 with
+    /// global points), whoever owns it: a node of another app on top of a
+    /// control stands for a window covering it.
+    fn element_at(&mut self, x: f64, y: f64) -> Option<(u32, [f64; 4])> {
+        fn walk(n: &AxNode, x: f64, y: f64, best: &mut Option<(u32, [f64; 4])>) {
+            let r = [n.rect[0] as f64, n.rect[1] as f64, n.rect[2] as f64, n.rect[3] as f64];
+            if x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3] {
+                if best.is_none_or(|(_, b)| r[2] * r[3] <= b[2] * b[3]) {
+                    *best = Some((n.owner.map_or(0, |o| o.pid), r));
+                }
+                for c in &n.children {
+                    walk(c, x, y, best);
+                }
+            }
+        }
+        let mut best = None;
+        for n in self.tree.borrow().iter() {
+            walk(n, x, y, &mut best);
+        }
+        best
     }
 }
 

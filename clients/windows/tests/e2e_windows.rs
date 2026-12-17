@@ -752,3 +752,66 @@ fn live_audio_records_the_microphone_and_plays_speech() {
     speaker.stop();
     assert_eq!(speaker.pending_ms(), 0);
 }
+
+/// Hit testing on this desktop: what a click would land on agrees with the
+/// window list's stacking, and UI Automation names the fixture's button
+/// under its centre. With a second fixture on top, the first one's point
+/// belongs to the second.
+#[test]
+fn hit_tests_name_the_window_and_control_a_click_would_land_on() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    let first = fixture();
+    let a = loop {
+        if let Ok(t) = win::find_target("glidepath-fixture")
+            && t.pid == first.pid
+        {
+            break t;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    bring_to_front(a);
+    let mut b = win::backends(None, false).unwrap();
+    assert!(b.capture.hit_tests());
+    let (_, window) = win::probe::windows()
+        .into_iter()
+        .find(|(_, w)| w.owner == a && w.on_screen)
+        .expect("fixture window");
+    // The button sits at frame (160, 128) of the 440 x 200 fixture (drive_fixture_click_type_click).
+    let (gx, gy) = (
+        window.rect[0] + 160.0 * window.rect[2] / 440.0,
+        window.rect[1] + 128.0 * window.rect[3] / 200.0,
+    );
+    let listed = privacy::owner_at(&b.capture.windows(), gx, gy, &[]);
+    assert_eq!(b.capture.window_at(gx, gy), listed, "hit test and stacking agree");
+    assert_eq!(listed, Some(a.pid), "the fixture is on top there");
+    let (pid, rect) = b.ax.element_at(gx, gy).expect("UIA names something under the button");
+    assert_eq!(pid, a.pid);
+    assert!(
+        rect[2] > 0.0 && rect[2] < window.rect[2],
+        "a control, not the whole window: {rect:?}"
+    );
+
+    // A second fixture on top: the same point now belongs to it wherever it covers.
+    let second = fixture();
+    let b2 = loop {
+        if let Some((_, w)) = win::probe::windows()
+            .into_iter()
+            .find(|(_, w)| w.owner.pid == second.pid && w.on_screen)
+        {
+            break w.owner;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    bring_to_front(b2);
+    let now = b.capture.window_at(gx, gy);
+    assert_eq!(
+        now,
+        privacy::owner_at(&b.capture.windows(), gx, gy, &[]),
+        "still agree with a window on top"
+    );
+    println!("point owned by {:?} (first {}, second {})", now, a.pid, second.pid);
+    drop(first);
+}

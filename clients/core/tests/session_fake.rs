@@ -1059,3 +1059,97 @@ fn live_mode_starts_plays_the_agents_voice_and_answers_queries_on_the_whole_scre
     c.stop_live().unwrap();
     assert_eq!(brain.expect("live.stop"), json!({}));
 }
+
+/// Drive on the whole screen never clicks something the planner did not see:
+/// a window that popped up over the point since the frame, or a window
+/// covering a control the coordinate fallback was about to click.
+#[test]
+fn drive_refuses_clicks_that_would_land_on_a_window_that_covers_the_target() {
+    use glidepath_client_core::privacy::WindowInfo;
+    let other = TargetBinding {
+        pid: 777,
+        start_time: 7,
+    };
+    let (client_end, brain_end) = mem_pair();
+    let (mut backends, h) = fakes::backends(None);
+    let mut capture = fakes::FakeCapture::new();
+    capture.windows = vec![WindowInfo {
+        owner: APP,
+        rect: [0.0, 0.0, 1280.0, 800.0],
+        on_screen: true,
+    }];
+    let popups = capture.popups.clone();
+    backends.capture = Box::new(capture);
+    let mut cfg = ClientConfig::new("glidepath-windows/0.1");
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    cfg.screen_elements = true;
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "glidepath/0.2"}));
+    let mut c = Client::new(cfg, client_end, backends);
+    c.start(Duration::from_secs(1)).unwrap();
+    brain.expect("session.create");
+    h.tree
+        .borrow_mut()
+        .push(button("Drawn play button", [200, 500, 40, 40], true));
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    brain.expect("ax.elements");
+
+    // A plain click where the planner saw the app: it goes out.
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c1", "line": "click 600 300", "frame_seq": 1, "mode": "drive"}]),
+    );
+    assert_eq!(r[0]["ok"], json!(true), "{}", r[0]);
+    let posted = h.posted.borrow().len();
+
+    // A dialog of another app pops up over that point after the frame.
+    popups.borrow_mut().push(WindowInfo {
+        owner: other,
+        rect: [500.0, 250.0, 300.0, 200.0],
+        on_screen: true,
+    });
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "c2", "line": "click 600 300", "frame_seq": 1, "mode": "drive"},
+            {"cmd_id": "c3", "line": "scroll 600 300 0 120", "frame_seq": 1, "mode": "drive"},
+            {"cmd_id": "c4", "line": "click 100 100", "frame_seq": 1, "mode": "drive"},
+        ]),
+    );
+    assert_eq!(r[0]["error"], json!(glidepath_client_core::session::COVERED));
+    assert_eq!(r[1]["error"], json!(glidepath_client_core::session::COVERED));
+    assert_eq!(r[2]["ok"], json!(true), "outside the popup: {}", r[2]);
+    assert_eq!(
+        h.posted.borrow().len(),
+        posted + 3,
+        "only the click outside the popup went out"
+    );
+    popups.borrow_mut().clear();
+
+    // The coordinate fallback: another app's window covers the drawn button.
+    h.tree.borrow_mut().push(AxNode {
+        role: "group".into(),
+        owner: Some(other),
+        rect: [210, 510, 20, 20],
+        ..Default::default()
+    });
+    let posted = h.posted.borrow().len();
+    let el = json!({"table": "t1", "n": 1});
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c5", "line": "press #1", "frame_seq": 1, "mode": "drive", "element": el}]),
+    );
+    assert_eq!(
+        r[0]["error"],
+        json!(glidepath_client_core::session::COVERED),
+        "{}",
+        r[0]
+    );
+    assert_eq!(h.posted.borrow().len(), posted, "nothing was clicked");
+}
