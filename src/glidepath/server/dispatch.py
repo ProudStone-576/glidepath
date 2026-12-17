@@ -97,9 +97,36 @@ def _reported_name(name: str) -> str:
     return _unside(normalize_key(k) or k)
 
 
+# Prompts one "yes" covers for the rest of the task, in the same app and for
+# the same kind of line: they ask because something is unknown, not because
+# the line is risky. Sends, deletes, closes, Run, a named target and any risk
+# score at or above REMEMBER_RISK_BELOW ask every time.
+REMEMBERED_REASONS = (
+    UNKNOWN_FOCUS,
+    "no usable risk score",
+    "multiline text presses Return",
+    "a key or mouse button is held",
+    "the typed line is over",
+)
+REMEMBER_RISK_BELOW = 0.8
+
+
+def approval_kind(cmd, verdict, app) -> tuple | None:
+    """What a "yes" to this prompt also covers later in the task, or None
+    (it asks every time)."""
+    reason = verdict.reason or ""
+    for r in REMEMBERED_REASONS:
+        if reason.startswith(r):
+            return (app, cmd.verb, r)
+    if reason.startswith("risk ") and verdict.risk is not None and verdict.risk < REMEMBER_RISK_BELOW:
+        return (app, cmd.verb, "risk")
+    return None
+
+
 class WireGate(SafetyGate):
     def __init__(self, session, decider):
         self.s = session
+        self.approved: set[tuple] = set()  # approval_kind of each "yes" in this task
         cfg = session.cfg
         live = session.mode != "dry-run"
         super().__init__(
@@ -146,6 +173,9 @@ class WireGate(SafetyGate):
 
     async def ask(self, cmd, verdict):
         s = self.s
+        kind = approval_kind(cmd, verdict, s.target_app or s.state.get("frontmost_app"))
+        if kind is not None and kind in self.approved:
+            return True  # the user already said yes to this kind of line in this task
         key = uuid.uuid4().hex
         await s.label("Waiting for you")
         # A floor on the target names what the line lands on: `press space
@@ -166,6 +196,8 @@ class WireGate(SafetyGate):
             countdown_s=60,
         )
         await s.label("Working")
+        if approved is True and kind is not None:
+            self.approved.add(kind)
         return approved is True
 
     async def finalize(self, cmd, v):
