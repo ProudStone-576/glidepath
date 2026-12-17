@@ -275,7 +275,7 @@ impl Input for WinInput {
         "win32"
     }
 
-    fn open(&mut self, name: &str) -> Result<&'static str, String> {
+    fn open(&mut self, name: &str) -> Result<glidepath_client_core::backend::Opened, String> {
         super::launch::open(name)
     }
 

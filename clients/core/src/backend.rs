@@ -80,6 +80,18 @@ pub trait Accessibility {
     }
 }
 
+/// What `Input::open` started.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Opened {
+    /// `observed.via`.
+    pub via: &'static str,
+    /// The app that came to the front, when the backend can tell.
+    pub app: Option<String>,
+    /// Its window came to the front and answers input (the app is ready);
+    /// false: started, but not ready within the backend's limit.
+    pub ready: bool,
+}
+
 pub trait Input {
     /// `input_backend` in session.create.
     fn name(&self) -> &'static str;
@@ -114,7 +126,7 @@ pub trait Input {
     /// `open "name"` outside dry-run: start an app by name, or open an http,
     /// https or mailto link the brain has checked. Returns `observed.via`.
     /// Backends without a launcher say so.
-    fn open(&mut self, _name: &str) -> Result<&'static str, String> {
+    fn open(&mut self, _name: &str) -> Result<Opened, String> {
         Err("bad_command: this client cannot open apps or folders yet".into())
     }
 }

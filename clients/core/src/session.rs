@@ -815,8 +815,16 @@ impl<T: Transport> Client<T> {
         if self.cfg.mode == Mode::DryRun {
             return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
         }
-        let via = self.b.input.open(name)?;
-        Ok(json!({ "via": via }))
+        let started = Instant::now();
+        let opened = self.b.input.open(name)?;
+        // How long until the app's window was in front and answering: the
+        // planner needs no fixed wait after an open.
+        Ok(json!({
+            "via": opened.via,
+            "opened_app": opened.app,
+            "ready": opened.ready,
+            "ms": started.elapsed().as_millis() as u64,
+        }))
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {

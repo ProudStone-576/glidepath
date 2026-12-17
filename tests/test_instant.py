@@ -130,6 +130,7 @@ def test_padded_requests_match_or_fall_through_promptly():
         assert instant.match(f'type "A{gap}B"') == instant.Intent("type", text=f"A{gap}B")
         assert instant.match(f"press ctrl{gap}t") == instant.Intent("press", keys=("control", "t"))
         assert instant.match(f"open Downloads{gap}folder") == instant.Intent("open", text="Downloads")
+        # Too long for a spoken or typed sequence: a task for the model.
         assert instant.match(f"open Notes{gap}and type hello") is None
         assert instant.match(f"scroll down,{gap}please continue") is None
         elapsed.append(time.perf_counter() - start)
@@ -509,3 +510,38 @@ def test_unmatched_text_still_goes_to_the_model(monkeypatch):
 
     asyncio.run(run())
     assert built == ["openai:gpt-6-luna", "openai:gpt-6-luna"]
+
+
+def test_two_or_three_instant_commands_in_a_row_run_without_the_model():
+    from glidepath.instant import match, plan
+
+    def lines(text, platform="windows"):
+        i = match(text, platform=platform)
+        return plan(i, 1280, 800) if i else None
+
+    assert lines("open notepad and type hello") == ['open "notepad"', 'type "hello"']
+    assert lines("open notepad and press ctrl+s") == ['open "notepad"', "press control+s"]
+    assert lines("open calculator and type 2+2 and press enter") == ['open "calculator"', 'type "2+2"', "press return"]
+    # An address after opening a browser goes to that browser's address bar.
+    assert lines("open chrome and go to youtube.com") == [
+        'open "chrome"',
+        "press control+l",
+        'type "youtube.com"',
+        "press enter",
+    ]
+    assert lines("open safari and go to apple.com", "macos")[1] == "press cmd+l"
+    assert lines("go to youtube.com") == ['open "https://youtube.com"']
+
+
+def test_a_sequence_with_any_part_that_needs_judgement_goes_to_the_model():
+    from glidepath.instant import match
+
+    for text in (
+        "open notepad and write a shopping list",
+        "open notepad and delete everything",
+        "open notepad and scroll down",  # only open, type and press join a sequence
+        "open notepad and type a reply to Anna",
+        "open a and b and c and d",  # more than three steps
+        "and then",
+    ):
+        assert match(text, platform="windows") is None, text

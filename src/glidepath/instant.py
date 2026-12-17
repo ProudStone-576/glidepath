@@ -173,6 +173,7 @@ class Intent:
     count: int = 1
     scale: float = 1.0  # repeat: 1 = again, 0.5 = a little more
     pages: float = 0.0  # scroll: signed pages (down > 0); plan() turns it into pixels of the frame
+    steps: tuple["Intent", ...] = ()  # sequence: the steps, in order
 
 
 def _quoted(s: str) -> str | None:
@@ -184,7 +185,54 @@ def _quoted(s: str) -> str | None:
     return None
 
 
+# "open notepad and type hello", "open chrome, then go to youtube.com": two or
+# three instant commands in a row. Each part must be one on its own.
+_STEPS = re.compile(r"\s*(?:,\s*)?\b(?:and\s+then|then|and)\b\s*|\s*;\s*", re.I)
+_GO_TO = re.compile(r"^(?:go\s+to|visit|navigate\s+to)\s+(.+)$", re.I)
+SEQUENCE_KINDS = {"open", "type", "press"}
+MAX_SEQUENCE_CHARS = 200  # a spoken or typed command, not pasted text
+
+
 def match(
+    text: str,
+    *,
+    last_scroll: tuple[float, int, int] | None = None,
+    now: float | None = None,
+    platform: str | None = None,
+    app: str | None = None,
+) -> Intent | None:
+    """The instant command, or short sequence of them, that `text` asks for,
+    or None (send it to the model). See `match_one` for one command; a
+    sequence is two or three of them joined by "and", "then" or ";", each a
+    match on its own (open, type, press only), else the whole text goes to
+    the model. A web address after opening a browser goes to that browser's
+    address bar."""
+    one = match_one(text, last_scroll=last_scroll, now=now, platform=platform, app=app)
+    if one is not None or not isinstance(text, str) or len(text) > MAX_SEQUENCE_CHARS:
+        return one  # long or pasted text is a task for the model
+    parts = [p for p in _STEPS.split(text.strip().rstrip(" .!")) if p]
+    if not 2 <= len(parts) <= 3:
+        return None
+    steps: list[Intent] = []
+    for part in parts:
+        step = match_one(part, platform=platform, app=app)
+        if step is None or step.kind not in SEQUENCE_KINDS:
+            return None
+        if step.kind == "open" and steps and steps[-1].kind == "open" and is_browser(steps[-1].text):
+            if instant_link(step.text) == step.text:  # an address, in the browser just opened
+                mac = resolve_platform(platform) == "macos"
+                address = step.text.removeprefix("https://")
+                steps += [
+                    Intent("press", keys=("cmd" if mac else "control", "l")),
+                    Intent("type", text=address),
+                    Intent("press", keys=("enter",)),
+                ]
+                continue
+        steps.append(step)
+    return Intent("sequence", steps=tuple(steps))
+
+
+def match_one(
     text: str,
     *,
     last_scroll: tuple[float, int, int] | None = None,
@@ -208,6 +256,8 @@ def match(
     request = _POLITE.sub("", text.strip())
     if please := _PLEASE_SUFFIX.search(request):
         request = request[: please.start()].rstrip().removesuffix(",")
+    if (go := _GO_TO.match(request)) and (link := instant_link(go[1].strip())):
+        return Intent("open", text=link)  # "go to youtube.com"
     if match_open := re.fullmatch(r"open\s+(.+)", request, re.I):
         rest = match_open[1]
         quoted = _quoted(rest)
@@ -362,6 +412,8 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         pointer = None
     x, y = pointer if pointer is not None else (width // 2, height // 2)
     k = intent.kind
+    if k == "sequence":
+        return [line for step in intent.steps for line in plan(step, width, height, pointer)]
     if k == "scroll":
         dy = intent.dy
         if intent.pages:

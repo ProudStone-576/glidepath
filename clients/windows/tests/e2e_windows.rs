@@ -477,7 +477,9 @@ fn open_starts_an_app_by_name_and_refuses_command_lines() {
     assert!(glidepath_windows::win::launch::open(r"C:\Windows\System32\cmd.exe").is_err());
     assert!(glidepath_windows::win::launch::open("cmd /c echo hi").is_err());
     assert_eq!(count(), before, "nothing started for refused names");
-    assert_eq!(glidepath_windows::win::launch::open("Notepad").unwrap(), "shell");
+    let opened = glidepath_windows::win::launch::open("Notepad").unwrap();
+    assert_eq!(opened.via, "shell");
+    assert!(opened.ready, "Notepad came to the front and answers: {opened:?}");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while count() <= before && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(200));
@@ -814,4 +816,43 @@ fn hit_tests_name_the_window_and_control_a_click_would_land_on() {
     );
     println!("point owned by {:?} (first {}, second {})", now, a.pid, second.pid);
     drop(first);
+}
+
+/// Launch benchmark on this desktop: each app is opened by name and timed
+/// until its window is in front and answering; the window it opened is
+/// closed again. Apps that are not installed are reported, not failed.
+#[test]
+fn launch_benchmark_opens_apps_until_ready() {
+    if !enabled() {
+        return;
+    }
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, PostMessageW, WM_CLOSE};
+    win::init().unwrap();
+    for name in ["Notepad", "File Explorer", "Chrome", "VS Code"] {
+        let existing: Vec<isize> = win::probe::raw_windows().iter().map(|w| w.hwnd).collect();
+        let t = Instant::now();
+        match win::launch::open(name) {
+            Ok(o) => {
+                let ms = t.elapsed().as_millis();
+                println!(
+                    "open {name:<14} {ms:>5} ms  ready={} app={:?} via={}",
+                    o.ready, o.app, o.via
+                );
+                assert!(o.ready, "{name} did not become ready: {o:?}");
+                // Close only a window this open created; an app that was already
+                // open (the editor running this test) is just brought forward.
+                // SAFETY: reads the foreground window and posts it a close request.
+                unsafe {
+                    let front = GetForegroundWindow();
+                    if existing.contains(&(front.0 as isize)) {
+                        println!("  ({name} was already open: left as it is)");
+                    } else {
+                        let _ = PostMessageW(Some(front), WM_CLOSE, Default::default(), Default::default());
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(800));
+            }
+            Err(e) => println!("open {name:<14} not available: {e}"),
+        }
+    }
 }

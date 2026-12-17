@@ -2,9 +2,15 @@
 //! and the Start menu do. What may be opened is decided in `crate::launch`.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use glidepath_client_core::backend::Opened;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 
 use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, SMTO_ABORTIFHUNG, SW_SHOWNORMAL, SendMessageTimeoutW, WM_NULL,
+};
 use windows::core::{HSTRING, w};
 
 use crate::launch::{self, Launch};
@@ -37,29 +43,99 @@ fn shortcuts(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Opens an app by name or a link; returns `observed.via`.
-pub fn open(name: &str) -> Result<&'static str, String> {
+/// How long `open` waits for the app's window to come to the front.
+const READY_LIMIT: Duration = Duration::from_secs(8);
+
+fn foreground() -> HWND {
+    // SAFETY: reads the current foreground window handle.
+    unsafe { GetForegroundWindow() }
+}
+
+/// The image name (no `.exe`) of the process that owns a window.
+fn image_stem(hwnd: HWND) -> Option<String> {
+    let (pid, _) = super::probe::owner_of(hwnd);
+    let path = super::probe::image_path(pid)?;
+    Some(Path::new(&path).file_stem()?.to_string_lossy().into_owned())
+}
+
+/// Wait for a new foreground window (of `app` when known) that answers
+/// messages: the app is ready for keys and clicks. Returns its image name.
+fn wait_ready(before: HWND, app: Option<&str>) -> Option<String> {
+    let deadline = Instant::now() + READY_LIMIT;
+    while Instant::now() < deadline {
+        let now = foreground();
+        if !now.0.is_null() && now != before {
+            let stem = image_stem(now);
+            let ours = match (app, &stem) {
+                (Some(want), Some(got)) => got.to_lowercase().contains(want),
+                _ => true,
+            };
+            let mut answer = 0usize;
+            // SAFETY: a no-op message with a timeout: a hung window just times out.
+            let alive = unsafe {
+                SendMessageTimeoutW(
+                    now,
+                    WM_NULL,
+                    WPARAM(0),
+                    LPARAM(0),
+                    SMTO_ABORTIFHUNG,
+                    1000,
+                    Some(&mut answer),
+                )
+            }
+            .0 != 0;
+            if ours && alive {
+                return stem;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    None
+}
+
+/// Opens an app by name or a link, then waits (up to READY_LIMIT) until its
+/// window is in front and answering.
+pub fn open(name: &str) -> Result<Opened, String> {
+    let before = foreground();
     match launch::parse(name)? {
-        Launch::Link(url) => shell_open(Path::new(&url))
-            .then_some("shell")
-            .ok_or_else(|| format!("could not open {url}")),
+        Launch::Link(url) => {
+            if !shell_open(Path::new(&url)) {
+                return Err(format!("could not open {url}"));
+            }
+            let app = wait_ready(before, None);
+            Ok(Opened {
+                via: "shell",
+                ready: app.is_some(),
+                app,
+            })
+        }
         Launch::App(app) => {
-            if shell_open(Path::new(&app)) {
-                return Ok("shell");
-            }
-            let mut found = Vec::new();
-            for menu in start_menus() {
-                shortcuts(&menu, 3, &mut found);
-            }
-            let stems: Vec<String> = found
-                .iter()
-                .map(|p| p.file_stem().unwrap_or_default().to_string_lossy().into_owned())
-                .collect();
-            let best = launch::best_shortcut(&app, &stems).ok_or_else(|| format!("{app} is not installed"))?;
-            let link = &found[stems.iter().position(|s| s == best).unwrap_or(0)];
-            shell_open(link)
-                .then_some("start_menu")
-                .ok_or_else(|| format!("could not start {app}"))
+            let via = if shell_open(Path::new(&app)) {
+                "shell"
+            } else {
+                let mut found = Vec::new();
+                for menu in start_menus() {
+                    shortcuts(&menu, 3, &mut found);
+                }
+                let stems: Vec<String> = found
+                    .iter()
+                    .map(|p| p.file_stem().unwrap_or_default().to_string_lossy().into_owned())
+                    .collect();
+                let best = launch::best_shortcut(&app, &stems).ok_or_else(|| format!("{app} is not installed"))?;
+                let link = &found[stems.iter().position(|s| s == best).unwrap_or(0)];
+                if !shell_open(link) {
+                    return Err(format!("could not start {app}"));
+                }
+                "start_menu"
+            };
+            // A shortcut can start an exe of any name: any new front window counts.
+            let known = (via == "shell").then_some(app.as_str());
+            let shown = wait_ready(before, known);
+            Ok(Opened {
+                via,
+                ready: shown.is_some(),
+                app: shown,
+            })
         }
     }
 }
