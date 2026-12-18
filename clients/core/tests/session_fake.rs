@@ -869,11 +869,10 @@ fn open_is_planned_in_dry_run_and_never_leaves_the_target() {
     let (mut c, mut brain, h) = session(Mode::Background, true);
     let r = command(&mut brain, &mut c, open("Notepad", "background"));
     assert_eq!(r[0]["error"], json!("off_target_app"));
+    // The bound app itself may be opened (brought forward); no input is posted.
     let r = command(&mut brain, &mut c, open("fixtureapp.exe", "background"));
-    assert_eq!(
-        r[0]["error"],
-        json!("bad_command: this client cannot open apps or folders yet")
-    );
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    assert_eq!(r[0]["observed"]["via"], json!("fake"));
     assert!(h.posted.borrow().is_empty());
 }
 
@@ -1402,4 +1401,51 @@ fn a_slow_planners_commands_still_map_to_the_frame_it_planned_from() {
         "a click needs the frame it was planned on"
     );
     assert!(!h.posted.borrow().is_empty());
+}
+
+#[test]
+fn a_wait_right_after_a_ready_open_is_skipped() {
+    // Seen with Gemini on Windows: open "Microsoft Edge", then wait 2000.
+    // open already waited until the app answered, so that wait only costs
+    // time. After a web link (the page may still load), an app that was not
+    // ready, or any other line, a wait runs in full.
+    let (mut c, mut brain, _h) = drive_session();
+    let run = |c: &mut Client<MemTransport>, brain: &mut Brain, cmds: &[(&str, &str)]| {
+        let cmds: Vec<Value> = cmds.iter().map(|(id, l)| cmd(id, l)).collect();
+        let n = cmds.len();
+        let start = Instant::now();
+        let before = c.results.len();
+        brain.say("computer.commands", json!({ "cmds": cmds }));
+        while c.results.len() < before + n {
+            c.pump(Duration::from_secs(5)).unwrap();
+        }
+        while !brain.idle() {}
+        start.elapsed()
+    };
+    let took = run(
+        &mut c,
+        &mut brain,
+        &[("c1", "open \"Notepad\""), ("c2", "wait 3000"), ("c3", "press a")],
+    );
+    assert!(took < Duration::from_millis(1000), "{took:?}");
+    let took = run(
+        &mut c,
+        &mut brain,
+        &[("c4", "open \"https://example.com\""), ("c5", "wait 300")],
+    );
+    assert!(took >= Duration::from_millis(300), "a link keeps its wait: {took:?}");
+    let took = run(&mut c, &mut brain, &[("c6", "open \"Slow App\""), ("c7", "wait 300")]);
+    assert!(
+        took >= Duration::from_millis(300),
+        "a not-ready app keeps its wait: {took:?}"
+    );
+    let took = run(
+        &mut c,
+        &mut brain,
+        &[("c8", "open \"Notepad\""), ("c9", "press a"), ("c10", "wait 300")],
+    );
+    assert!(
+        took >= Duration::from_millis(300),
+        "only the line right after the open: {took:?}"
+    );
 }

@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input};
+use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input, Opened};
 use crate::plan::{Held, PlannedEvent};
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
@@ -205,6 +205,15 @@ impl Input for FakeInput {
             "pid-events"
         } else {
             "hid-events"
+        })
+    }
+    /// Opens at once and is ready, except an app whose name starts with
+    /// "slow" (started, never ready within the limit).
+    fn open(&mut self, name: &str) -> Result<Opened, String> {
+        Ok(Opened {
+            via: "fake",
+            app: Some(name.to_lowercase()),
+            ready: !name.to_lowercase().starts_with("slow"),
         })
     }
     fn held(&self) -> Vec<String> {

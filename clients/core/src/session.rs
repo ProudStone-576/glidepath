@@ -98,6 +98,12 @@ struct PendingTable {
     asked: Instant,
 }
 
+/// A web or mail link, not an app name (`open "https://..."`).
+fn is_link(target: &str) -> bool {
+    let t = target.trim().to_ascii_lowercase();
+    ["http://", "https://", "mailto:"].iter().any(|p| t.starts_with(p))
+}
+
 fn rects_of(windows: &[privacy::WindowInfo], target: TargetBinding) -> Vec<[f64; 4]> {
     windows
         .iter()
@@ -145,6 +151,9 @@ pub struct Client<T: Transport> {
     queue: VecDeque<WireCommand>,
     /// When the `wait` at the front of the queue is over.
     wake: Option<Instant>,
+    /// The last command run opened an app that came back ready (its window
+    /// in front and answering): a `wait` right after it is skipped.
+    opened_ready: bool,
     /// Results not sent yet.
     finished: Vec<CommandResult>,
     stopped: bool,
@@ -189,6 +198,7 @@ impl<T: Transport> Client<T> {
             arbiter: InputArbiter::new(),
             queue: VecDeque::new(),
             wake: None,
+            opened_ready: false,
             finished: Vec::new(),
             stopped: false,
             monitor: None,
@@ -650,8 +660,10 @@ impl<T: Transport> Client<T> {
             if self.poll_user()? != Decision::Ignore {
                 break;
             }
-            if let Ok(Line::Wait { ms }) = lines::parse(&c.line)
+            let line = lines::parse(&c.line);
+            if let Ok(Line::Wait { ms }) = line
                 && !self.stopped
+                && !self.opened_ready
             {
                 let now = Instant::now();
                 if now < *self.wake.get_or_insert(now + Duration::from_millis(ms)) {
@@ -660,6 +672,14 @@ impl<T: Transport> Client<T> {
                 self.wake = None;
             }
             let result = self.execute(&c);
+            // `open` already waited for the app: a fixed wait after it only
+            // costs time. A web link is different: its page may still load.
+            self.opened_ready = matches!(&line, Ok(Line::Open { target }) if !is_link(target))
+                && result.ok
+                && result
+                    .observed
+                    .as_ref()
+                    .is_some_and(|o| o.get("ready") == Some(&Value::Bool(true)));
             self.finished.push(result);
             self.queue.pop_front();
             self.last_cmd = Some(c.cmd_id.clone());
