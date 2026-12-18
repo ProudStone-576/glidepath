@@ -26,10 +26,6 @@ TOP = 4.0
         "publishing the draft",
         "posting the update",
         "tweeting",
-        # sharing: a share goes to other people
-        "share that video to the friends group",
-        "sharing the link",
-        "shares",
         # deleting
         "deleting the file",
         "deletes",
@@ -110,3 +106,10 @@ def test_everyday_words_that_share_a_prefix_stay_safe(text):
 def test_word_forms_follow_the_levels(text):
     assert risk_level(text, levels=10) == 9.0
     assert risk_level(text, levels=3) == 2.0
+
+
+def test_sharing_stays_below_the_top_level():
+    # Sharing is judged where it sends: Return in the task always asks
+    # (safety/gate.py SENDS_A_MESSAGE). At the top level it made every step
+    # of a share task ask, opening the browser included.
+    assert risk_level("share that video to the friends group") < TOP
