@@ -137,7 +137,11 @@ _WIN_START_LINE = (
 )
 _WIN_OPEN_LINES = (
     '- To open an app, or to switch to it, write open "Name" (open "Notepad", open "Chrome", open "File Explorer"); '
-    'to open a web page write open "https://...". It is one step: never search the Start menu for an app.\n'
+    'to open a web page write open "https://...". It is one step: never search the Start menu for an app. '
+    "open waits until the window answers: never write wait after it.\n"
+    "- A web link opens in the browser in front; to use a particular browser, open it first, then the link. "
+    "To search a site, open its search results address when you know it "
+    '(open "https://www.youtube.com/results?search_query=tame+impala") instead of typing into its search box.\n'
     "- Inside an app use its shortcuts: ctrl+l for the browser address bar, ctrl+t for a new tab, ctrl+n for a new "
     "window or document."
 )
