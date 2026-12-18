@@ -467,6 +467,8 @@ def task_of(context: str) -> str:
         if line.startswith("Task:"):
             return line.removeprefix("Task:").strip()
     return ""
+
+
 # Names of fields that take credentials, payment, identity or recovery
 # details. Matched as substrings of every `readings()` copy of every name
 # (normalized, casefolded, marks stripped, lookalike letters as Latin), so a
