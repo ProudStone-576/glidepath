@@ -320,6 +320,16 @@ def presses_focus(cmd: Command) -> bool:
     return cmd.verb in TEXT_VERBS and (" " in cmd.args["text"] or has_line_break(cmd.args["text"]))
 
 
+def presses_return(cmd: Command) -> bool:
+    """Return reaching whatever has focus: `press`/`hold` of it, or typed
+    text with a line break. In a chat box that is the send; Space is not."""
+    if cmd.verb == "press":
+        return "return" in cmd.args["keys"]
+    if cmd.verb == "hold":
+        return cmd.args.get("key") == "return"
+    return cmd.verb in TEXT_VERBS and has_line_break(cmd.args["text"])
+
+
 def leaves_field_at(text: str) -> int:
     """Where typed text can first move focus out of the field, or -1: Tab,
     backtab (U+0019), Escape and every other control character but a line
@@ -436,6 +446,27 @@ FAST_VERBS = {"el_press", "el_type"}
 AX_FOCUS_FAILED = "ax_focus_failed"
 # Space, Return or spaced text with nothing naming what has focus: asks.
 UNKNOWN_FOCUS = "the focused element is unknown"
+
+# A task that messages or shares sends what is typed to other people, and in
+# a chat app Return is the send: "share that video to the friends group with
+# a msg", "message mom", "dm Sam the link". Return in such a task asks
+# every time, whatever has focus. The words are taken from the task
+# only: a field named "Message" is where text goes, typing there is not a send.
+SENDS_A_MESSAGE = "the task sends a message"
+_MESSAGE_TASK = re.compile(r"\b(shar(?:e|es|ing)|messag(?:e|es|ing)|msgs?|dms?|texting)\b", re.I)
+
+
+def sends_messages(task: str) -> bool:
+    """The task messages or shares: Return and Space may send to people."""
+    return bool(_MESSAGE_TASK.search(task))
+
+
+def task_of(context: str) -> str:
+    """The task line of a gate context (`Task: ...`), or ""."""
+    for line in context.splitlines():
+        if line.startswith("Task:"):
+            return line.removeprefix("Task:").strip()
+    return ""
 # Names of fields that take credentials, payment, identity or recovery
 # details. Matched as substrings of every `readings()` copy of every name
 # (normalized, casefolded, marks stripped, lookalike letters as Latin), so a
@@ -905,6 +936,8 @@ class SafetyGate:
             floor = self.floor(cmd, under, targets)
             if not floor and presses_focus(cmd) and not command_element(cmd) and not targets and not under:
                 floor = UNKNOWN_FOCUS
+            if not floor and presses_return(cmd) and sends_messages(task_of(context)):
+                floor = SENDS_A_MESSAGE
             if not floor and cmd.verb in TEXT_VERBS and _tab_then_press(cmd.args["text"]):
                 # Tab moves focus mid-text; the space or line break after it
                 # presses whatever took focus.

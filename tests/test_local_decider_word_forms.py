@@ -26,6 +26,10 @@ TOP = 4.0
         "publishing the draft",
         "posting the update",
         "tweeting",
+        # sharing: a share goes to other people
+        "share that video to the friends group",
+        "sharing the link",
+        "shares",
         # deleting
         "deleting the file",
         "deletes",
@@ -91,6 +95,11 @@ def test_word_forms_ignore_case(text):
         "sentence",
         "representative",
         "deleterious",
+        "Shared Documents",
+        "shareholder letter",
+        "messenger bag",
+        "Message",
+        "Type a message",
     ],
 )
 def test_everyday_words_that_share_a_prefix_stay_safe(text):

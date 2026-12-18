@@ -1,6 +1,8 @@
 """One "yes" to a low-stakes prompt (the focus is unknown, no risk score)
 covers the same kind of line in the same app for the rest of the task.
-Sends, deletes, closes and Run ask every time, and a new task asks again."""
+Sends, deletes, closes and Run ask every time, and a new task asks again.
+Without a known app (a whole-screen session) nothing is remembered: a yes
+in a browser must not cover a Return in a chat app."""
 
 import asyncio
 import json
@@ -10,8 +12,9 @@ from test_background_recovery import planner
 from test_server import ack, client, send
 
 
-def run(monkeypatch, tasks):
-    """Runs each (text, turns) task in one session, approving every prompt.
+def run(monkeypatch, tasks, front="Notepad"):
+    """Runs each (text, turns) task in one session, approving every prompt,
+    with `front` reported as the frontmost app (None: unknown).
     Returns the prompts asked per task."""
     as_brain_host(monkeypatch, "windows")
     turns = [t for _, ts in tasks for t in ts]
@@ -21,6 +24,8 @@ def run(monkeypatch, tasks):
         asked_per_task = []
         async with client("background", platform="windows") as (ws, s):
             s.cfg.provider = "openrouter:test/planner"
+            if front:
+                await send(ws, "client.state", held=[], pointer={"x": 0, "y": 0}, frontmost_app=front)
             for text, _ in tasks:
                 asked = []
                 await send(ws, "input.text.append", text=text)
@@ -46,6 +51,17 @@ def test_one_yes_to_an_unknown_focus_covers_the_rest_of_the_task(monkeypatch):
     # No focus reports: each Return asks "the focused element is unknown".
     [asked] = run(monkeypatch, [("fill the form", [["press enter"], ["press enter"], ["press enter", 'done "ok"']])])
     assert len(asked) == 1, asked
+
+
+def test_without_a_known_app_every_prompt_asks(monkeypatch):
+    # Whole screen: the frontmost app is not reported, so one yes cannot be
+    # tied to an app. Each Space or Return asks again. (Three identical lines
+    # with nothing changing would trip the repeat guard, hence two keys.)
+    # Remembered, the two kinds would ask twice in all.
+    turns = [["press enter"], ["press space"], ["press enter", 'done "ok"']]
+    [asked] = run(monkeypatch, [("fill the form", turns)], front=None)
+    assert len(asked) >= 3, asked
+    assert sum(a.startswith("press enter") for a in asked) >= 2, asked
 
 
 def test_a_new_task_asks_again(monkeypatch):

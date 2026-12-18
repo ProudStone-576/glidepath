@@ -17,7 +17,7 @@ from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
 from ..act.keys import normalize_key
-from ..safety.gate import MODIFIER_KEYS, UNKNOWN_FOCUS, SafetyGate, _unside
+from ..safety.gate import MODIFIER_KEYS, UNKNOWN_FOCUS, SafetyGate, _unside, sends_messages, task_of
 from ..tasks.routines import Recording
 
 
@@ -111,9 +111,14 @@ REMEMBERED_REASONS = (
 REMEMBER_RISK_BELOW = 0.8
 
 
-def approval_kind(cmd, verdict, app) -> tuple | None:
+def approval_kind(cmd, verdict, app, task="") -> tuple | None:
     """What a "yes" to this prompt also covers later in the task, or None
-    (it asks every time)."""
+    (it asks every time). Never remembered without a known app: in
+    whole-screen sessions the app is unknown, and a yes in one app must not
+    cover a send in another. Never in a task that messages or shares: there
+    any Return may be the send."""
+    if not app or sends_messages(task):
+        return None
     reason = verdict.reason or ""
     for r in REMEMBERED_REASONS:
         if reason.startswith(r):
@@ -127,6 +132,7 @@ class WireGate(SafetyGate):
     def __init__(self, session, decider):
         self.s = session
         self.approved: set[tuple] = set()  # approval_kind of each "yes" in this task
+        self.context = ""  # the latest assessment's context: the task, for the focus re-check
         cfg = session.cfg
         live = session.mode != "dry-run"
         super().__init__(
@@ -173,7 +179,7 @@ class WireGate(SafetyGate):
 
     async def ask(self, cmd, verdict):
         s = self.s
-        kind = approval_kind(cmd, verdict, s.target_app or s.state.get("frontmost_app"))
+        kind = approval_kind(cmd, verdict, s.target_app or s.state.get("frontmost_app"), task_of(self.context))
         if kind is not None and kind in self.approved:
             return True  # the user already said yes to this kind of line in this task
         key = uuid.uuid4().hex
@@ -199,6 +205,11 @@ class WireGate(SafetyGate):
         if approved is True and kind is not None:
             self.approved.add(kind)
         return approved is True
+
+    async def assess(self, cmd, frame=None, context="", *args, **kw):
+        if context:
+            self.context = context
+        return await super().assess(cmd, frame, context or self.context, *args, **kw)
 
     async def finalize(self, cmd, v):
         if v.action == "confirm" and v.reason == UNKNOWN_FOCUS and getattr(self.s, "focus_reports", False):

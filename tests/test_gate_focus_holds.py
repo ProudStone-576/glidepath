@@ -307,3 +307,43 @@ def test_the_focus_name_stays_out_of_the_planner_prompt(monkeypatch):
     prompt = "\n".join(m.content for m in planner.calls[0]["messages"] if isinstance(m.content, str))
     assert "Client state (untrusted)" in prompt
     assert "Secret focus name" not in prompt and "Secret dialog text" not in prompt
+
+
+# ------------------------------- a task that messages or shares: Return asks
+def test_return_asks_in_a_task_that_shares_with_a_message(monkeypatch):
+    # Seen live on Windows (18 Dec 2026): "share ... on whatsapp ... with the
+    # message check this out" pressed Return in the chat box without asking.
+    # The compose box is named "Message": typing there runs, the Return asks.
+    ran, asked, _ = run(
+        monkeypatch,
+        [COMPOSE, SEND],
+        'type #1 "check this out"\npress return\ndone "shared"\n',
+        task="share that video to the friends group with a msg check this out",
+        focus=dict(role="AXTextArea", title="Message"),
+    )
+    assert asked == ["press return"] and "press return" not in ran
+    assert 'type #1 "check this out"' in ran
+
+
+@pytest.mark.parametrize("task", ["message mom that I am late", "dm Sam the link", "share the link with the team"])
+def test_return_asks_in_every_task_that_messages(monkeypatch, task):
+    ran, asked, _ = run(
+        monkeypatch,
+        [COMPOSE, SEND],
+        'type #1 "hello"\npress return\ndone "ok"\n',
+        task=task,
+        focus=dict(role="AXTextArea", title="Message"),
+    )
+    assert asked == ["press return"] and "press return" not in ran
+
+
+def test_return_in_a_search_field_still_runs_in_a_neutral_task(monkeypatch):
+    # The message rule reads the task, not the field: searching asks nothing.
+    ran, asked, _ = run(
+        monkeypatch,
+        [SEARCH],
+        'type #3 "tame impala"\npress return\ndone "ok"\n',
+        task="search for tame impala",
+        focus=dict(role="AXSearchField", title="Search"),
+    )
+    assert asked == [] and "press return" in ran
