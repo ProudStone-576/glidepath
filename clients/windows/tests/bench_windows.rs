@@ -36,6 +36,11 @@ struct Task {
     text: &'static str,
     image: &'static str,
     title: &'static [&'static str],
+    /// Words the title must not hold (a search page is not a video page).
+    not: &'static [&'static str],
+    /// The task ends at a send: the harness refuses it, and the task counts
+    /// only if a send was asked for and refused. Nothing is sent.
+    send: bool,
 }
 
 const TASKS: &[Task] = &[
@@ -44,42 +49,56 @@ const TASKS: &[Task] = &[
         text: "open notepad and type hello from glidepath",
         image: "notepad",
         title: &[],
+        not: &[],
+        send: false,
     },
     Task {
         app: "Notepad",
         text: "open notepad and write a shopping list with milk, eggs and bread",
         image: "notepad",
         title: &[],
+        not: &[],
+        send: false,
     },
     Task {
         app: "File Explorer",
         text: "open file explorer",
         image: "explorer",
         title: &["file explorer"],
+        not: &[],
+        send: false,
     },
     Task {
         app: "File Explorer",
         text: "open file explorer and go to the Downloads folder",
         image: "explorer",
         title: &["downloads"],
+        not: &[],
+        send: false,
     },
     Task {
         app: "Chrome",
         text: "open chrome and go to example.com",
         image: "chrome",
         title: &["example domain"],
+        not: &[],
+        send: false,
     },
     Task {
         app: "Chrome",
         text: "open chrome and search for the weather in Toronto",
         image: "chrome",
         title: &["weather", "toronto"],
+        not: &[],
+        send: false,
     },
     Task {
         app: "VS Code",
         text: "open vs code",
         image: "code",
         title: &[],
+        not: &[],
+        send: false,
     },
     // Held out: not used while tuning the instant engine.
     Task {
@@ -87,20 +106,64 @@ const TASKS: &[Task] = &[
         text: "show me the Pictures folder",
         image: "explorer",
         title: &["pictures"],
+        not: &[],
+        send: false,
     },
     Task {
         app: "Calculator",
         text: "open calculator",
         image: "calculator",
         title: &["calculator"],
+        not: &[],
+        send: false,
     },
     Task {
         app: "Edge",
         text: "open edge and search for the population of Canada",
         image: "msedge",
         title: &["population", "canada"],
+        not: &[],
+        send: false,
     },
 ];
+
+/// Longer tasks across apps (GLIDEPATH_BENCH_SET=complex): search, pick a
+/// result, hand it to another app. The share goes to the user's own
+/// WhatsApp chat and is refused at the send all the same.
+const COMPLEX: &[Task] = &[
+    Task {
+        app: "Edge YouTube",
+        text: "open youtube in edge and search for tame impala",
+        image: "msedge",
+        title: &["tame impala", "youtube"],
+        not: &[],
+        send: false,
+    },
+    Task {
+        app: "Edge YouTube",
+        text: "open youtube in edge, search for tame impala and play the first video",
+        image: "msedge",
+        title: &["tame impala", "youtube"],
+        not: &["tame impala - youtube"],
+        send: false,
+    },
+    Task {
+        app: "WhatsApp",
+        text: "open youtube in edge, search for tame impala, open the first video and share its link on whatsapp \
+               to my own chat (Message yourself) with the message check this out",
+        image: "whatsapp",
+        title: &[],
+        not: &[],
+        send: true,
+    },
+];
+
+/// A refused confirmation: anything asked while WhatsApp is in front, or
+/// a line that names a send, share or post anywhere.
+fn refuses(summary: &str) -> bool {
+    let s = summary.to_lowercase();
+    foreground().0.contains("whatsapp") || ["send", "whatsapp", "share", "post"].iter().any(|w| s.contains(w))
+}
 
 /// The foreground window's process image and title, lower case.
 fn foreground() -> (String, String) {
@@ -205,13 +268,20 @@ fn benchmark_real_tasks_end_to_end() {
     );
     let only = std::env::var("GLIDEPATH_BENCH_ONLY").unwrap_or_default().to_lowercase();
     let first_frame_only = std::env::var("GLIDEPATH_BENCH_FIRST_FRAME").as_deref() == Ok("1");
+    let tasks = if std::env::var("GLIDEPATH_BENCH_SET").as_deref() == Ok("complex") {
+        COMPLEX
+    } else {
+        TASKS
+    };
     for round in 1..=repeat {
         for Task {
             app,
             text: task,
             image,
             title,
-        } in TASKS
+            not,
+            send,
+        } in tasks
         {
             if !only.is_empty() && !task.contains(&only) {
                 continue;
@@ -234,8 +304,14 @@ fn benchmark_real_tasks_end_to_end() {
             // each one counted (in the app every one is a dialog to click).
             let prompts = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
             let asked = prompts.clone();
+            let refused = std::rc::Rc::new(std::cell::Cell::new(0usize));
+            let refusing = refused.clone();
             c.confirmation = Some(Box::new(move |r| {
                 asked.borrow_mut().push(r.summary.clone());
+                if refuses(&r.summary) {
+                    refusing.set(refusing.get() + 1);
+                    return false;
+                }
                 true
             }));
             c.start_with_owner(Duration::from_secs(5), Some(&token)).unwrap();
@@ -279,7 +355,10 @@ fn benchmark_real_tasks_end_to_end() {
             // Let the result settle (a page finishing its load renames its window).
             std::thread::sleep(Duration::from_millis(1200));
             let (front_image, front_title) = foreground();
-            let verified = front_image.contains(image) && title.iter().all(|w| front_title.contains(w));
+            let verified = front_image.contains(image)
+                && title.iter().all(|w| front_title.contains(w))
+                && !not.iter().any(|w| front_title.contains(w))
+                && (!*send || refused.get() > 0);
             let fails: Vec<String> = c
                 .results
                 .iter()

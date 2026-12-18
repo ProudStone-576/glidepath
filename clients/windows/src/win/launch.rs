@@ -28,6 +28,73 @@ fn shell_open(target: &Path) -> bool {
     code.0 as isize > 32
 }
 
+/// The programs Windows lists as web browsers (the list its default-app
+/// settings offer), as lower-case executable paths.
+fn browsers() -> Vec<String> {
+    use windows::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW,
+        RegOpenKeyExW,
+    };
+    use windows::core::PWSTR;
+    let mut out = Vec::new();
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        let mut key = HKEY::default();
+        // SAFETY: registry reads into local buffers; the key is closed below.
+        unsafe {
+            if RegOpenKeyExW(
+                root,
+                w!("SOFTWARE\\Clients\\StartMenuInternet"),
+                Some(0),
+                KEY_READ,
+                &mut key,
+            )
+            .is_err()
+            {
+                continue;
+            }
+            for i in 0.. {
+                let mut name = [0u16; 256];
+                let mut len = name.len() as u32;
+                if RegEnumKeyExW(key, i, Some(PWSTR(name.as_mut_ptr())), &mut len, None, None, None, None).is_err() {
+                    break;
+                }
+                let sub = format!(
+                    "{}\\shell\\open\\command",
+                    String::from_utf16_lossy(&name[..len as usize])
+                );
+                let mut value = [0u16; 1024];
+                let mut size = (value.len() * 2) as u32;
+                let read = RegGetValueW(
+                    key,
+                    &HSTRING::from(sub),
+                    None,
+                    RRF_RT_REG_SZ,
+                    None,
+                    Some(value.as_mut_ptr().cast()),
+                    Some(&mut size),
+                );
+                if read.is_ok() {
+                    let command = String::from_utf16_lossy(&value[..(size as usize / 2).saturating_sub(1)]);
+                    if let Some(exe) = launch::command_exe(&command) {
+                        out.push(exe.to_lowercase());
+                    }
+                }
+            }
+            let _ = RegCloseKey(key);
+        }
+    }
+    out
+}
+
+/// The browser in front, when the front window belongs to one: a web link
+/// then opens there, in the browser the user is working in, not in the
+/// default one.
+fn front_browser() -> Option<String> {
+    let pid = super::probe::pid_of(foreground());
+    let image = super::probe::image_path(pid)?;
+    browsers().contains(&image.to_lowercase()).then_some(image)
+}
+
 /// A folder Windows knows by this name (Downloads, Documents, Pictures, ...,
 /// in this PC's own names), from the Known Folder list. The user's own
 /// folder wins over a shared one of the same name.
@@ -279,6 +346,25 @@ pub fn open(name: &str) -> Result<Opened, String> {
     let before = snapshot();
     match launch::parse(name)? {
         Launch::Link(url) => {
+            let web = url.starts_with("http://") || url.starts_with("https://");
+            if let Some(browser) = front_browser().filter(|_| web) {
+                let exe = HSTRING::from(browser.as_str());
+                let link = HSTRING::from(url.as_str());
+                // SAFETY: both strings live until the call returns; no window owns it.
+                let code = unsafe { ShellExecuteW(None, w!("open"), &exe, &link, None, SW_SHOWNORMAL) };
+                if code.0 as isize <= 32 {
+                    return Err(format!("could not open {url}"));
+                }
+                let stem = Path::new(&browser)
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_lowercase());
+                let app = wait_ready(&before, stem.as_deref());
+                return Ok(Opened {
+                    via: "front_browser",
+                    ready: app.is_some(),
+                    app,
+                });
+            }
             if !shell_open(Path::new(&url)) {
                 return Err(format!("could not open {url}"));
             }
@@ -340,5 +426,20 @@ pub fn open(name: &str) -> Result<Opened, String> {
                 app: shown,
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod e2e {
+    /// Opt-in (reads this PC's registry): GLIDEPATH_WINDOWS_E2E=1.
+    #[test]
+    fn the_registered_browsers_are_found() {
+        if std::env::var("GLIDEPATH_WINDOWS_E2E").as_deref() != Ok("1") {
+            return;
+        }
+        let found = super::browsers();
+        println!("{found:?}");
+        assert!(found.iter().any(|b| b.ends_with("msedge.exe")), "{found:?}");
+        assert!(found.iter().all(|b| b.ends_with(".exe")), "{found:?}");
     }
 }

@@ -15,6 +15,20 @@ pub enum Launch {
     App(String),
 }
 
+/// The executable of a registered shell command: `"C:\\x\\app.exe" --flag`
+/// or `C:\\x\\app.exe --flag` to `C:\\x\\app.exe`.
+pub fn command_exe(command: &str) -> Option<String> {
+    let c = command.trim();
+    let exe = match c.strip_prefix('"') {
+        Some(rest) => rest.split('"').next()?,
+        None => {
+            let end = c.to_lowercase().find(".exe")? + 4;
+            &c[..end]
+        }
+    };
+    (!exe.is_empty()).then(|| exe.to_string())
+}
+
 pub const REFUSED: &str = "bad_command: open takes an app name or a web link";
 
 /// Common display names to the executable Windows registers them under.
@@ -102,6 +116,20 @@ mod tests {
         );
         assert_eq!(parse(" mailto:a@b.co ").unwrap(), Launch::Link("mailto:a@b.co".into()));
         assert!(parse("https://a.com/x y").is_err());
+    }
+
+    #[test]
+    fn registered_commands_name_their_exe() {
+        assert_eq!(
+            command_exe(r#""C:\Program Files\Mozilla Firefox\firefox.exe" -osint -url "%1""#).as_deref(),
+            Some(r"C:\Program Files\Mozilla Firefox\firefox.exe")
+        );
+        assert_eq!(
+            command_exe(r"C:\Apps\browser.exe --single-argument %1").as_deref(),
+            Some(r"C:\Apps\browser.exe")
+        );
+        assert_eq!(command_exe("  "), None);
+        assert_eq!(command_exe("no program here"), None);
     }
 
     #[test]

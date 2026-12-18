@@ -969,3 +969,30 @@ fn store_apps_open_by_their_start_menu_name() {
     assert_eq!(opened.via, "start_apps");
     assert!(opened.ready, "{opened:?}");
 }
+
+#[test]
+fn a_link_opens_in_the_browser_in_front() {
+    // "open youtube in edge": after open "Edge", a link opens in Edge, not in
+    // the default browser (Firefox on the PC this was found on).
+    if !enabled() {
+        return;
+    }
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, PostMessageW, WM_CLOSE};
+    win::init().unwrap();
+    let existing: Vec<isize> = win::probe::raw_windows().iter().map(|w| w.hwnd).collect();
+    let edge = win::launch::open("Microsoft Edge").unwrap();
+    assert!(edge.ready, "{edge:?}");
+    let t = Instant::now();
+    let link = win::launch::open("https://example.com/").unwrap();
+    println!("link: {link:?} in {} ms", t.elapsed().as_millis());
+    assert_eq!(link.via, "front_browser");
+    assert!(link.app.as_deref().is_some_and(|a| a.contains("msedge")), "{link:?}");
+    // SAFETY: reads the foreground window and posts it a close request,
+    // only when this test created it.
+    unsafe {
+        let front = GetForegroundWindow();
+        if !existing.contains(&(front.0 as isize)) {
+            let _ = PostMessageW(Some(front), WM_CLOSE, Default::default(), Default::default());
+        }
+    }
+}
