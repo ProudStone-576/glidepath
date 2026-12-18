@@ -482,3 +482,64 @@ impl Capture for WinCapture {
         self.encode(img, Some(target))
     }
 }
+
+#[cfg(test)]
+mod profile {
+    //! Where one full-screen capture cycle spends its time, stage by stage.
+    //! Opt-in (real screen): GLIDEPATH_WINDOWS_E2E=1, run with --nocapture.
+    use super::*;
+
+    fn pct(xs: &mut [f64], q: f64) -> f64 {
+        xs.sort_by(|a, b| a.total_cmp(b));
+        xs[((xs.len() as f64 * q) as usize).min(xs.len() - 1)]
+    }
+
+    #[test]
+    fn capture_stage_timings() {
+        if std::env::var("GLIDEPATH_WINDOWS_E2E").as_deref() != Ok("1") {
+            return;
+        }
+        crate::win::init().unwrap();
+        let mut cap = WinCapture::new(None).unwrap();
+        let region = {
+            let m = cap.monitors[0].rect;
+            [m[0] as f64, m[1] as f64, (m[2] - m[0]) as f64, (m[3] - m[1]) as f64]
+        };
+        let (mut latest, mut crop, mut scale, mut bgr, mut jpeg) = (vec![], vec![], vec![], vec![], vec![]);
+        let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+        for _ in 0..40 {
+            let t = Instant::now();
+            let (img, rect) = cap.monitor_stream(1).unwrap();
+            let img = img.clone();
+            latest.push(ms(t));
+            let t = Instant::now();
+            let img = frame::crop(&img, [rect[0] as f64, rect[1] as f64], region).unwrap();
+            crop.push(ms(t));
+            let t = Instant::now();
+            let img = frame::downscale(img, frame::MAX_WIDTH);
+            scale.push(ms(t));
+            let t = Instant::now();
+            let _ = frame::to_bgr24(&img);
+            bgr.push(ms(t));
+            let t = Instant::now();
+            let out = cap.jpeg.encode(&img).unwrap();
+            jpeg.push(ms(t));
+            assert!(!out.is_empty());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        for (name, xs) in [
+            ("readback+clone", &mut latest),
+            ("crop", &mut crop),
+            ("downscale", &mut scale),
+            ("to_bgr24", &mut bgr),
+            ("jpeg (incl. bgr24)", &mut jpeg),
+        ] {
+            println!(
+                "{name:<20} p50 {:7.2} ms  p95 {:7.2} ms  max {:7.2} ms",
+                pct(xs, 0.5),
+                pct(xs, 0.95),
+                pct(xs, 1.0)
+            );
+        }
+    }
+}

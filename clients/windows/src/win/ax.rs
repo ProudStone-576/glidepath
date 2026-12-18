@@ -344,10 +344,15 @@ impl Uia {
 }
 
 // ------------------------------------------------------------------ worker
-// Every UI Automation call runs on one worker thread that owns all UIA
-// objects. The session's loop (input, Esc twice, frames) only waits for it
+// Every UI Automation call runs on a worker thread that owns its UIA
+// objects. The session's loop (input, Esc twice, frames) only waits for one
 // up to a limit, so a slow or hung app cannot freeze control; a reply that
 // comes too late is dropped, never applied.
+//
+// Two workers: element reads and the actions that use their live elements
+// run in order on one; focus reads and hit tests, which keep no state, run
+// on the other, so they never wait behind a long element read of an app
+// that just opened.
 
 enum Job {
     Tree {
@@ -401,22 +406,19 @@ impl Done {
     }
 }
 
-/// The session's handle on the UI Automation worker.
-pub struct WinAx {
+/// One worker thread: its jobs in, its replies out.
+struct Worker {
     jobs: Sender<Job>,
     done: Receiver<Done>,
-    next: u64,
-    /// Background reads that finished while a call was waiting.
-    parked: VecDeque<(u32, Result<Vec<AxNode>, String>)>,
 }
 
-impl WinAx {
-    pub fn new(background: bool) -> Result<WinAx, String> {
+impl Worker {
+    fn spawn(name: &str, background: bool) -> Result<Worker, String> {
         let (jobs, inbox) = mpsc::channel::<Job>();
         let (outbox, done) = mpsc::channel::<Done>();
         let (ready_tx, ready) = mpsc::channel::<Result<(), String>>();
         std::thread::Builder::new()
-            .name("glidepath-uia".into())
+            .name(name.into())
             .spawn(move || {
                 // SAFETY: this thread's own COM apartment, before any UIA object.
                 let hr = unsafe {
@@ -476,9 +478,26 @@ impl WinAx {
         ready
             .recv_timeout(Duration::from_secs(10))
             .map_err(|_| "uia: the worker did not start".to_string())??;
+        Ok(Worker { jobs, done })
+    }
+}
+
+/// The session's handle on the UI Automation workers.
+pub struct WinAx {
+    /// Element reads and actions on their elements, in order.
+    reads: Worker,
+    /// Focus reads and hit tests.
+    quick: Worker,
+    next: u64,
+    /// Background reads that finished while a call was waiting.
+    parked: VecDeque<(u32, Result<Vec<AxNode>, String>)>,
+}
+
+impl WinAx {
+    pub fn new(background: bool) -> Result<WinAx, String> {
         Ok(WinAx {
-            jobs,
-            done,
+            reads: Worker::spawn("glidepath-uia", background)?,
+            quick: Worker::spawn("glidepath-uia-quick", background)?,
             next: 0,
             parked: VecDeque::new(),
         })
@@ -487,21 +506,26 @@ impl WinAx {
     fn submit(&mut self, job: impl FnOnce(u64) -> Job) -> Result<u64, String> {
         self.next += 1;
         let id = self.next;
-        self.jobs
-            .send(job(id))
+        let job = job(id);
+        let worker = match job {
+            Job::Tree { .. } | Job::Act { .. } => &self.reads,
+            Job::At { .. } | Job::Focus { .. } => &self.quick,
+        };
+        worker
+            .jobs
+            .send(job)
             .map_err(|_| "uia: the worker stopped".to_string())?;
         Ok(id)
     }
 
-    /// The reply to call `id`, waiting at most `limit`. Background reads that
-    /// finish meanwhile are parked for `poll_tree`; stale replies are dropped.
-    fn wait(&mut self, id: u64, limit: Duration, what: &str) -> Result<Done, String> {
+    /// The reply to call `id` from the quick or the reads queue, waiting at most
+    /// `limit`. Background reads that finish meanwhile are parked for
+    /// `poll_tree`; stale replies are dropped.
+    fn wait(&mut self, quick: bool, id: u64, limit: Duration, what: &str) -> Result<Done, String> {
         let deadline = Instant::now() + limit;
         loop {
-            match self
-                .done
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            {
+            let done = if quick { &self.quick.done } else { &self.reads.done };
+            match done.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
                 Ok(Done::Tree {
                     tag: Some(tag), result, ..
                 }) => self.parked.push_back((tag, result)),
@@ -528,7 +552,7 @@ impl Accessibility for WinAx {
             region,
             frame,
         })?;
-        match self.wait(id, TREE_WAIT, "a read")? {
+        match self.wait(false, id, TREE_WAIT, "a read")? {
             Done::Tree { result, .. } => result,
             _ => Err("uia: mismatched reply".into()),
         }
@@ -541,7 +565,7 @@ impl Accessibility for WinAx {
             element: Box::new(element.clone()),
             action: action.clone(),
         })?;
-        match self.wait(id, ACT_WAIT, "the action")? {
+        match self.wait(false, id, ACT_WAIT, "the action")? {
             Done::Act { result, .. } => result,
             _ => Err("uia: mismatched reply".into()),
         }
@@ -549,7 +573,7 @@ impl Accessibility for WinAx {
 
     fn element_at(&mut self, x: f64, y: f64) -> Option<(u32, [f64; 4])> {
         let id = self.submit(|id| Job::At { id, x, y }).ok()?;
-        match self.wait(id, HIT_WAIT, "a hit test").ok()? {
+        match self.wait(true, id, HIT_WAIT, "a hit test").ok()? {
             Done::At { result, .. } => result,
             _ => None,
         }
@@ -557,7 +581,7 @@ impl Accessibility for WinAx {
 
     fn focused(&mut self) -> Option<Focused> {
         let id = self.submit(|id| Job::Focus { id }).ok()?;
-        match self.wait(id, HIT_WAIT, "a focus read").ok()? {
+        match self.wait(true, id, HIT_WAIT, "a focus read").ok()? {
             Done::Focus { result, .. } => result,
             _ => None,
         }
@@ -575,7 +599,7 @@ impl Accessibility for WinAx {
     }
 
     fn poll_tree(&mut self) -> Option<(u32, Result<Vec<AxNode>, String>)> {
-        while let Ok(d) = self.done.try_recv() {
+        while let Ok(d) = self.reads.done.try_recv() {
             if let Done::Tree {
                 tag: Some(tag), result, ..
             } = d
@@ -584,5 +608,64 @@ impl Accessibility for WinAx {
             }
         }
         self.parked.pop_front()
+    }
+}
+
+#[cfg(test)]
+mod e2e {
+    //! A focus read while a long element read is running. Opt-in (real
+    //! desktop, read only: nothing is clicked or typed):
+    //! GLIDEPATH_WINDOWS_E2E=1, run with --nocapture.
+    use super::*;
+
+    /// The on-screen app whose element read takes longest: that read is the
+    /// one a focus read used to queue behind.
+    fn slowest_app(ax: &mut WinAx, region: [f64; 4], frame: [u32; 2]) -> Option<(TargetBinding, f64)> {
+        let mut pids: Vec<u32> = probe::windows()
+            .iter()
+            .map(|(h, _)| probe::owner_of(probe::hwnd(*h)).0)
+            .collect();
+        pids.sort_unstable();
+        pids.dedup();
+        pids.into_iter()
+            .filter_map(|pid| {
+                let target = TargetBinding {
+                    pid,
+                    start_time: probe::start_time(pid)?,
+                };
+                let t = Instant::now();
+                ax.tree(target, region, frame).ok()?;
+                Some((target, t.elapsed().as_secs_f64() * 1000.0))
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    #[test]
+    fn a_focus_read_does_not_wait_for_an_element_read() {
+        if std::env::var("GLIDEPATH_WINDOWS_E2E").as_deref() != Ok("1") {
+            return;
+        }
+        crate::win::init().unwrap();
+        let mut ax = WinAx::new(false).unwrap();
+        let (region, frame) = ([0.0, 0.0, 1920.0, 1080.0], [1920, 1080]);
+        let (target, tree_ms) = slowest_app(&mut ax, region, frame).expect("no app with an element tree");
+        let mut during = Vec::new();
+        for round in 0..5u32 {
+            assert!(ax.begin_tree(round, target, region, frame));
+            let t = Instant::now();
+            let _ = ax.focused();
+            during.push(t.elapsed().as_secs_f64() * 1000.0);
+            // Let the read finish before the next round.
+            let wait = Instant::now();
+            while ax.poll_tree().is_none() && wait.elapsed() < TREE_WAIT {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        during.sort_by(|a, b| a.total_cmp(b));
+        println!(
+            "element read of pid {}: {tree_ms:.0} ms; focus read during it: {during:.1?} ms",
+            target.pid
+        );
+        assert!(during[2] < 100.0, "focus read waited for the element read: {during:?}");
     }
 }
