@@ -42,6 +42,47 @@ read in it waited behind the element read of the window that had just opened.
 Fixed in 344b450 (next section); the end-to-end run has not been repeated
 since.
 
+## Longer tasks across apps
+
+`GLIDEPATH_BENCH_SET=complex`, 3 rounds per task, Gemini 3.5 Flash-Lite (the
+model the user's app runs), 18 December 2026. Verified as above; the share
+task counts only if a send was asked for and refused (the harness refuses
+every confirmation while WhatsApp is in front). Before = bea9338 brain with
+the 344b450 client; after = 3fd0003 (fixes listed below).
+
+| Task | Verified before → after | Total time before → after | Model turns before → after |
+|---|---|---|---|
+| open youtube in edge and search for tame impala | 0/3 → **3/3** | 37.8, 19.0, 28.8 s → 17.2, 11.2, 22.0 s | 4, 5, 3 → 3, 2, 3 |
+| … and play the first video | 0/3 → 0/3 | 5.0, 15.6, 70.9 s → 33.1, 18.1, 27.0 s | 1, 3, 10 → 5, 3, 4 |
+| … open the first video and share its link on WhatsApp (own chat) | 0/3 → 0/3 | 62.7, 87.9, 38.7 s → 60.7, 59.6, 60.3 s | 7, 10, 6 → 10, 10, 10 (turn limit) |
+
+Model time to first command line: 3.9–4.7 s per turn (p50), 1.4–10.5 s
+range, the same before and after. Gemini bills a fixed ~2,316 tokens per
+screenshot whether it is 1920, 1280 or 960 px wide, and its latency did not
+follow the image size (4 rounds each, `gemini_ttft` probe). Every model turn
+costs about 4 s that no client change removes, so the remaining speed is in
+fewer turns.
+
+What changed between the runs:
+- **Wrong browser** (05d3607): `open "https://..."` went to the default
+  browser (Firefox here) even right after `open "Microsoft Edge"`. A link
+  now opens in the browser in front when it is one Windows lists.
+- **Prompt** (b765db7): search a site by its results address; `open` needs
+  no `wait`. Search now takes one line instead of 3–4 turns.
+- **Skipped waits** (a360b2d): a `wait` right after an app `open` that came
+  back ready is skipped (Gemini still writes `wait 2000` there).
+- **Safety** (67da252, 3fd0003): in the first baseline round the model
+  typed "check this out" and pressed Return in WhatsApp without being asked:
+  one "yes" for Return in the browser's search box was remembered with no
+  app name (whole-screen sessions report none) and covered WhatsApp. Without
+  a known app nothing is remembered now, and in a task that messages or
+  shares every Return asks.
+
+Still failing: on "play the first video" the model clicks filter chips or
+the YouTube logo and then writes `done` (3 of 3 runs ended on the YouTube
+home page). Glidepath takes the model's `done` at its word; checking the
+outcome itself is the next step.
+
 ## Client stages
 
 | Measurement | Before | After | How |

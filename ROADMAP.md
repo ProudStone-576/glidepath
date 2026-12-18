@@ -82,16 +82,23 @@ of an app that had just opened. A full-screen capture itself is 24 ms p50.
    The same fix took session start to first frame (which the app waits
    for before it sends the request) from 387 to 159 ms p50, 756 to 199 ms
    p95.
-2. **Fewer planner turns.** Model time dominates every task the instant
+2. **Done (18 Dec): longer web tasks.** Links open in the browser in
+   front, sites are searched by address, waits after a ready open are
+   skipped: "open youtube in edge and search for tame impala" went from
+   0/3 verified to 3/3 (11–22 s, Gemini 3.5 Flash-Lite).
+   **Next: outcome checks.** The model claims "played the first video"
+   while the YouTube home page is in front (3 of 3 runs); a `done` should be
+   checked against the window title and element table before it counts.
+3. **Fewer planner turns.** Model time dominates every task the instant
    engine cannot run. Plan whole sequences per turn and verify by element
    state instead of a new screenshot when the element table can prove it.
-3. **Outcome verification in the agent.** What the benchmark checks
+4. **Outcome verification in the agent.** What the benchmark checks
    (foreground app, window title, focused element) becomes the agent's own
    check before it reports done.
-4. **WinEvent hooks** for foreground, focus and window changes instead of
+5. **WinEvent hooks** for foreground, focus and window changes instead of
    polling, feeding a revisioned desktop state.
-5. **Live on Windows**: a Live control in the app and a measured Gemini Live
+6. **Live on Windows**: a Live control in the app and a measured Gemini Live
    session.
-6. **Evaluation suite to 100 tasks**, each with a Windows-side outcome check.
-7. **Re-run the end-to-end benchmark** on 344b450, then the model path
+7. **Evaluation suite to 100 tasks**, each with a Windows-side outcome check.
+8. **Re-run the end-to-end benchmark** on 344b450, then the model path
    with a working model quota.
