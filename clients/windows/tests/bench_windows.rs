@@ -8,6 +8,10 @@
 //! [GLIDEPATH_BENCH_RUNS=<folder for the brain's timing logs>]
 //! cargo test --release -p glidepath-windows --test bench_windows -- --nocapture
 //!
+//! GLIDEPATH_BENCH_FIRST_FRAME=1 measures only what a session costs before
+//! its request goes out (connect, handshake, first frame with its focus
+//! report) and sends no task: nothing is clicked, typed or opened.
+//!
 //! Each task gets a fresh session. Processes a task started are closed after
 //! it; windows of apps that were already running are left as they are.
 
@@ -200,6 +204,7 @@ fn benchmark_real_tasks_end_to_end() {
         "app", "run", "first", "total", "steps", "fail", "asks"
     );
     let only = std::env::var("GLIDEPATH_BENCH_ONLY").unwrap_or_default().to_lowercase();
+    let first_frame_only = std::env::var("GLIDEPATH_BENCH_FIRST_FRAME").as_deref() == Ok("1");
     for round in 1..=repeat {
         for Task {
             app,
@@ -239,6 +244,10 @@ fn benchmark_real_tasks_end_to_end() {
             let t_cap = Instant::now();
             assert!(c.capture_once().unwrap(), "{:?}", c.log);
             captures.push(t_cap.elapsed().as_secs_f64() * 1000.0);
+            if first_frame_only {
+                println!("session {session_ms:>6.1} ms  first frame {:>6.1} ms", captures[0]);
+                continue;
+            }
             let t0 = Instant::now();
             c.send_text(task).unwrap();
             let mut first = None;

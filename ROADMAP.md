@@ -79,9 +79,9 @@ of an app that had just opened. A full-screen capture itself is 24 ms p50.
 
 1. **Done (344b450): focus reads off the element-read queue.** 505 ms
    (timed out) → 14 ms while an element read runs.
-   **Next: the first frame.** Each task's client session spends about
-   600 ms opening a capture session before the first frame; instant
-   requests do not need a frame before they act.
+   The same fix took session start to first frame (which the app waits
+   for before it sends the request) from 387 to 159 ms p50, 756 to 199 ms
+   p95.
 2. **Fewer planner turns.** Model time dominates every task the instant
    engine cannot run. Plan whole sequences per turn and verify by element
    state instead of a new screenshot when the element table can prove it.

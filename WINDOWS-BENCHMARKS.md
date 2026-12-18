@@ -49,6 +49,7 @@ since.
 | Focus read while an element read of a just-busy app runs | 505 ms, timed out, no focus reported | 14 ms | e2e `a_focus_read_does_not_wait_for_an_element_read`, median of 5, read only (344b450) |
 | Full-screen capture cycle, 1920×1080 | — | 24 ms p50, 55 ms p95 | e2e `capture_stage_timings`, 40 frames: readback 7 ms, crop 3 ms, JPEG 14 ms (p50) |
 | First frame of a new capture session | 601 ms p50, 692 ms p95 | not re-run | bench `capture_ms`, first sample of each of 100 runs (132–823 ms) |
+| Session start to first frame (the app waits for it before sending the request) | 387 ms p50, 756 ms p95 | 159 ms p50, 199 ms p95 | `GLIDEPATH_BENCH_FIRST_FRAME=1`, 15 fresh sessions each, same brain, no task sent; before = bea9338's UI Automation worker |
 | Capture cycle during a task (capture, focus read, state) | 82 ms p50, 699 ms p95, 1,697 ms max | not re-run | bench `capture_ms`, 335 later samples; a focus read could wait up to 500 ms in it until 344b450 |
 
 ## Brain, local work only
