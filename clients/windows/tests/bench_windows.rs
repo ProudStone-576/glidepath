@@ -420,6 +420,10 @@ fn benchmark_real_tasks_end_to_end() {
                         ended = "stopped";
                         break;
                     }
+                    // A run that cannot start is a setup failure, not a slow task.
+                    Some(BrainEvent::Error(e)) if e.code == "missing_key" => {
+                        panic!("the brain has no API key for {provider}: {}", e.message)
+                    }
                     _ => {}
                 }
                 if first.is_none() && !c.results.is_empty() {
