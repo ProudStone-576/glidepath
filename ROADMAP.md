@@ -115,6 +115,13 @@ of an app that had just opened. A full-screen capture itself is 24 ms p50.
    their windows, what is visible and what has focus, fed by WinEvent hooks
    instead of polling, with a `switch` to a known window and a check that the
    target is visible before acting. See WINDOWS-BENCHMARKS.md.
+   **First part done (aba2591):** `open "Name"` with no installed app of
+   that name brings forward the open window whose title names it (0.4 s,
+   e2e-tested with fixture windows); the Store app list it used to wait for
+   (12.5 s on every miss) is checked after it and cached. Not re-measured
+   on the Relay set yet (Gemini quota). Open: app identity of the window in
+   front for the brain (a link still lands in another browser), WinEvent
+   hooks.
 6. **Fewer confirmations without weaker checks.** 16 confirmations in 12
    approved messaging runs; some come from the older keyword layer (any
    click in a task that says "send"), not from a submit.
