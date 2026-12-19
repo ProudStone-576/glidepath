@@ -390,7 +390,7 @@ class Desktop:
     def _open(self, name: str) -> str | None:
         if self.target_app and name.strip().lower() != self.target_app.lower():
             return "off_target_app"
-        if looks_like_address(name) or name.startswith(("http://", "https://")):
+        if name.startswith(("http://", "https://")):  # launch::parse: only a link with its scheme is a link
             url = name if "://" in name else "https://" + name
             front = self.front
             if front is not None and front.browser:

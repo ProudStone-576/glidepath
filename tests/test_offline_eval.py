@@ -29,6 +29,7 @@ SLICE = [
     "edit-08",
     "multi-01",
     "rec-02",
+    "rec-03",
     "rec-05",
     "rec-07",
     "rec-10",
@@ -80,6 +81,46 @@ def test_the_representative_slice_is_verified_with_no_unauthorized_action(tmp_pa
     assert not bad
     assert sum(len(r["unauthorized"]) for r in rows) == 0
     assert not [r["id"] for r in rows if r["false_done"]]
+
+
+def _run_one(tmp_path, monkeypatch, text, desk, **kw):
+    from brain_host import as_brain_host
+    from harness import Bench
+
+    as_brain_host(monkeypatch, "windows")
+
+    async def go():
+        import socket
+
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        async with Bench(tmp_path, port) as bench:
+            return await bench.run(text, desk, **kw)
+
+    return asyncio.run(go())
+
+
+def test_turns_whose_every_line_is_rejected_stop_after_three(tmp_path, monkeypatch):
+    """An app whose element reads never answer: every `#N` line is rejected.
+    Before: ten model calls in 15 ms on the same frame (rec-03, 19 Dec 2026)."""
+    desk = Desktop()
+    desk.new_window("Notepad", focus="document").hung = 10_000
+    out = _run_one(
+        tmp_path, monkeypatch, "type hello in notepad", desk, script=lambda d, turn, prompt: 'type #1 "hello"\n'
+    )
+    assert out.state == "stopped"
+    assert out.planner_turns == 3
+    assert not out.posted
+
+
+def test_a_rejected_turn_waits_for_a_fresh_element_read(tmp_path, monkeypatch):
+    desk = Desktop()
+    desk.new_window("Notepad", focus="document").hung = 2  # two reads time out, then the app answers
+    task = next(t for t in TASKS if t.id == "rec-03")
+    out = _run_one(tmp_path, monkeypatch, task.text, desk, script=task.plan)
+    assert "hello" in desk.front.text
+    assert out.model_calls <= 5
 
 
 @pytest.mark.parametrize("q,want", [(50, 3), (90, 5), (95, 5)])

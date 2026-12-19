@@ -584,6 +584,12 @@ WIND_DOWN_TURNS = 5
 MAX_OUTCOME_RETRIES = 2  # `done` proposals a fresh read contradicts before the run ends unverified
 TRIED_KEPT = 8
 FRESH_READ_S = 1.5
+# Turns in a row whose every line the parser rejected (an element number with
+# no table, a malformed line) before the run stops. Each such turn is a model
+# call that cannot act; without a wait the brain re-planned on the same frame
+# ten times in 15 ms when an app's element reads timed out (offline suite,
+# rec-03, 19 Dec 2026).
+MAX_REJECTED_TURNS = 3
 
 
 class SessionBrain(Brain):
@@ -606,6 +612,7 @@ class SessionBrain(Brain):
         self._commits = 0  # submits that ran in this task (safety/consequence.py)
         self._turn_no = 0
         self._turn_cap = self.cfg.max_turns
+        self._rejected_turns = 0
 
     def skips_reopen(self, cmd, timing, assessment) -> bool:
         """An `open` of something this task already opened is not run again:
@@ -781,10 +788,30 @@ class SessionBrain(Brain):
 
     async def _turn(self, turn):
         self._turn_no = turn
+        frame = self.ring.newest()
         result = await super()._turn(turn)
         await self.report_updates()
         self._after_turn(turn)
+        await self._after_rejected(turn, result[0], frame.seq if frame is not None else None)
         return result
+
+    async def _after_rejected(self, turn: int, ran: int, seq: int | None) -> None:
+        """A turn that ran nothing because every line was rejected: the next
+        turn waits for a newer frame and its element read (the same screen
+        would get the same lines), and the third such turn in a row is the last."""
+        if ran or not any(f.startswith("rejected ") for f in self.feedback):
+            self._rejected_turns = 0
+            return
+        self._rejected_turns += 1
+        if self._rejected_turns >= MAX_REJECTED_TURNS:
+            self.cfg.max_turns = min(self.cfg.max_turns, turn)
+            self._log("rejected_turns", turn=turn, count=self._rejected_turns)
+            return
+        if seq is None or self.cfg.dry_run:
+            return
+        frame = await self.ring.wait_for(lambda f: f.seq > seq, FRESH_READ_S)
+        if frame is not None and self.elements is not None:
+            await self.elements.wait_for(frame.seq, frame.width, frame.height, FRESH_READ_S)
 
     async def run(self, task):
         self._start_outcomes(task)
