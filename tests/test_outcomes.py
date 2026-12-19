@@ -343,3 +343,26 @@ def test_an_app_the_task_opened_and_saw_ready_counts_as_shown():
     assert o.judge(SessionBrain._with_opened(brain, screen_texts(RESULTS))).kind == "inconclusive"
     brain.executor.opened_ready.append("msedge")
     assert o.judge(SessionBrain._with_opened(brain, screen_texts(RESULTS))).kind == "verified"
+
+
+def test_only_the_app_the_last_open_brought_up_counts():
+    # Measured: Edge was opened, then the YouTube link came up in Firefox.
+    from types import SimpleNamespace
+
+    from glidepath.server.dispatch import SessionBrain
+
+    o = Outcomes([Subgoal("open Edge", [Check("edge")])])
+    o.baseline(screen_texts(HOME))
+    brain = SimpleNamespace(executor=SimpleNamespace(opened_ready=["msedge", "firefox"]))
+    assert o.judge(SessionBrain._with_opened(brain, screen_texts(WATCH))).kind == "failed"
+
+
+def test_a_link_that_came_up_in_another_app_is_named_to_the_planner():
+    from glidepath.server.dispatch import link_landed_elsewhere
+
+    url = "https://www.youtube.com/watch?v=abc"
+    note = link_landed_elsewhere([("Microsoft Edge", "msedge"), (url, "firefox")])
+    assert note and "came up in firefox, not in msedge" in note
+    assert link_landed_elsewhere([("Microsoft Edge", "msedge"), (url, "msedge")]) is None
+    assert link_landed_elsewhere([(url, "firefox")]) is None  # no app opened before it
+    assert link_landed_elsewhere([("Microsoft Edge", "msedge"), ("Notepad", "notepad")]) is None  # not a link

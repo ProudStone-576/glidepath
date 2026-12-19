@@ -17,6 +17,7 @@ from ..brain.loop import STOPPED_BEFORE_SEND, TEXT_ROLES, Brain
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
+from ..open_links import SCHEME
 from ..act.keys import normalize_key
 from ..safety.authority import Grants, binding, expectation
 from ..safety.gate import MODIFIER_KEYS, UNKNOWN_FOCUS, SafetyGate, _unside
@@ -289,9 +290,11 @@ class WireSink(Executor):
         # The brain's stop check (SessionBrain sets it): asked again after the
         # last await before a line is posted.
         self.stopping = lambda: False
-        # Apps `open` brought up and the client saw ready, in this task:
-        # outcome evidence the element table cannot give (no title bars).
+        # Apps `open` brought up and the client saw ready, in this task, in
+        # order (the last is in front): outcome evidence the element table
+        # cannot give (no title bars). `opened_by` pairs each with its line.
         self.opened_ready: list[str] = []
+        self.opened_by: list[tuple[str, str]] = []
 
     async def execute(self, cmd, frame):
         s = self.s
@@ -382,6 +385,7 @@ class WireSink(Executor):
                 result.opened_app = display
                 if observed.get("ready") is True:
                     self.opened_ready.append(display)
+                    self.opened_by.append((cmd.args["text"].strip(), display))
         return result
 
 
@@ -431,6 +435,25 @@ MOVED_HINT = (
     "the screen changed under that point (a window opened, closed or moved), so nothing was clicked. "
     "Look at the new screenshot and plan the step again."
 )
+
+
+def link_landed_elsewhere(opened_by) -> str | None:
+    """When the last `open` was a link and it came up in another app than
+    the one an earlier `open "App"` of this task brought up: what to tell
+    the planner (measured: YouTube opened in Firefox after `open "Microsoft
+    Edge"`, when Edge was not in front)."""
+    if len(opened_by) < 2:
+        return None
+    line, app = opened_by[-1]
+    if not SCHEME.match(line):
+        return None
+    apps = [a for (ln, a) in opened_by[:-1] if not SCHEME.match(ln)]
+    if not apps or apps[-1].lower() == app.lower():
+        return None
+    return (
+        f'open "{line}" came up in {app}, not in {apps[-1]} that this task opened. If the task names an app, '
+        "bring that app to the front and open the link again."
+    )
 
 
 def moved_under(error) -> bool:
@@ -719,6 +742,8 @@ class SessionBrain(Brain):
             if self.gate.last_commit is cmd:
                 self._commits += 1
             self._tried = (self._tried + [cmd.as_written])[-TRIED_KEPT:]
+            if cmd.verb == "open" and (note := link_landed_elsewhere(getattr(self.executor, "opened_by", []))):
+                self.feedback.append(note)
             if cmd.verb in ("type", "el_type"):
                 self._typed_in_task.append(cmd.args["text"])
             if self.recording is not None and timing.extra.get("verdict") in ("allow", "confirm"):
@@ -806,7 +831,9 @@ class SessionBrain(Brain):
         ended unverified on it)."""
         if texts is None:
             return None
-        opened = getattr(self.executor, "opened_ready", [])
+        # Only the app the last open brought up: a link that landed in another
+        # browser leaves the one opened before behind it (measured: Firefox).
+        opened = getattr(self.executor, "opened_ready", [])[-1:]
         return texts + [outcomes.normalize(a) for a in opened]
 
     def _screen_now(self) -> list[str] | None:
