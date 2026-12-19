@@ -170,6 +170,24 @@ def _cannot_submit(el: object) -> bool:
     return isinstance(el, dict) and str(el.get("role") or "") in TEXT_TARGET_ROLES | SELECTING_ROLES
 
 
+# A submit of text already submitted in this task says so in its prompt
+# (measured: an approved message sent twice when the planner retyped it).
+REPEATED = "the same text was already submitted in this task"
+
+
+def commit_digests(cmd: Command, pending: PendingContent, held: Iterable[str] = ()) -> set[str]:
+    """Digests of the content a submit by this line sends: what is pending
+    and the text before the line's own line break."""
+    out = {e.digest for e in pending.entries}
+    if cmd.verb in TEXT_VERBS and not set(held) & {"cmd", "control", "option"}:
+        text = cmd.args["text"]
+        cut = next((i for i, ch in enumerate(text) if ch in LINE_BREAKS), -1)
+        own = _printable(text[:cut]) if cut > 0 else ""
+        if own:
+            out.add(digest(own))
+    return out
+
+
 def commit_reason(
     cmd: Command,
     pending: PendingContent,

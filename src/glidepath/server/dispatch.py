@@ -886,7 +886,12 @@ class SessionBrain(Brain):
     async def _early_done(self):
         o = self.outcomes
         if o is not None and o.checkable and not self._app_check():
-            v = await self._judge(o)
+            # The read the progress check just used, first: the next planner
+            # turn is already streaming, and a wait for a newer read let it
+            # act (measured: a sent message sent again).
+            v = o.judge(self._screen_now())
+            if v.kind != "verified":
+                v = await self._judge(o)
             if v.kind != "inconclusive":
                 # A contradicted check vetoes the decider's early yes; the planner keeps its turn.
                 self._log("outcome_check", verdict=v.kind, detail=v.detail, early=True)

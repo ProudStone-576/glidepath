@@ -80,7 +80,7 @@ from ..decide.base import Answer, Decider, MalformedDecision
 from ..decide.local import BACKS_OUT, LocalDecider, normalize, readings, risky
 from ..platforms import resolve_platform
 from ..types import Frame
-from .consequence import KEY_VERBS, PendingContent, commit_reason, content_added
+from .consequence import REPEATED, KEY_VERBS, PendingContent, commit_digests, commit_reason, content_added
 from .terminal import ask_line
 
 # Running a script straight from the network, however it is spelled:
@@ -654,6 +654,7 @@ class SafetyGate:
         # Every other rule still applies.
         self.dictated = False
         self.last_commit: Command | None = None
+        self.submitted: set[str] = set()  # digests of content submitted in this task
         pc = self.platform != "macos"
         self.confirm_combos = CONFIRM_COMBOS + WINDOWS_CONFIRM_COMBOS if pc else CONFIRM_COMBOS
         self.close_combos = CLOSE_COMBOS + WINDOWS_CLOSE_COMBOS if pc else CLOSE_COMBOS
@@ -1009,6 +1010,8 @@ class SafetyGate:
         commit = (
             None if self.dictated else commit_reason(cmd, self.pending, v.targets, self.held_keys(), self.mouse_held())
         )
+        if commit and commit_digests(cmd, self.pending, self.held_keys()) & self.submitted:
+            commit = f"{commit}; {REPEATED}"
         if commit and v.action != "deny" and not v.commit:
             # Structural, not a word list: content the agent put in is about
             # to be submitted. Asks whatever the score and is never remembered.
@@ -1108,6 +1111,7 @@ class SafetyGate:
         window = self.window()
         if v.commit:
             self.last_commit = cmd  # the brain counts it once the client ran it
+            self.submitted |= commit_digests(cmd, self.pending, self.held_keys())
         if v.commit and cmd.verb in KEY_VERBS:
             self.pending.committed(window)
         else:

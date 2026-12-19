@@ -128,7 +128,7 @@ def address(value):
     return dict(n=1, role="field", title="Address and search bar", value=value, x=10, y=10, w=200, h=20)
 
 
-async def replay(monkeypatch, turns, after_first=None, every_line_changes=False, asked=None):
+async def replay(monkeypatch, turns, after_first=None, every_line_changes=False, asked=None, step_done=1.0):
     """Run a planned task in Background with a planner that writes `turns`
     (and PLAN when asked for checks). `after_first`: the element the screen
     shows once the first line ran. `every_line_changes`: each line ran gets a
@@ -161,7 +161,7 @@ async def replay(monkeypatch, turns, after_first=None, every_line_changes=False,
                 yield line + "\n"
 
     monkeypatch.setattr("glidepath.server.session.get_provider", lambda *_: Planner())
-    monkeypatch.setenv("GLIDEPATH_FAKE_ANSWERS", json.dumps({"risk": 0.1, "step_done": 1.0}))
+    monkeypatch.setenv("GLIDEPATH_FAKE_ANSWERS", json.dumps({"risk": 0.1, "step_done": step_done}))
     ran = []
     async with client(decider="fake") as (ws, s):
         await send(ws, "ax.elements", **payload(address("https://www.youtube.com/")))
@@ -237,3 +237,17 @@ def test_after_an_approved_submit_a_failed_check_never_sends_the_planner_back(mo
     assert any("submits content" in a for a in asked)
     assert final["state"] == "done" and len(prompts) == 1
     assert ran.count("press return") == 1
+
+
+def test_a_second_submit_of_the_same_text_says_so_in_its_prompt(monkeypatch):
+    # Measured on Windows: an approved message was retyped and sent again.
+    import asyncio
+
+    from glidepath.safety.consequence import REPEATED
+
+    turns = [['type #1 "see you at six\\n"'], ['type #1 "see you at six"', "press return"], ['done "sent"']]
+    asked = []
+    asyncio.run(replay(monkeypatch, turns, every_line_changes=True, asked=asked, step_done=0.0))
+    submits = [a for a in asked if "submits content" in a]
+    assert len(submits) == 2
+    assert REPEATED not in submits[0] and REPEATED in submits[1]
