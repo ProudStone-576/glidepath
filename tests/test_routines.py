@@ -133,6 +133,20 @@ def test_save_then_replay_uses_the_current_elements_and_zero_planner_requests(tm
     asyncio.run(run())
 
 
+def test_a_done_the_decider_could_not_judge_offers_no_routine(tmp_path, monkeypatch):
+    # The app's offline decider answers step_done 0.5 (the threshold) without
+    # looking: the run ends done, but a workflow nobody checked is not saved.
+    async def run():
+        async with app(tmp_path, monkeypatch) as client:
+            monkeypatch.setattr("glidepath.server.session.get_decider", lambda *_: FakeDecider({"step_done": 0.5}))
+            planner = FakeProvider(script=['type #1 "Jev"\npress #2\ndone "searched"\n'])
+            monkeypatch.setattr("glidepath.server.session.get_provider", lambda *_: planner)
+            done = await client.ask("search for Jev")
+            assert done["state"] == "done" and "routine" not in done
+
+    asyncio.run(run())
+
+
 def test_changed_label_hands_only_the_remaining_work_to_normal_planning(tmp_path, monkeypatch):
     async def run():
         async with app(tmp_path, monkeypatch) as client:

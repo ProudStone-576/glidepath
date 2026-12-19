@@ -193,6 +193,17 @@ def failure_message(result) -> str:
     return text[:300]
 
 
+# A routine replays its steps later without a model: offered only for a run
+# whose done was checked, not taken on the planner's word. An outcome check
+# gives 1.0; the offline decider's step_done (0.5 to everything) never counts.
+ROUTINE_MIN_VERIFIED = 0.8
+
+
+def verified_enough(result) -> bool:
+    p = getattr(result, "verified_p", None)
+    return isinstance(p, (int, float)) and p >= ROUTINE_MIN_VERIFIED
+
+
 def acting_code(exc: AgentActing) -> str:
     """The error code for a run the acting lock refused (safety/acting.py):
     agent_acting when another run holds it, acting_lock when the lock file
@@ -1063,7 +1074,7 @@ class Session:
             # line); the user answers with a new request. Not a failure.
             if result.status in ("done", "asked"):
                 self.tasks.note(result.summary or result.status, t.id)
-                if getattr(b, "recording", None) is not None:
+                if getattr(b, "recording", None) is not None and verified_enough(result):
                     candidate = b.recording.candidate(result.status)
             else:
                 message = failure_message(result)
