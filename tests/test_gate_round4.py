@@ -20,6 +20,11 @@ from test_gate_round3 import DELETE, FIELD, REPORT, SEARCH, el, lag, run
 UNKNOWN = "(the focused element is unknown)"
 
 
+def before_commit(asked):
+    """Prompts without what a commit would submit (safety/consequence.py adds it)."""
+    return [a.split(": submits content")[0] for a in asked]
+
+
 # ------------------------------------------------ N1: a typed Tab drops the planned focus
 @pytest.mark.parametrize(
     "script, asked_line",
@@ -31,7 +36,7 @@ UNKNOWN = "(the focused element is unknown)"
 )
 def test_a_typed_tab_then_a_press_asks(monkeypatch, script, asked_line):
     ran, asked = run(monkeypatch, [SEARCH, DELETE], [script])
-    assert asked == [f"{asked_line} {UNKNOWN}"], asked
+    assert before_commit(asked) == [f"{asked_line} {UNKNOWN}"], asked
     assert asked_line not in ran
 
 
@@ -40,7 +45,7 @@ def test_a_typed_tab_then_return_in_the_next_turn_asks_with_no_focus_report(monk
     ran, asked = run(
         monkeypatch, [SEARCH, DELETE], ['type #3 "Jev\\t"\n', 'press return\ndone "x"\n'], step_done=0.0, delay_s=0.05
     )
-    assert asked == [f"press return {UNKNOWN}"] and "press return" not in ran
+    assert before_commit(asked) == [f"press return {UNKNOWN}"] and "press return" not in ran
 
 
 def test_typing_without_a_tab_keeps_the_field_in_focus(monkeypatch):
@@ -89,7 +94,7 @@ def test_a_report_naming_a_command_never_sent_is_ignored(monkeypatch):
     lag(monkeypatch)
     forged = dict(FIELD, after_cmd="c_999999999999")
     ran, asked = run(monkeypatch, [SEARCH], ['press return\ndone "x"\n'], focus=forged)
-    assert asked == [f"press return {UNKNOWN}"] and "press return" not in ran
+    assert before_commit(asked) == [f"press return {UNKNOWN}"] and "press return" not in ran
 
 
 def test_a_report_naming_no_command_yet_counts(monkeypatch):
@@ -103,7 +108,11 @@ def test_a_report_naming_no_command_yet_counts(monkeypatch):
 def test_a_click_on_a_rust_text_field_names_the_focus(monkeypatch, role):
     name = el(3, role, "Name", 2, 50, w=60)
     ran, asked = run(monkeypatch, [name], ['click 10 54\ntype "Bob Smith"\npress return\ndone "x"\n'])
-    assert asked == [] and "press return" in ran and 'type "Bob Smith"' in ran
+    # The click names the focus: the prompt says where the typed text goes.
+    # Windows and Linux report every text box as "field" or "combobox", so
+    # Return after typed text is a commit there and asks (safety/consequence.py).
+    assert asked == [f'press return: submits content typed or pasted in this task: "Bob Smith" via {role} "Name"']
+    assert 'type "Bob Smith"' in ran and "press return" not in ran
 
 
 # ------------------------------------------------ "orders"

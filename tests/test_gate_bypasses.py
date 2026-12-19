@@ -126,9 +126,12 @@ def test_return_on_the_focused_send_button_asks(monkeypatch):
     assert asked == ['press return (button "Send")'] and "press return" not in ran
 
 
-def test_return_in_a_search_field_still_runs(monkeypatch):
+def test_return_after_typing_in_a_text_field_asks(monkeypatch):
+    # A text field may be a search box or a chat box: Return after typed text
+    # is a commit (safety/consequence.py). Only a platform-reported search
+    # field runs without asking (tests/test_gate_focus_holds.py).
     ran, asked = run(monkeypatch, [FIELD, SEND], 'type #1 "Jev"\npress return\ndone "searched"\n')
-    assert asked == [] and "press return" in ran
+    assert [a.split(":")[0] for a in asked] == ["press return"] and "press return" not in ran
 
 
 @pytest.mark.parametrize(

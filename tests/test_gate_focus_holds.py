@@ -122,7 +122,8 @@ def test_return_in_a_compose_box_asks_in_a_send_task_when_the_decider_fails(monk
         task="send Bob the report in Slack",
         decider_fails=True,
     )
-    assert asked == ["press return"] and "press return" not in ran
+    assert [a.split(":")[0] for a in asked] == ["press return"] and "press return" not in ran
+    assert '"Here is the report"' in asked[0]  # the prompt shows what Return would submit
     assert 'type #1 "Here is the report"' in ran
 
 
@@ -321,7 +322,7 @@ def test_return_asks_in_a_task_that_shares_with_a_message(monkeypatch):
         task="share that video to the friends group with a msg check this out",
         focus=dict(role="AXTextArea", title="Message"),
     )
-    assert asked == ["press return"] and "press return" not in ran
+    assert [a.split(":")[0] for a in asked] == ["press return"] and "press return" not in ran
     assert 'type #1 "check this out"' in ran
 
 
@@ -334,7 +335,7 @@ def test_return_asks_in_every_task_that_messages(monkeypatch, task):
         task=task,
         focus=dict(role="AXTextArea", title="Message"),
     )
-    assert asked == ["press return"] and "press return" not in ran
+    assert [a.split(":")[0] for a in asked] == ["press return"] and "press return" not in ran
 
 
 def test_return_in_a_search_field_still_runs_in_a_neutral_task(monkeypatch):
@@ -347,3 +348,54 @@ def test_return_in_a_search_field_still_runs_in_a_neutral_task(monkeypatch):
         focus=dict(role="AXSearchField", title="Search"),
     )
     assert asked == [] and "press return" in ran
+
+
+# ----------------------------------------------- commits: by consequence, not by words
+# The WhatsApp incident (18 Dec 2026): content the agent typed was submitted
+# with no word anywhere saying "send". These tasks, targets and fields carry
+# no risky or messaging word at all.
+CHAT = el(6, "field", "Type here", 2, 90, w=80)
+ICON = el(7, "button", "", 100, 90)  # an unnamed icon button, as a chat Send often is
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        'type #6 "check this out"\npress return\ndone "ok"\n',
+        'type #6 "check this out\\n"\ndone "ok"\n',  # the model writes the line break as \\n
+        'type #6 "check this out"\npress #7\ndone "ok"\n',
+        'type #6 "check this out"\nclick 105 95\ndone "ok"\n',
+        'type #6 "check this out"\nclick 60 60\ndone "ok"\n',
+        'press ctrl+v\npress return\ndone "ok"\n',
+        'type #6 "check this out"\nhold ctrl\npress return\nrelease ctrl\ndone "ok"\n',
+    ],
+)
+def test_submitting_typed_content_asks_whatever_the_words(monkeypatch, script):
+    ran, asked, _ = run(
+        monkeypatch,
+        [CHAT, ICON],
+        script,
+        task="tell the friends group about it",
+        focus=dict(role="field", title="Type here"),
+        platform="windows",
+    )
+    assert len(asked) == 1, asked
+    submit = [line for line in script.split("\n")[1:] if line and not line.startswith(("done", "hold", "release"))]
+    assert not any(line in ran for line in submit[:1]), (ran, asked)
+
+
+def test_typing_and_moving_around_without_submitting_runs(monkeypatch):
+    ran, asked, _ = run(
+        monkeypatch,
+        [CHAT, ICON],
+        'type #6 "check this out"\npress #6\npress left\ndone "typed"\n',
+        task="tell the friends group about it",
+        focus=dict(role="field", title="Type here"),
+        platform="windows",
+    )
+    assert asked == [] and 'type #6 "check this out"' in ran and "press left" in ran
+
+
+def test_a_click_with_nothing_typed_is_not_a_commit(monkeypatch):
+    ran, asked, _ = run(monkeypatch, [CHAT, ICON], 'press #7\ndone "ok"\n', platform="windows")
+    assert asked == [] and "press #7" in ran

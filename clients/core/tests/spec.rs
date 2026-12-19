@@ -158,6 +158,7 @@ fn client_payloads_fit_the_spec() {
             frontmost_app: None,
             pointer: Point { x: 1.0, y: 2.0 },
             drive_consent: Some(false),
+            front: Some("3f2a9c0d1e4b5a67".into()),
             ax_focus: Some(AxFocus {
                 role: "field".into(),
                 title: "Search".into(),

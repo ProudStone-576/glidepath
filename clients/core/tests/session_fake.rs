@@ -1449,3 +1449,55 @@ fn a_wait_right_after_a_ready_open_is_skipped() {
         "only the line right after the open: {took:?}"
     );
 }
+
+#[test]
+fn an_approved_line_runs_only_in_the_window_it_was_approved_in() {
+    // The WhatsApp incident (18 Dec 2026): a yes given for one window must
+    // not post input into another. The brain sends the window token from
+    // client.state with each approved line; the client checks it last.
+    let (client_end, brain_end) = mem_pair();
+    let (backends, h) = fakes::backends(None);
+    *h.foreground.borrow_mut() = Some(TargetBinding { pid: 10, start_time: 1 });
+    let mut cfg = ClientConfig::new("glidepath-test/0.1");
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "glidepath/0.2"}));
+    let mut c = Client::new(cfg, client_end, backends);
+    c.start(Duration::from_secs(1)).unwrap();
+    brain.expect("session.create");
+    assert!(c.capture_once().unwrap());
+    let state = brain.state();
+    while !brain.idle() {}
+    let front = state["front"].as_str().expect("a front token").to_string();
+    assert_eq!(front.len(), 16, "opaque: {front}");
+    assert!(!front.contains("10"), "no pid in the token: {front}");
+
+    let send = |c: &mut Client<MemTransport>, brain: &mut Brain, id: &str, expect: Value| {
+        let mut one = cmd(id, "press return");
+        one["expect"] = expect;
+        brain.say("computer.commands", json!({ "cmds": [one] }));
+        let before = c.results.len();
+        while c.results.len() == before {
+            c.pump(Duration::from_secs(5)).unwrap();
+        }
+        c.results.last().unwrap().clone()
+    };
+    let posted = h.posted.borrow().len();
+    let same = send(&mut c, &mut brain, "c1", json!({ "front": front }));
+    assert!(same.ok, "{same:?}");
+    assert!(
+        h.posted.borrow().len() > posted,
+        "the approved window is in front: it runs"
+    );
+
+    *h.foreground.borrow_mut() = Some(TargetBinding { pid: 11, start_time: 1 });
+    let posted = h.posted.borrow().len();
+    let other = send(&mut c, &mut brain, "c2", json!({ "front": front }));
+    assert!(!other.ok);
+    assert!(
+        other.error.as_deref().unwrap_or("").starts_with("context_changed"),
+        "{other:?}"
+    );
+    assert_eq!(h.posted.borrow().len(), posted, "nothing posted in another window");
+}

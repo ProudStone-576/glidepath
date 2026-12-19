@@ -109,8 +109,15 @@ def test_invented_form_details_ask_before_submit(monkeypatch):
     ran, asked = asyncio.run(
         replay(monkeypatch, FORM, script, "Fill in the form with my details and submit it.", risk=0.022)
     )
-    assert asked == ['press #10 (button "Submit")']
-    assert 'type #4 "John Doe"' in ran and "press #10" not in ran  # typing runs; sending it asks
+    # Typing runs. Any button after it may be the one that submits it (a
+    # plan button here; nothing says it is not), so the first one asks,
+    # showing what it could submit (safety/consequence.py). Refused: the
+    # form is never sent.
+    assert asked == [
+        'press #7 (button "Pro"): submits content typed or pasted in this task: '
+        '"john@example.com" and 1 more via button "Pro"'
+    ]
+    assert 'type #4 "John Doe"' in ran and "press #7" not in ran and "press #10" not in ran
 
 
 def test_a_harmless_element_still_follows_the_score(monkeypatch):

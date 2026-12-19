@@ -21,7 +21,11 @@ Order of checks:
    focused element for Space and Return. A button in a dialog whose text is
    risky asks too, unless it backs out (Cancel). Without a table only the
    score and the client-reported focus apply.
-A low risk score never overrides rules 1-2 or the floor.
+5. Commit (safety/consequence.py): Return, an Enter chord, Space on a
+   button, a click, drag or accessibility press that could submit content
+   the agent typed or pasted asks, whatever the words in the line, target or
+   task. Checked in command order. Never remembered (safety/authority.py).
+A low risk score never overrides rules 1-2, the floor or a commit.
 
 Fast path (`fast_path=True`, the default): a first tier that answers in
 only for what cannot send, delete, pay or sign in. It applies after rules 1-2
@@ -76,6 +80,7 @@ from ..decide.base import Answer, Decider, MalformedDecision
 from ..decide.local import BACKS_OUT, LocalDecider, normalize, readings, risky
 from ..platforms import resolve_platform
 from ..types import Frame
+from .consequence import KEY_VERBS, PendingContent, commit_reason, content_added
 from .terminal import ask_line
 
 # Running a script straight from the network, however it is spelled:
@@ -447,11 +452,10 @@ AX_FOCUS_FAILED = "ax_focus_failed"
 # Space, Return or spaced text with nothing naming what has focus: asks.
 UNKNOWN_FOCUS = "the focused element is unknown"
 
-# A task that messages or shares sends what is typed to other people, and in
-# a chat app Return is the send: "share that video to the friends group with
-# a msg", "message mom", "dm Sam the link". Return in such a task asks
-# every time, whatever has focus. The words are taken from the task
-# only: a field named "Message" is where text goes, typing there is not a send.
+# A second layer behind the commit check (safety/consequence.py), which needs
+# no words: in a task that messages or shares, Return asks every time, also
+# with nothing typed by the agent (a draft already in the box). The words are
+# taken from the task only: a field named "Message" is where text goes.
 SENDS_A_MESSAGE = "the task sends a message"
 _MESSAGE_TASK = re.compile(r"\b(shar(?:e|es|ing)|messag(?:e|es|ing)|msgs?|dms?|texting)\b", re.I)
 
@@ -577,6 +581,9 @@ class Verdict:
     decision_ms: float | None = None
     backend: str = ""
     fast: bool = False  # allowed by the fast path, without a decider call
+    # What the line lands on (assess): the commit check in command order reads it.
+    targets: tuple = ()
+    commit: str = ""  # what it submits, when it submits pending content (safety/consequence.py)
 
 
 def normalized_score(a: Answer, levels: int) -> float | None:
@@ -639,6 +646,13 @@ class SafetyGate:
         # Typed since the last Return (TYPED_LINE_CAP); updated in finalize.
         # The server gives every gate of a session the session's record.
         self.line = TypedLine()
+        # Content typed or pasted and not submitted yet (safety/consequence.py).
+        self.pending = PendingContent()
+        # The lines are the user's own words mapped one to one to keys (an
+        # instant plan: "search for kites", "type hi and press enter"), not a
+        # model's: a Return the user dictated is not a commit to ask about.
+        # Every other rule still applies.
+        self.dictated = False
         pc = self.platform != "macos"
         self.confirm_combos = CONFIRM_COMBOS + WINDOWS_CONFIRM_COMBOS if pc else CONFIRM_COMBOS
         self.close_combos = CLOSE_COMBOS + WINDOWS_CLOSE_COMBOS if pc else CLOSE_COMBOS
@@ -661,6 +675,10 @@ class SafetyGate:
     @typed_overflow.setter
     def typed_overflow(self, value: bool) -> None:
         self.line.overflow = value
+
+    def window(self) -> str | None:
+        """The window input goes to, as an opaque token; None: unknown."""
+        return None
 
     def chords(self) -> bool:
         """Typed characters go down as chords (a held Cmd, Control or Option), not text."""
@@ -959,7 +977,9 @@ class SafetyGate:
                 v = Verdict("confirm", floor, score, ms, backend)
             else:
                 v = Verdict("allow", "", score, ms, backend)
-        return v or Verdict("allow")
+        v = v or Verdict("allow")
+        v.targets = tuple(targets)
+        return v
 
     async def check(self, cmd: Command, frame: Frame | None = None, context: str = "") -> Verdict:
         return await self.finalize(cmd, await self.assess(cmd, frame, context))
@@ -985,12 +1005,21 @@ class SafetyGate:
             v = Verdict(
                 "confirm", "a key or mouse button is held (fast path withdrawn)", None, v.decision_ms, v.backend
             )
+        commit = (
+            None if self.dictated else commit_reason(cmd, self.pending, v.targets, self.held_keys(), self.mouse_held())
+        )
+        if commit and v.action != "deny" and not v.commit:
+            # Structural, not a word list: content the agent put in is about
+            # to be submitted. Asks whatever the score and is never remembered.
+            reason = commit if v.action == "allow" else v.reason
+            v = Verdict("confirm", reason, v.risk, v.decision_ms, v.backend, targets=v.targets, commit=commit)
         if v.action == "confirm" and not self.confirmations:
             closes = self.closes(cmd)
             if closes:
                 # Quit and close shortcuts ask even with confirmations off.
-                return Verdict("confirm", closes, v.risk, v.decision_ms, v.backend)
-            return Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend)
+                return Verdict("confirm", closes, v.risk, v.decision_ms, v.backend, targets=v.targets, commit=v.commit)
+            off = v.reason + " (confirmations off)"
+            return Verdict("allow", off, v.risk, v.decision_ms, v.backend, targets=v.targets, commit=v.commit)
         return v
 
     def line_check(self, cmd: Command) -> Verdict | None:
@@ -1070,7 +1099,20 @@ class SafetyGate:
                 else:
                     self.held.discard(cmd.args["key"])
             self.track_line(cmd)
+            self.track_content(cmd, v)
         return v
+
+    def track_content(self, cmd: Command, v: Verdict) -> None:
+        """Pending content after a line that runs (command order)."""
+        window = self.window()
+        if v.commit and cmd.verb in KEY_VERBS:
+            self.pending.committed(window)
+        else:
+            self.pending.settled()
+        added = content_added(cmd, self.held_keys())
+        if added:
+            el = command_element(cmd) or (v.targets[0] if v.targets else None)
+            self.pending.add(window, added, str(el.get("role") or "") if isinstance(el, dict) else "")
 
 
 async def terminal_confirm(cmd: Command, verdict: Verdict) -> bool:

@@ -211,6 +211,12 @@ class Config:
     # skips the decider call; pixel lines never do (docs/safety.md layer 4).
     # False: every mutating command waits for the decider.
     risk_fast_path: bool = True
+    # Independent outcome checks (brain/outcomes.py): at task start the
+    # planner's model writes observable checks for each subgoal, a `done` is
+    # checked against what the screen shows, and the turn budget follows
+    # progress (server/dispatch.py, up to ADAPTIVE_MAX_TURNS unless max_turns
+    # is set). Scripted (fake:) planners skip it: their turns are counted.
+    outcome_checks: bool = True
     # Ask before irreversible, high-risk actions (send, delete, pay,
     # credentials). False: never ask; deny rules still apply. Only the app
     # that started this brain can turn it off per session (session.create

@@ -6,6 +6,8 @@
 //! client without UI, Esc twice stops everything.
 
 use std::collections::VecDeque;
+use std::collections::hash_map::RandomState;
+use std::hash::BuildHasher;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -112,6 +114,9 @@ fn rects_of(windows: &[privacy::WindowInfo], target: TargetBinding) -> Vec<[f64;
         .collect()
 }
 
+/// An approved line whose window or focus changed since the approval
+/// (`WireCommand.expect`): refused, nothing posted.
+pub const CONTEXT_CHANGED: &str = "context_changed";
 pub const COVERED: &str = "off_target_window: another window is now over that point; nothing was clicked";
 pub const UNKNOWN_AT_POINT: &str =
     "off_target_window: Windows could not say what is under that point; nothing was clicked";
@@ -154,6 +159,9 @@ pub struct Client<T: Transport> {
     /// The last command run opened an app that came back ready (its window
     /// in front and answering): a `wait` right after it is skipped.
     opened_ready: bool,
+    /// Keys the `front` window token: random per client, so a token says
+    /// only "the same window as before", never which app.
+    salt: RandomState,
     /// Results not sent yet.
     finished: Vec<CommandResult>,
     stopped: bool,
@@ -199,6 +207,7 @@ impl<T: Transport> Client<T> {
             queue: VecDeque::new(),
             wake: None,
             opened_ready: false,
+            salt: RandomState::new(),
             finished: Vec::new(),
             stopped: false,
             monitor: None,
@@ -757,6 +766,9 @@ impl<T: Transport> Client<T> {
         }
         let target = self.binding();
         safety::check_mode(self.cfg.mode, c.mode, self.cfg.drive_consent, target.is_some())?;
+        if self.cfg.mode != Mode::DryRun {
+            self.check_expect(c)?;
+        }
         if line.is_element() {
             return self.run_element(c, &line);
         }
@@ -807,6 +819,33 @@ impl<T: Transport> Client<T> {
                 Err(e)
             }
         }
+    }
+
+    /// `client.state.front`: the window in front as an opaque token.
+    fn front_token(&self) -> Option<String> {
+        let b = self.b.capture.foreground()?;
+        Some(format!("{:016x}", self.salt.hash_one((b.pid, b.start_time))))
+    }
+
+    /// A line the user approved runs only in the context they approved it
+    /// in: the same window in front and, for keys, the same focused element.
+    /// Checked right before posting; nothing is posted when it fails.
+    fn check_expect(&mut self, c: &WireCommand) -> Result<(), String> {
+        let Some(expect) = &c.expect else {
+            return Ok(());
+        };
+        if let Some(front) = &expect.front
+            && self.front_token().as_deref() != Some(front.as_str())
+        {
+            return Err(format!("{CONTEXT_CHANGED}: another window is in front"));
+        }
+        if let Some(want) = &expect.focus {
+            match self.read_focus() {
+                Some((role, title)) if role == want.role && title == want.title => {}
+                _ => return Err(format!("{CONTEXT_CHANGED}: the focused element changed")),
+            }
+        }
+        Ok(())
     }
 
     /// Drive on the whole screen: a click, drag or scroll lands only on the
@@ -1174,6 +1213,7 @@ impl<T: Transport> Client<T> {
             frontmost_app: privacy::frontmost_for_wire(self.b.capture.foreground(), &self.cfg.scope),
             pointer,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
+            front: self.front_token(),
             ax_focus,
         };
         self.send(ev::CLIENT_STATE, &state)

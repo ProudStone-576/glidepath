@@ -57,6 +57,11 @@ on one side and not here fails the tests.
   that draws clears its drawings on one Esc and says so (`draw.event` cleared).
 - Drawings never post input and are never drawn over a password field.
 - A client without UI denies every `confirm.request`.
+- `client.state.front` is an opaque token for the foreground window, salted
+  per client session (never a name or pid). A command that carries `expect`
+  runs only if the foreground token and, when given, the focused element's
+  role and title still match; otherwise the client refuses it with an error
+  starting `context_changed` and posts nothing.
 - The brain listens on loopback only unless the user opts into a remote brain.
 
 ## Saved routines

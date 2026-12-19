@@ -31,7 +31,16 @@ Glidepath.exe (C# WPF)  ──spawns──▶  brain (Python: planner, instant e
 - **Safety gate** (`src/glidepath/safety/gate.py`): deny rules, floors for
   sends, deletes, closes, credentials and unknown focus, a risk scorer, and
   the mode gate on the client. Every path (instant, planner, Live, MCP) goes
-  through it.
+  through it. Behind it, `safety/consequence.py` asks before any action that
+  could submit text the agent typed or pasted (structure, not words), and
+  `safety/authority.py` binds a yes to the window, and the client re-checks
+  that window and focus before the line runs.
+- **Outcome checks** (`src/glidepath/brain/outcomes.py`): one text-only model
+  call at task start writes each subgoal's observable check (address,
+  title, label); `done` is judged against the element table without a model:
+  verified, failed (the planner is told what is missing) or inconclusive
+  (the step_done decider answers, as before). The turn budget grows as
+  subgoals are met (cap 24) and winds down after turns without progress.
 
 ## Gap matrix
 
@@ -44,8 +53,11 @@ Glidepath.exe (C# WPF)  ──spawns──▶  brain (Python: planner, instant e
 | Keyboard focus reports to the gate | Verified | Bench logs: focus role after Ctrl+L, 17 Dec |
 | Never type into a non-text target from an instant plan | Verified | Chrome profile picker detected, task handed to the planner |
 | Recovery: failed instant step → planner, slow element read retried, reopen guarded | Implemented with tests | `tests/test_instant.py`, `tests/test_reopen.py`, `tests/test_background_recovery.py` |
-| Per-task approval memory for low-stakes prompts | Implemented with tests | `tests/test_approval_memory.py` |
-| Independent outcome check | Benchmark only | `bench_windows.rs` checks the foreground app and title; the agent itself still trusts the planner's `done` plus the step_done decider |
+| Per-task approval memory for low-stakes prompts | Implemented with tests; bound to one window | `tests/test_approval_memory.py` |
+| Consequence-based send confirmation (no keyword needed) | Implemented with tests, Windows benchmark pending | `tests/test_consequence.py`, `tests/test_gate_focus_holds.py`, Relay set in `bench_windows.rs` |
+| Approved line refused if its window or focus changed | Implemented with tests | `clients/core/tests/session_fake.rs` |
+| Independent outcome check | Implemented with tests, Windows benchmark pending | `tests/test_outcomes.py`; the Windows app's decider answers step_done 0.5, so before this every `done` passed |
+| Bounded adaptive turn budget, no-progress detection | Implemented with tests, not benchmarked | `server/dispatch.py`, `tests/test_outcomes.py` |
 | Element grounding (numbered UI Automation elements) | Verified | Element tables in every frame; `#N` commands |
 | Visual grounding model | Implemented (Dexter pointer lane), not verified on Windows | `src/glidepath/point/` |
 | Native real-time voice (Gemini Live, OpenAI Realtime) | Implemented, not verified on Windows | Needs a Live session from the app; the Windows app has no Live control yet |
@@ -86,15 +98,15 @@ of an app that had just opened. A full-screen capture itself is 24 ms p50.
    front, sites are searched by address, waits after a ready open are
    skipped: "open youtube in edge and search for tame impala" went from
    0/3 verified to 3/3 (11–22 s, Gemini 3.5 Flash-Lite).
-   **Next: outcome checks.** The model claims "played the first video"
-   while the YouTube home page is in front (3 of 3 runs); a `done` should be
-   checked against the window title and element table before it counts.
+   The model claimed "played the first video" while the YouTube home page
+   was in front (3 of 3 runs). **Implemented 19 Dec, benchmark pending:**
+   outcome checks (`brain/outcomes.py`).
 3. **Fewer planner turns.** Model time dominates every task the instant
    engine cannot run. Plan whole sequences per turn and verify by element
    state instead of a new screenshot when the element table can prove it.
-4. **Outcome verification in the agent.** What the benchmark checks
-   (foreground app, window title, focused element) becomes the agent's own
-   check before it reports done.
+4. **Outcome verification in the agent.** Implemented (above); open:
+   measure verified success and false completion on the Windows set, and
+   save routines only after a verified outcome.
 5. **WinEvent hooks** for foreground, focus and window changes instead of
    polling, feeding a revisioned desktop state.
 6. **Live on Windows**: a Live control in the app and a measured Gemini Live

@@ -1,0 +1,213 @@
+"""What an action does, judged by its effect, not by the words around it.
+
+The WhatsApp incident (18 December 2026): the model typed "check this out"
+into a chat and pressed Return. Nothing in the line, the target or the task
+said "send", so no keyword rule asked. What made it consequential is
+structural: content the agent put into the app was about to be submitted.
+
+Content enters an app by typing (`type`, `type #N`) or pasting (Ctrl+V,
+Cmd+V, Shift+Insert). Until something submits it, it is pending. These can
+submit it, whatever the app, target or task:
+
+- Return or an Enter chord (Ctrl+Enter, Ctrl+M, Ctrl+J), pressed, held or
+  typed as a line break;
+- Space pressed on something that is not a text field;
+- a click, double click, drag, mouse button release or accessibility press
+  on something that is not a text field (a Send button with no name, an
+  icon, a pixel with nothing known under it).
+
+Each of those, with content pending, is a commit and always asks. The
+approval covers that one action (safety/authority.py). Unknown fails closed:
+a target or focus the brain cannot name counts as not a text field. The one
+exception is a field the platform itself reports as a search field
+(AXSearchField): Return there runs a search, not a send. Windows and Linux
+report every text box as "field", so there Return after typed text asks.
+Return submits what the focused element holds, so with focus on a search
+field it is a search even when text is pending elsewhere; a click or Space
+on a button is not limited that way.
+
+Pending content is kept per window (the client's opaque `front` token),
+for the whole session, and is cleared only after a commit in that window
+ran. Content recorded under a window that turns out to be stale stays
+pending: more prompts, never fewer.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import unicodedata
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+
+from ..commands import Command, command_element, element_describe
+
+# Roles that take text: a press or click there moves the caret, it submits
+# nothing. Not "document": Windows reports a whole web page as one, and an
+# unlabeled Send icon in it hit-tests to the page.
+TEXT_TARGET_ROLES = frozenset({"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "field", "combobox"})
+# Controls whose activation only selects or toggles, by platform contract: a
+# click there changes a setting or a selection and submits nothing. Buttons,
+# links, menu items and anything unknown can submit and are not here.
+SELECTING_ROLES = frozenset(
+    {"checkbox", "radio", "tab", "slider", "row", "cell"}
+    | {"AXCheckBox", "AXRadioButton", "AXTab", "AXSlider", "AXRow", "AXCell", "AXIncrementor", "AXDisclosureTriangle"}
+)
+KEY_VERBS = frozenset({"press", "hold", "type", "el_type"})
+SEARCH_ROLES = frozenset({"AXSearchField"})
+PASTE_CHORDS = ({"control", "v"}, {"cmd", "v"}, {"shift", "insert"})
+ENTER_CHORDS = ({"control", "m"}, {"control", "j"})
+POINTER_VERBS = frozenset({"click", "double", "drag", "el_press"})
+TEXT_VERBS = frozenset({"type", "el_type"})
+LINE_BREAKS = frozenset("\n\r\x03\x0b\x0c\x1c\x1d\x1e\x85  ")
+PASTED = "[pasted from the clipboard]"
+PENDING_CAP = 32
+PREVIEW_CHARS = 60
+
+COMMIT = "submits content typed or pasted in this task"
+
+
+@dataclass
+class Entry:
+    window: str | None
+    role: str
+    preview: str
+    digest: str
+    chars: int
+
+
+def digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+
+
+class PendingContent:
+    """Content put into apps and not submitted yet, by window. One record
+    per session, like the typed line: a task can type and the next submit."""
+
+    def __init__(self) -> None:
+        self.entries: list[Entry] = []
+        self.overflow = False
+        self._removed: list[Entry] = []
+        self._overflowed = False
+
+    def add(self, window: str | None, text: str, role: str = "") -> None:
+        if not text:
+            return
+        self.entries.append(Entry(window, role, text[:PREVIEW_CHARS], digest(text), len(text)))
+        if len(self.entries) > PENDING_CAP:
+            self.entries = self.entries[-PENDING_CAP:]
+            self.overflow = True  # some content is no longer listed: every commit check counts it
+
+    def pending(self) -> bool:
+        return bool(self.entries) or self.overflow
+
+    def committed(self, window: str | None) -> None:
+        """A Return or Enter in `window` was allowed: what was typed there is
+        gone. A click is not known to have submitted anything (it may have
+        hit another button), so it clears nothing and the next one asks too.
+        Unknown windows clear nothing but their own unknown-window entries."""
+        self._removed = [e for e in self.entries if e.window == window]
+        self._overflowed = self.overflow
+        self.entries = [e for e in self.entries if e.window != window]
+        if not self.entries:
+            self.overflow = False
+
+    def settled(self) -> None:
+        """A line that is not a commit ran: an earlier commit can no longer be undone."""
+        self._removed, self._overflowed = [], False
+
+    def not_run(self) -> None:
+        """The commit allowed last did not run (refused or failed at the
+        client): the content is still there."""
+        self.entries = self._removed + self.entries
+        self.overflow = self.overflow or self._overflowed
+        self._removed, self._overflowed = [], False
+
+    def describe(self) -> str:
+        if self.overflow:
+            return "more typed text than the brain keeps track of"
+        newest = self.entries[-1]
+        more = f" and {len(self.entries) - 1} more" if len(self.entries) > 1 else ""
+        text = newest.preview + ("..." if newest.chars > len(newest.preview) else "")
+        return f'"{text}"{more}'
+
+    def fingerprint(self) -> str:
+        return digest("|".join(e.digest for e in self.entries) + ("+" if self.overflow else ""))
+
+
+def _printable(text: str) -> str:
+    """Typed text without control keys (Tab, Escape, Backspace move or erase;
+    they put nothing in)."""
+    return "".join(ch for ch in text if unicodedata.category(ch) != "Cc")
+
+
+def _keys(cmd: Command, held: Iterable[str]) -> set[str]:
+    if cmd.verb == "press":
+        return set(cmd.args["keys"]) | set(held)
+    if cmd.verb == "hold" and cmd.args.get("key") != "mouse":
+        return {cmd.args["key"]} | set(held)
+    return set()
+
+
+def content_added(cmd: Command, held: Iterable[str] = ()) -> str | None:
+    """The content this line puts into the focused app, or None."""
+    held = set(held)
+    if cmd.verb in TEXT_VERBS:
+        if held & {"cmd", "control", "option"}:
+            # Under a held modifier each character is a chord: v under control pastes.
+            return PASTED if any(ch.lower() == "v" for ch in cmd.args["text"]) and held & {"control", "cmd"} else None
+        # What a line break submits is checked by commit_reason; what follows
+        # the last one stays in the field.
+        text = cmd.args["text"]
+        last = max((i for i, ch in enumerate(text) if ch in LINE_BREAKS), default=-1)
+        return _printable(text[last + 1 :]) or None
+    keys = _keys(cmd, held)
+    if any(c <= keys for c in PASTE_CHORDS):
+        return PASTED
+    return None
+
+
+def _cannot_submit(el: object) -> bool:
+    return isinstance(el, dict) and str(el.get("role") or "") in TEXT_TARGET_ROLES | SELECTING_ROLES
+
+
+def commit_reason(
+    cmd: Command,
+    pending: PendingContent,
+    targets: Sequence[dict] = (),
+    held: Iterable[str] = (),
+    mouse_held: bool = False,
+) -> str | None:
+    """Why this line commits content, or None. `targets`: what the line
+    lands on as the brain sees it (the focused element for keys, the hit
+    element for a pointer line); element lines carry their own."""
+    held = set(held)
+    own = ""
+    if cmd.verb in TEXT_VERBS and not held & {"cmd", "control", "option"}:
+        text = cmd.args["text"]
+        cut = next((i for i, ch in enumerate(text) if ch in LINE_BREAKS), -1)
+        if cut < 0:
+            return None
+        own = _printable(text[:cut])
+        submits = True
+    elif cmd.verb in ("press", "hold"):
+        keys = _keys(cmd, held)
+        submits = "return" in keys or "enter" in keys or any(c <= keys for c in ENTER_CHORDS)
+        if not submits and "space" in keys:
+            el = command_element(cmd) or (targets[0] if targets else None)
+            submits = not _cannot_submit(el)
+    elif cmd.verb in POINTER_VERBS or (
+        cmd.verb == "release" and (cmd.args.get("key") == "mouse" or (cmd.args.get("key") == "all" and mouse_held))
+    ):
+        el = command_element(cmd) or (targets[0] if targets else None)
+        submits = not _cannot_submit(el)
+    else:
+        return None
+    if not submits or not (pending.pending() or own):
+        return None
+    receiver = command_element(cmd) or (targets[0] if targets else None)
+    if cmd.verb not in POINTER_VERBS and isinstance(receiver, dict) and receiver.get("role") in SEARCH_ROLES:
+        return None  # Return in a search field runs the search
+    what = pending.describe() if pending.pending() else f'"{own[:PREVIEW_CHARS]}"'
+    el = command_element(cmd) or (targets[0] if targets else None)
+    where = f" via {element_describe(el)}" if isinstance(el, dict) else ""
+    return f"{COMMIT}: {what}{where}"

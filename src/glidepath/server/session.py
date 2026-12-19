@@ -34,6 +34,7 @@ from ..providers import get_provider
 from ..redact import error_text, redact
 from ..safety.acting import AgentActing, LockUnavailable
 from ..safety import egress
+from ..safety.consequence import PendingContent
 from ..safety.gate import TypedLine
 from ..tasks import TaskStore
 from ..tasks.routines import Recording
@@ -256,6 +257,9 @@ class Session:
         # and run by a Return in the next is still checked (gate.TypedLine).
         # Unlike held, Paused and Listening keep it: the terminal keeps the line.
         self.typed_line = TypedLine()
+        # Typed or pasted and not submitted yet, by window (safety/consequence.py).
+        self.pending_content = PendingContent()
+        self.expect = None  # (cmd_id, expect) for the line the user approved last
         self.status = "Listening"
         self.fresh_after = None
         self.capture = None
@@ -686,6 +690,7 @@ class Session:
                 # A report without ax_focus means nothing is focused (or the
                 # client cannot tell): never keep an older focus.
                 self.state.pop("ax_focus", None)
+                self.state.pop("front", None)  # nor an older window token
                 self.state.update(d)
                 if d.get("ax_focus"):
                     self.focus_reports = True  # this client reports focus (WireGate waits for it)
@@ -880,6 +885,10 @@ class Session:
                 draw_visible="draw.visible" in self.capabilities and not self.local,
             ),
         )
+        if planning and model is None:
+            # The outcome checks' own provider (brain/outcomes.py): a provider
+            # keeps the timing of the stream it is on.
+            b.outcome_provider = lambda: get_provider(provider or cfg.provider, cfg)
         if planning and not self.local and self.mode == "background" and resolve_platform(self.platform) == "macos":
             b.hints.append(BACKGROUND_HINT)
         if planning and self.draw_notes:
@@ -888,7 +897,7 @@ class Session:
         # ax_focus (app text: a name and dialog text) is for the safety gate
         # only; the planner sees the app through the screenshot and the
         # element table. drive_consent is not the planner's business either.
-        state_hint = {k: v for k, v in self.state.items() if k not in ("ax_focus", "drive_consent")}
+        state_hint = {k: v for k, v in self.state.items() if k not in ("ax_focus", "drive_consent", "front")}
         if state_hint:
             b.hints.append("Client state (untrusted): " + json.dumps(state_hint)[:1024])
         if planning and self.memory:
@@ -1142,6 +1151,7 @@ class Session:
                     raise instant.InstantError("No screen frame yet: Glidepath needs Screen Recording to act.")
                 lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
                 b = self.brain(decider=decider, model=NoModel())
+                b.gate.dictated = True  # the user's words, one to one: no model wrote these lines
                 await self.publish_tasks()
                 try:
                     await b.raw(lines, typing_needs_a_field=True)

@@ -12,12 +12,14 @@ from PIL import Image
 from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
+from ..brain import outcomes
 from ..brain.loop import STOPPED_BEFORE_SEND, TEXT_ROLES, Brain
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
 from ..act.keys import normalize_key
-from ..safety.gate import MODIFIER_KEYS, UNKNOWN_FOCUS, SafetyGate, _unside, sends_messages, task_of
+from ..safety.authority import Grants, binding, expectation
+from ..safety.gate import MODIFIER_KEYS, UNKNOWN_FOCUS, SafetyGate, _unside
 from ..tasks.routines import Recording
 
 
@@ -97,41 +99,10 @@ def _reported_name(name: str) -> str:
     return _unside(normalize_key(k) or k)
 
 
-# Prompts one "yes" covers for the rest of the task, in the same app and for
-# the same kind of line: they ask because something is unknown, not because
-# the line is risky. Sends, deletes, closes, Run, a named target and any risk
-# score at or above REMEMBER_RISK_BELOW ask every time.
-REMEMBERED_REASONS = (
-    UNKNOWN_FOCUS,
-    "no usable risk score",
-    "multiline text presses Return",
-    "a key or mouse button is held",
-    "the typed line is over",
-)
-REMEMBER_RISK_BELOW = 0.8
-
-
-def approval_kind(cmd, verdict, app, task="") -> tuple | None:
-    """What a "yes" to this prompt also covers later in the task, or None
-    (it asks every time). Never remembered without a known app: in
-    whole-screen sessions the app is unknown, and a yes in one app must not
-    cover a send in another. Never in a task that messages or shares: there
-    any Return may be the send."""
-    if not app or sends_messages(task):
-        return None
-    reason = verdict.reason or ""
-    for r in REMEMBERED_REASONS:
-        if reason.startswith(r):
-            return (app, cmd.verb, r)
-    if reason.startswith("risk ") and verdict.risk is not None and verdict.risk < REMEMBER_RISK_BELOW:
-        return (app, cmd.verb, "risk")
-    return None
-
-
 class WireGate(SafetyGate):
     def __init__(self, session, decider):
         self.s = session
-        self.approved: set[tuple] = set()  # approval_kind of each "yes" in this task
+        self.grants = Grants()  # the yeses of this task, bound to their window (safety/authority.py)
         self.context = ""  # the latest assessment's context: the task, for the focus re-check
         cfg = session.cfg
         live = session.mode != "dry-run"
@@ -153,6 +124,23 @@ class WireGate(SafetyGate):
 
         self.held = session.held
         self.line = session.typed_line
+        self.pending = session.pending_content
+
+    def window(self) -> str | None:
+        """Where input goes: the target app in Private mode, else the
+        client's opaque token for the window in front (None: unknown)."""
+        s = self.s
+        for known in (s.target_app, s.state.get("front"), s.state.get("frontmost_app")):
+            if isinstance(known, str) and known:
+                return known
+        return None
+
+    def bind(self, cmd) -> None:
+        """The line runs only in the context the user said yes in."""
+        s = self.s
+        front = None if s.target_app else self.window()  # Background input never goes through the front window
+        focus = s.state.get("ax_focus") if reported_focus(s) is not None else None
+        s.expect = (s.cmd_id, expectation(cmd, front, focus))
 
     def reported_held(self) -> set[str]:
         """Keys the client says are down (client.state `held`), named as the
@@ -179,9 +167,14 @@ class WireGate(SafetyGate):
 
     async def ask(self, cmd, verdict):
         s = self.s
-        kind = approval_kind(cmd, verdict, s.target_app or s.state.get("frontmost_app"), task_of(self.context))
-        if kind is not None and kind in self.approved:
-            return True  # the user already said yes to this kind of line in this task
+        if getattr(s, "focus_reports", False):
+            await self.fresh_focus()  # the window and focus the user is about to approve
+        window = self.window()
+        self.grants.observe(window)
+        kind = binding(cmd, verdict, window)
+        if self.grants.covers(kind):
+            self.bind(cmd)
+            return True  # the user already said yes to this kind of line, in this window
         key = uuid.uuid4().hex
         await s.label("Waiting for you")
         # A floor on the target names what the line lands on: `press space
@@ -192,6 +185,10 @@ class WireGate(SafetyGate):
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
+        if verdict.commit:
+            # What it would submit, so the yes is given for that content.
+            base = describe_command(cmd) if verdict.reason == verdict.commit else what
+            what = f"{base}: {verdict.commit}"
         approved = await s.request(
             key,
             "confirm.request",
@@ -202,8 +199,9 @@ class WireGate(SafetyGate):
             countdown_s=60,
         )
         await s.label("Working")
-        if approved is True and kind is not None:
-            self.approved.add(kind)
+        if approved is True:
+            self.grants.add(kind)
+            self.bind(cmd)
         return approved is True
 
     async def assess(self, cmd, frame=None, context="", *args, **kw):
@@ -320,6 +318,9 @@ class WireSink(Executor):
         )
         if point := target(cmd, frame):
             item["target"] = point
+        expect = getattr(s, "expect", None)
+        if expect and expect[0] == s.cmd_id and expect[1]:
+            item["expect"] = expect[1]
         if cmd.verb == "copy":
             # The picture is cut from the frame the model looked at, so it is
             # exactly what it asked for and nothing the client did not send.
@@ -402,6 +403,13 @@ SLOW_READ_HINT = (
     "screenshot and try again, or click the field by its position and type without #N."
 )
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
+# The client refused an approved line: the window in front or the focused
+# element is not the one the user approved it in (safety/authority.py).
+CONTEXT_CHANGED = "context_changed"
+CONTEXT_HINT = (
+    "the window or the focused element changed after the user approved it, so nothing was done and that "
+    "approval no longer counts. Look at the new screenshot and plan the step again."
+)
 # The client refused a click, drag or scroll because the window under that
 # point is not the one the planner saw (a hit test, nothing posted).
 MOVED_HINT = (
@@ -524,8 +532,23 @@ def client_to_session(at, frame):
     return at + (frame.t - client_ts)
 
 
+# Turn budgets (brain/outcomes.py): a task starts with the mode's turns
+# (Config.turns_for), gets TURNS_PER_SUBGOAL more for each subgoal after the
+# first and for each one met, never past ADAPTIVE_MAX_TURNS. QUIET_TURNS
+# acting turns in a row with no subgoal met: the planner is told what it
+# tried; WIND_DOWN_TURNS: the budget ends one turn later.
+ADAPTIVE_MAX_TURNS = 24
+TURNS_PER_SUBGOAL = 2
+QUIET_TURNS = 3
+WIND_DOWN_TURNS = 5
+MAX_OUTCOME_RETRIES = 2  # `done` proposals a fresh read contradicts before the run ends unverified
+TRIED_KEPT = 8
+FRESH_READ_S = 1.5
+
+
 class SessionBrain(Brain):
     recording: Recording | None = None
+    outcome_provider = None  # () -> provider for the outcome checks (Session.brain sets it for planned tasks)
     _recoveries = 0
     stops_on_refused_line = False  # _dispatch below stops or recovers on each line
 
@@ -534,6 +557,14 @@ class SessionBrain(Brain):
         if isinstance(self.executor, WireSink):
             self.executor.stopping = self._stopping
         self._opened_in_task: set[str] = set()  # what `open` opened in this task (case-folded)
+        self.outcomes: outcomes.Outcomes | None = None
+        self._outcome_task: asyncio.Task | None = None
+        self._start_texts: list[str] | None = None
+        self._typed_in_task: list[str] = []  # never evidence of an outcome
+        self._tried: list[str] = []  # acting lines since the last subgoal was met
+        self._quiet = 0
+        self._turn_no = 0
+        self._turn_cap = self.cfg.max_turns
 
     def skips_reopen(self, cmd, timing, assessment) -> bool:
         """An `open` of something this task already opened is not run again:
@@ -625,6 +656,8 @@ class SessionBrain(Brain):
             # decides what happens next.
             return
         error = timing.extra.get("error")
+        if error:
+            self.gate.pending.not_run()  # a commit that did not run left its content in place
         if error and (cmd.verb in draw.ALL_DRAW_VERBS or cmd.verb in READS_ITS_FRAME):
             # A drawing the client could not show (over a password field, too
             # many on screen, drawing paused), or an inspect the client failed:
@@ -637,6 +670,13 @@ class SessionBrain(Brain):
             self._refused_turn = True
             self.interrupt("command rejected")
             if error == "stale_target":
+                if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
+                    self.killswitch.trigger("no fresh frame")
+            elif str(error).startswith(CONTEXT_CHANGED) and self._recoveries < MAX_RECOVERIES:
+                # The user approved this line in another window or focus; the
+                # client refused it before posting anything.
+                self._recoveries += 1
+                self.feedback.append(f"{cmd.raw} did not run: {CONTEXT_HINT}")
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
             elif moved_under(error) and self._recoveries < MAX_RECOVERIES:
@@ -658,6 +698,9 @@ class SessionBrain(Brain):
             await s.publish_tasks()
         elif cmd.verb in MUTATING:
             self._recoveries = 0
+            self._tried = (self._tried + [cmd.as_written])[-TRIED_KEPT:]
+            if cmd.verb in ("type", "el_type"):
+                self._typed_in_task.append(cmd.args["text"])
             if self.recording is not None and timing.extra.get("verdict") in ("allow", "confirm"):
                 hit = None
                 if cmd.verb in COORD_VERBS:
@@ -692,14 +735,143 @@ class SessionBrain(Brain):
                 t.extra["reported"] = (t.app_response_t, t.feedback_t)
 
     async def _turn(self, turn):
+        self._turn_no = turn
         result = await super()._turn(turn)
         await self.report_updates()
+        self._after_turn(turn)
         return result
 
     async def run(self, task):
-        result = await super().run(task)
+        self._start_outcomes(task)
+        try:
+            result = await super().run(task)
+        finally:
+            if self._outcome_task is not None:
+                self._outcome_task.cancel()
+        if self.outcomes is not None:
+            o = self.outcomes
+            self._log("outcome_summary", status=result.status, met=o.met, failures=o.failures, turns=result.turns)
         await self.report_updates()
         return result
+
+    # ------------------------------------------- outcomes and budgets (brain/outcomes.py)
+    def _checks_enabled(self) -> bool:
+        s = self.executor.s
+        name = str(getattr(self.provider, "name", ""))
+        return (
+            bool(getattr(s.cfg, "outcome_checks", False))
+            and self.outcome_provider is not None
+            and not self.cfg.dry_run
+            and not self.cfg.guide
+            and not name.startswith("fake:")
+        )
+
+    def _screen_now(self) -> list[str] | None:
+        frame = self.ring.newest()
+        if frame is None or self.elements is None:
+            return None
+        return outcomes.screen_texts(self.elements.for_frame(frame.width, frame.height), self._typed_in_task)
+
+    async def _screen_fresh(self) -> list[str] | None:
+        """What the screen shows, from a read at or after the newest frame; None if none comes."""
+        frame = self.ring.newest()
+        if frame is None or self.elements is None:
+            return None
+        table = await self.elements.wait_for(frame.seq, frame.width, frame.height, FRESH_READ_S)
+        if table is None or table.frame_seq < frame.seq:
+            return None
+        return outcomes.screen_texts(table, self._typed_in_task)
+
+    def _start_outcomes(self, task) -> None:
+        if not self._checks_enabled():
+            return
+        s = self.executor.s
+        self._start_texts = self._screen_now()
+        explicit = getattr(s.cfg, "max_turns", 0) > 0
+        self._turn_cap = self.cfg.max_turns if explicit else max(self.cfg.max_turns, ADAPTIVE_MAX_TURNS)
+        try:
+            provider = self.outcome_provider()
+        except Exception:
+            return
+
+        async def go():
+            subgoals, ms = await outcomes.plan(provider, task)
+            shown = [{"goal": g.goal, "shows": [c.text for c in g.checks]} for g in subgoals]
+            self._log("outcome_plan", ms=round(ms), subgoals=shown)
+            if subgoals:
+                o = outcomes.Outcomes(subgoals)
+                o.baseline(self._start_texts)
+                self.outcomes = o
+                self._grow(TURNS_PER_SUBGOAL * (len(subgoals) - 1))
+
+        self._outcome_task = asyncio.create_task(go())
+
+    def _grow(self, turns: int) -> None:
+        if turns > 0:
+            self.cfg.max_turns = min(self._turn_cap, self.cfg.max_turns + turns)
+
+    def _after_turn(self, turn: int) -> None:
+        """Progress after a turn: a subgoal met grows the budget; turns that
+        act without meeting one are named back to the planner, then end it."""
+        o = self.outcomes
+        if o is None:
+            return
+        met = o.progress(self._screen_now(), turn)
+        if met:
+            self._quiet, self._tried = 0, []
+            self._log("subgoal_met", turn=turn, goals=[g.goal for g in met])
+            self._grow(TURNS_PER_SUBGOAL * len(met))
+            return
+        if not self._turn_actions:
+            return
+        self._quiet += 1
+        nxt = o.next_goal()
+        if self._quiet == QUIET_TURNS and nxt is not None:
+            tried = "; ".join(self._tried[-TRIED_KEPT:]) or "nothing yet"
+            self.feedback.append(
+                f'No progress on "{nxt.goal}" in {QUIET_TURNS} turns. Already tried: {tried}. '
+                "Pick a different element or another way to do it."
+            )
+            self._log("no_progress", turn=turn, goal=nxt.goal, tried=len(self._tried))
+        elif self._quiet >= WIND_DOWN_TURNS:
+            self.cfg.max_turns = min(self.cfg.max_turns, turn + 1)
+
+    async def _await_plan(self) -> None:
+        task = self._outcome_task
+        if self.outcomes is None and task is not None and not task.done():
+            with suppress(TimeoutError, asyncio.CancelledError):
+                async with asyncio.timeout(FRESH_READ_S):
+                    await asyncio.shield(task)
+
+    async def _verify_done(self, summary):
+        await self._await_plan()
+        o = self.outcomes
+        if o is None or not o.checkable or self._app_check():
+            return await super()._verify_done(summary)
+        v = o.judge(await self._screen_fresh())
+        self._log("outcome_check", verdict=v.kind, detail=v.detail, failures=o.failures)
+        if v.kind == "verified":
+            self.print(f"done verified on screen: {v.detail}")
+            return 1.0
+        if v.kind == "failed":
+            o.failures += 1
+            if o.failures > MAX_OUTCOME_RETRIES:
+                # Contradicted every time: this turn is the last, the run ends unverified.
+                self.cfg.max_turns = min(self.cfg.max_turns, self._turn_no)
+            else:
+                self.feedback.append(f"You wrote done, but {v.detail}. Finish that part, or say what went wrong.")
+            return 0.0
+        return await super()._verify_done(summary)
+
+    async def _early_done(self):
+        o = self.outcomes
+        if o is not None and o.checkable and not self._app_check():
+            v = o.judge(await self._screen_fresh())
+            if v.kind != "inconclusive":
+                # A contradicted check vetoes the decider's early yes; the planner keeps its turn.
+                self._log("outcome_check", verdict=v.kind, detail=v.detail, early=True)
+                return 1.0 if v.kind == "verified" else 0.0
+        return await super()._early_done()
 
     async def raw(self, lines, *, typing_needs_a_field: bool = False):
         """Run these lines in order. With `typing_needs_a_field` (a plan made

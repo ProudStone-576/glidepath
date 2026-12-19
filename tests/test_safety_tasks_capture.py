@@ -78,14 +78,18 @@ def test_only_irreversible_actions_ask():
         "hold shift",
         "click 5 5",
     ):
-        assert run(gate.check(parse_line(line))).action == "allow", line
+        # Each line on its own: after a paste, a drag or click could submit
+        # it, and that asks (tests/test_consequence.py).
+        fresh = SafetyGate(FakeDecider({"risk": 0}), platform="macos")
+        assert run(fresh.check(parse_line(line))).action == "allow", line
     local = SafetyGate(None, platform="macos")  # offline heuristic
     # Pixel lines say nothing about their target, so the offline check reads
     # the task: in a send task they ask, in a neutral task they run.
     for line in ('type "hello there"', "click 10 10", "press return"):
         assert run(local.check(parse_line(line), None, "Task: send Bob the report")).action == "confirm", line
     for line in ('type "hello"', "click 10 10"):
-        assert run(local.check(parse_line(line), None, "Task: tidy the desktop")).action == "allow", line
+        fresh = SafetyGate(None, platform="macos")  # nothing typed before the click
+        assert run(fresh.check(parse_line(line), None, "Task: tidy the desktop")).action == "allow", line
     # Return, or typed text with a space, with no named focus asks in any
     # task: it may press a Send button (tests/test_gate_bypasses.py and
     # tests/test_gate_round3.py cover the named cases).

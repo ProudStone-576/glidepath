@@ -119,6 +119,7 @@ def test_an_approved_point_line_lets_the_run_go_on():
         'point "the delete field"\nclick 640 400\ndone "x"\n', ['type "delete all my files"'], decline=False
     )
     result = asyncio.run(brain.run("clear it"))
-    assert asked == ['type "delete all my files"']
+    # The click after the typed text may submit it, so it asks too (approved).
+    assert asked == ['type "delete all my files"', "click 640 400"]
     assert result.status != "stopped"
     assert "mouse_down" in [e.kind for e in backend.posted]

@@ -27,6 +27,13 @@ from test_elements import payload
 from test_gate_round3 import DELETE, REPORT, SEARCH, el, run
 
 UNKNOWN = "(the focused element is unknown)"
+
+
+def before_commit(asked):
+    """Prompts without what a commit would submit (safety/consequence.py adds it)."""
+    return [a.split(": submits content")[0] for a in asked]
+
+
 BACKTAB, ESCAPE = "\x19", "\x1b"
 
 
@@ -34,7 +41,7 @@ BACKTAB, ESCAPE = "\x19", "\x1b"
 @pytest.mark.parametrize("ch", [BACKTAB, ESCAPE, "\x08"])
 def test_a_typed_backtab_or_escape_then_space_asks(monkeypatch, ch):
     ran, asked = run(monkeypatch, [SEARCH, DELETE], [f'type #3 "Jev"\ntype "{ch}"\npress space\ndone "x"\n'])
-    assert asked == [f"press space {UNKNOWN}"], asked
+    assert before_commit(asked) == [f"press space {UNKNOWN}"], asked
     assert "press space" not in ran
 
 
@@ -42,7 +49,7 @@ def test_a_typed_backtab_or_escape_then_space_asks(monkeypatch, ch):
 def test_backtab_or_escape_then_a_space_in_the_same_text_asks(monkeypatch, ch):
     line = f'type #3 "Jev{ch} Bob"'
     ran, asked = run(monkeypatch, [SEARCH, DELETE], [f'{line}\ndone "x"\n'])
-    assert asked == [f"{line} {UNKNOWN}"], asked
+    assert before_commit(asked) == [f"{line} {UNKNOWN}"], asked
 
 
 def test_a_line_break_still_keeps_the_typed_field(monkeypatch):
@@ -57,7 +64,7 @@ def test_a_refused_turn_does_not_leave_its_planned_focus(monkeypatch, platform, 
     turns = ['type #3 "Jev"\npress tab\n', f'press {shortcut}\ntype #3 "x"\n', 'press return\ndone "x"\n']
     ran, asked = run(monkeypatch, [SEARCH, DELETE], turns, step_done=0.0, delay_s=0.05, platform=platform)
     assert 'type #3 "x"' not in ran  # skipped with the refused shortcut
-    assert asked == [f"press return {UNKNOWN}"], asked
+    assert before_commit(asked) == [f"press return {UNKNOWN}"], asked
     assert "press return" not in ran
 
 
@@ -94,7 +101,7 @@ def test_a_refused_shortcut_in_the_last_turn_does_not_block_the_let_go(monkeypat
 def test_a_click_on_a_document_or_terminal_leaves_the_focus_unknown(monkeypatch, role):
     page = el(3, role, "Page", 2, 50, w=60)
     ran, asked = run(monkeypatch, [page], ['click 10 54\npress return\ndone "x"\n'])
-    assert asked == [f"press return {UNKNOWN}"], asked
+    assert before_commit(asked) == [f"press return {UNKNOWN}"], asked
 
 
 # ------------------------------------------------ Pagó

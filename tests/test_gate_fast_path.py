@@ -417,11 +417,12 @@ def test_config_default_and_untrusted_cwd_config():
 
 
 # ---------------------------------------------- brain and server, no model
-async def run_task(monkeypatch, script, platform="macos", reply=None, sent=None, risk_score=0):
+async def run_task(monkeypatch, script, platform="macos", reply=None, sent=None, risk_score=0, approve=False):
     """Fake planner writes `script` against FIELD/SEARCH/SEND; returns
     (lines the client ran, first line of each risk question). `reply(cmd)`
     gives the client's result fields for a command (default ok); `sent`
-    collects every command dict the client got."""
+    collects every command dict the client got. Prompts are refused, or
+    approved with `approve`."""
     decider = FakeDecider({"risk": risk_score, "step_done": 1.0})
     monkeypatch.setattr("glidepath.decide.fake.create", lambda *_: decider)
     planner = FakeProvider(script=[script, 'done "stopped"\n'])
@@ -447,7 +448,7 @@ async def run_task(monkeypatch, script, platform="macos", reply=None, sent=None,
                             ran.append(c["line"])
                         await send(ws, "computer.command.results", results=[result])
                 elif kind == "confirm.request":
-                    await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=False)
+                    await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=approve)
                 elif kind == "task.updated" and data.get("state") in ("done", "failed", "stopped", "cancelled"):
                     break
     risk = [c["text"].split("\n")[0] for c in decider.calls if "risk" in c["questions"]]
@@ -487,20 +488,22 @@ def test_a_fast_line_whose_recheck_asks_is_not_resent_when_declined(monkeypatch)
 
 def test_ordinary_fast_lines_carry_ax_only_and_other_lines_do_not(monkeypatch):
     sent = []
-    asyncio.run(run_task(monkeypatch, 'type #1 "Jev"\npress #2\ndone "searched"\n', sent=sent))
+    # press #2 (a button after typed text) is a commit and asks: approved here.
+    asyncio.run(run_task(monkeypatch, 'type #1 "Jev"\npress #2\ndone "searched"\n', sent=sent, approve=True))
     flags = {c["line"]: c.get("ax_only") for c in sent}
     assert flags['type #1 "Jev"'] is True and flags["press #2"] is None
 
 
 def test_brain_skips_the_decider_only_for_element_typing(monkeypatch):
-    ran, risk = asyncio.run(run_task(monkeypatch, 'type #1 "Jev"\npress #2\ndone "searched"\n'))
+    ran, risk = asyncio.run(run_task(monkeypatch, 'type #1 "Jev"\npress #2\ndone "searched"\n', approve=True))
     assert ran[:2] == ['type #1 "Jev"', "press #2"]
     assert risk == ["Proposed action: press #2"]  # the button press still waits for the decider
 
 
 def test_brain_pixel_lines_all_wait_for_the_decider(monkeypatch):
     # FIELD centre is (44, 18), SEARCH (105, 18) in the 128x96 test frame.
-    ran, risk = asyncio.run(run_task(monkeypatch, 'click 44 18\ntype "Jev"\nclick 105 18\ndone "searched"\n'))
+    script = 'click 44 18\ntype "Jev"\nclick 105 18\ndone "searched"\n'
+    ran, risk = asyncio.run(run_task(monkeypatch, script, approve=True))  # the last click is a commit
     assert ran[:3] == ["click 44 18", 'type "Jev"', "click 105 18"]
     assert len(risk) == 3
 

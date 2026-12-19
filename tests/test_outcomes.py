@@ -1,0 +1,214 @@
+"""A model's done is a proposal: checks written before the task acts are
+judged against what the screen shows, without a model (brain/outcomes.py)."""
+
+from glidepath.brain.outcomes import Check, Outcomes, Subgoal, normalize, parse_plan, screen_texts
+from glidepath.elements import parse_table
+
+
+def table(*els):
+    elements = [dict(n=i + 1, x=1, y=1 + i, w=5, h=1, **e) for i, e in enumerate(els)]
+    return parse_table(dict(table="t1", frame_seq=1, frame=[100, 100], elements=elements))
+
+
+HOME = table(
+    dict(role="field", title="Address and search bar", value="https://www.youtube.com/"),
+    dict(role="tab", title="YouTube"),
+)
+RESULTS = table(
+    dict(
+        role="field", title="Address and search bar", value="https://www.youtube.com/results?search_query=tame+impala"
+    ),
+    dict(role="tab", title="tame impala - YouTube"),
+)
+WATCH = table(
+    dict(role="field", title="Address and search bar", value="https://www.youtube.com/watch?v=abc"),
+    dict(role="tab", title="Tame Impala - The Less I Know The Better - YouTube"),
+)
+
+
+def two_steps():
+    return Outcomes(
+        [
+            Subgoal("search YouTube for tame impala", [Check(normalize("search_query=tame+impala"))]),
+            Subgoal("play the first video", [Check("youtube.com/watch")]),
+        ]
+    )
+
+
+def test_the_plan_reply_is_parsed_and_bounded():
+    reply = 'Sure: {"subgoals": [{"goal": "search", "shows": ["results?search_query", "x", 7]}, {"goal": "play", "shows": []}]}'
+    [a, b] = parse_plan(reply)
+    assert a.goal == "search"
+    assert [c.text for c in a.checks] == ["results?search_query"]  # too short and non-text dropped
+    assert b.checks == []
+    assert parse_plan("no json here") == [] and parse_plan("{not json}") == []
+
+
+def test_done_on_the_home_page_is_a_failed_proposal():
+    # Measured on Windows: "played the first video" with the home page in front.
+    o = two_steps()
+    o.baseline(screen_texts(HOME))
+    v = o.judge(screen_texts(HOME))
+    assert v.kind == "failed" and "search YouTube" in v.detail
+
+
+def test_done_on_the_video_page_after_the_search_is_verified():
+    o = two_steps()
+    o.baseline(screen_texts(HOME))
+    assert o.judge(screen_texts(RESULTS)).kind == "failed"  # searched, not playing yet
+    o2 = Outcomes([Subgoal("play the first video", [Check("youtube.com/watch")])])
+    o2.baseline(screen_texts(HOME))
+    assert o2.judge(screen_texts(WATCH)).kind == "verified"
+
+
+def test_a_check_that_held_before_the_task_is_no_evidence():
+    o = Outcomes([Subgoal("open YouTube", [Check("youtube")])])
+    o.baseline(screen_texts(HOME))
+    assert o.judge(screen_texts(HOME)).kind == "inconclusive"
+
+
+def test_text_the_agent_typed_is_not_evidence_but_a_sent_message_is():
+    o = Outcomes([Subgoal("send the message", [Check("check this out")])])
+    o.baseline(screen_texts(table(dict(role="field", title="Write something"))))
+    composing = table(dict(role="field", title="Write something", value="check this out"))
+    assert o.judge(screen_texts(composing, typed=["check this out"])).kind == "failed"
+    sent = table(dict(role="field", title="Write something"), dict(role="text", title="check this out"))
+    assert o.judge(screen_texts(sent, typed=["check this out"])).kind == "verified"
+
+
+def test_a_subgoal_without_a_check_leaves_the_task_open():
+    o = Outcomes([Subgoal("play the first video", [Check("youtube.com/watch")]), Subgoal("share it", [])])
+    o.baseline(screen_texts(HOME))
+    v = o.judge(screen_texts(WATCH))
+    assert v.kind == "inconclusive" and "share it" in v.detail
+
+
+def test_no_fresh_read_is_inconclusive():
+    o = two_steps()
+    assert o.judge(None).kind == "inconclusive"
+
+
+def test_progress_counts_each_subgoal_once():
+    o = two_steps()
+    o.baseline(screen_texts(HOME))
+    assert [g.goal for g in o.progress(screen_texts(RESULTS), 2)] == ["search YouTube for tame impala"]
+    assert o.progress(screen_texts(RESULTS), 3) == []
+    assert o.next_goal().goal == "play the first video"
+
+
+def test_a_subgoal_seen_met_earlier_stays_met():
+    # The search page's address is gone once a video plays.
+    o = two_steps()
+    o.baseline(screen_texts(HOME))
+    o.progress(screen_texts(RESULTS), 2)
+    assert o.judge(screen_texts(WATCH)).kind == "verified"
+
+
+def test_a_step_never_seen_before_a_later_one_held_is_unknown_not_failed():
+    o = two_steps()
+    o.baseline(screen_texts(HOME))
+    v = o.judge(screen_texts(WATCH))  # the results page passed between two reads
+    assert v.kind == "inconclusive" and "search YouTube" in v.detail
+
+
+# ------------------------------------------------- through the server (dispatch.SessionBrain)
+
+PLAN = '{"subgoals": [{"goal": "play the first video", "shows": ["youtube.com/watch"]}]}'
+
+
+def address(value):
+    return dict(n=1, role="field", title="Address and search bar", value=value, x=10, y=10, w=200, h=20)
+
+
+async def replay(monkeypatch, turns, after_first=None, every_line_changes=False):
+    """Run a planned task in Background with a planner that writes `turns`
+    (and PLAN when asked for checks). `after_first`: the element the screen
+    shows once the first line ran. `every_line_changes`: each line ran gets a
+    new frame (the screen reacts, the subgoal stays unmet). Returns (lines run, final task update, planner prompts)."""
+    import asyncio
+    import json
+
+    from test_elements import client, payload
+    from test_server import frame, send
+
+    from glidepath.providers.fake import FakeProvider
+
+    prompts = []
+
+    class Planner(FakeProvider):
+        name = "test:planner"  # not fake: outcome checks run
+
+        def __init__(self):
+            super().__init__()
+            self.name = "test:planner"
+
+        async def stream(self, messages, *a, **kw):
+            text = messages[-1].content
+            if text.startswith("You plan how to check"):
+                yield PLAN
+                return
+            prompts.append(text)
+            for line in turns[min(len(prompts), len(turns)) - 1]:
+                yield line + "\n"
+
+    monkeypatch.setattr("glidepath.server.session.get_provider", lambda *_: Planner())
+    monkeypatch.setenv("GLIDEPATH_FAKE_ANSWERS", json.dumps({"risk": 0.1, "step_done": 1.0}))
+    ran = []
+    async with client(decider="fake") as (ws, s):
+        await send(ws, "ax.elements", **payload(address("https://www.youtube.com/")))
+        await asyncio.sleep(0.05)
+        await send(ws, "input.text.append", text="finish the checkout page")
+        async with asyncio.timeout(20):
+            while True:
+                event = json.loads(await ws.recv())
+                kind, data = event["type"], event["data"]
+                if kind == "computer.commands":
+                    for c in data["cmds"]:
+                        ran.append(c["line"])
+                        await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+                        if every_line_changes:
+                            seq = 17 + len(ran)
+                            await ws.send(frame(seq=seq, color="black" if len(ran) % 2 else "white"))
+                            await send(ws, "media.frame.meta", seq=seq, display=7)
+                            await send(ws, "ax.elements", **payload(address("https://www.youtube.com/"), seq=seq))
+                        if after_first is not None and len(ran) == 1:
+                            await ws.send(frame(seq=18, color="black"))
+                            await send(ws, "media.frame.meta", seq=18, display=7)
+                            await send(ws, "ax.elements", **payload(after_first, seq=18))
+                elif kind == "task.updated" and data.get("state") in ("done", "failed", "stopped", "cancelled"):
+                    return ran, data, prompts
+
+
+def test_a_done_the_screen_contradicts_is_not_taken(monkeypatch):
+    # The decider's step_done says 1.0; the screen changed, to the results page, not a video.
+    import asyncio
+
+    turns = [["press #1", 'done "played the first video"']] * 5
+    after = address("https://www.youtube.com/results?search_query=tame+impala")
+    ran, final, prompts = asyncio.run(replay(monkeypatch, turns, after_first=after))
+    assert final["state"] != "done"
+    assert any('does not show "youtube.com/watch"' in p for p in prompts[1:])
+
+
+def test_a_done_the_screen_shows_is_verified(monkeypatch):
+    import asyncio
+
+    turns = [["press #1", 'done "played the first video"']]
+    after = address("https://www.youtube.com/watch?v=abc")
+    ran, final, prompts = asyncio.run(replay(monkeypatch, turns, after_first=after))
+    assert final["state"] == "done" and len(prompts) == 1
+
+
+def test_turns_without_progress_name_what_was_tried_then_end(monkeypatch):
+    import asyncio
+
+    from glidepath.server.dispatch import QUIET_TURNS, WIND_DOWN_TURNS
+
+    keys = ["tab", "down", "up", "right", "left", "home", "end", "pagedown", "pageup", "escape"]
+    turns = [[f"press {k}"] for k in keys]
+    ran, final, prompts = asyncio.run(replay(monkeypatch, turns, every_line_changes=True))
+    told = [i for i, p in enumerate(prompts) if 'No progress on "play the first video"' in p]
+    assert told and told[0] == QUIET_TURNS  # the prompt after the third quiet turn
+    assert "press tab; press down; press up" in prompts[told[0]]
+    assert final["state"] != "done"
+    assert len(prompts) <= WIND_DOWN_TURNS + 1  # wound down, not the full 24-turn budget

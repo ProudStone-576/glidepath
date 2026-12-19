@@ -266,6 +266,11 @@ pub struct ClientState {
     pub pointer: Point,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drive_consent: Option<bool>,
+    /// The window in front as an opaque per-session token (a keyed hash of
+    /// its process and start time, never a name): the brain binds a user's
+    /// approval to it, and `expect.front` names it back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub front: Option<String>,
     /// What has keyboard focus in the target app (the frontmost app on the
     /// whole screen): what typing, Space or Return would reach. None when
     /// unknown or in another app.
@@ -382,6 +387,28 @@ pub struct WireCommand {
     pub target: Option<Target>,
     #[serde(default)]
     pub element: Option<ElementRef>,
+    /// A line the user approved: run it only in the context they approved
+    /// it in, else refuse with `context_changed` and post nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect: Option<Expect>,
+}
+
+/// The context a user's approval holds for (safety/authority.py).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct Expect {
+    /// `client.state.front` when the user said yes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub front: Option<String>,
+    /// The focused element (role and name) when the user said yes; keys and
+    /// typing only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<ExpectFocus>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct ExpectFocus {
+    pub role: String,
+    pub title: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

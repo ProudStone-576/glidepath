@@ -1,0 +1,209 @@
+"""Independent outcome checks: a model's `done` is a proposal, not a result.
+
+Measured on Windows (WINDOWS-BENCHMARKS.md, 18 December 2026): the model
+wrote "played the first video" with the YouTube home page in front, 3 runs
+out of 3, and the app took it, because the app's decider is the offline one
+and its step_done answer is a constant 0.5, exactly the threshold.
+
+At task start the planner's model is asked once, with the task text only and
+in parallel with the first turn, for the task's subgoals and, for each, short
+text the screen will show when it is done: part of a web address, a window
+or tab title, a label. Nothing app-specific is built in here.
+
+Each check is evaluated without a model against what the client reads from
+the screen (element names and values). A check counts as evidence only if it
+was false when the task started, so "YouTube" cannot verify a task that began
+on YouTube. A field value holding text the agent typed in this task is not
+evidence: a message in the compose box is not a sent message (a sent one
+shows as a label). A subgoal with no check leaves the task inconclusive.
+
+Verdicts: verified (every check holds and at least one changed since the
+start), failed (a fresh read shows a check that does not hold: the planner
+is told which), inconclusive (no plan, no fresh read, or nothing changed:
+the old step_done question decides).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import time
+import urllib.parse
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+
+from ..commands import element_name
+from ..providers.base import Message
+
+MAX_SUBGOALS = 6
+MAX_CHECKS = 4
+MIN_CHARS, MAX_CHARS = 3, 80
+PLAN_TIMEOUT_S = 12.0
+PLAN_TOKENS = 400
+
+PROMPT = """You plan how to check a computer task, before it starts. Task:
+{task}
+
+Split it into its subgoals, in order (one or more, at most {n}). For each, give
+short text that will be visible on screen once that subgoal is done and is not
+there before: part of the web address in the browser's address bar, words in a
+window or tab title, a label, or a message shown as sent. Prefer text you are
+certain of (a site's address pattern, words from the task). Leave "shows" empty
+when you cannot know the text in advance.
+
+Reply with JSON only:
+{{"subgoals": [{{"goal": "...", "shows": ["..."]}}]}}"""
+
+
+@dataclass
+class Check:
+    text: str
+    baseline: bool | None = None  # held when the task started; None: not known
+
+
+@dataclass
+class Subgoal:
+    goal: str
+    checks: list[Check]
+    met_turn: int | None = None
+
+
+@dataclass
+class Verdict:
+    kind: str  # verified | failed | inconclusive
+    detail: str = ""
+
+
+def normalize(text: str) -> str:
+    """Lower case, URL escapes and + decoded, whitespace collapsed."""
+    if "%" in text or "+" in text:
+        text = urllib.parse.unquote_plus(text)
+    return " ".join(text.lower().split())
+
+
+def parse_plan(reply: str) -> list[Subgoal]:
+    """Subgoals from the model's reply; [] when it is not usable."""
+    m = re.search(r"\{.*\}", reply or "", re.S)
+    if not m:
+        return []
+    try:
+        data = json.loads(m.group(0))
+    except ValueError:
+        return []
+    out = []
+    for g in (data.get("subgoals") if isinstance(data, dict) else None) or []:
+        if not isinstance(g, dict):
+            continue
+        goal = str(g.get("goal") or "").strip()[:120]
+        shows = g.get("shows") if isinstance(g.get("shows"), list) else []
+        checks = [
+            Check(normalize(s.strip()))
+            for s in shows
+            if isinstance(s, str) and MIN_CHARS <= len(s.strip()) <= MAX_CHARS and s.isprintable()
+        ][:MAX_CHECKS]
+        if goal:
+            out.append(Subgoal(goal, checks))
+    return out[:MAX_SUBGOALS]
+
+
+async def plan(provider, task: str) -> tuple[list[Subgoal], float]:
+    """Ask the planner's model for the subgoals (text only, one call).
+    Returns ([], ms) when it fails or is slow: checks are an addition."""
+    t0 = time.perf_counter()
+    prompt = PROMPT.format(task=task.strip()[:1000], n=MAX_SUBGOALS)
+    parts: list[str] = []
+    try:
+        async with asyncio.timeout(PLAN_TIMEOUT_S):
+            async for delta in provider.stream([Message("user", prompt)], max_tokens=PLAN_TOKENS):
+                parts.append(delta)
+    except Exception:
+        return [], (time.perf_counter() - t0) * 1000
+    return parse_plan("".join(parts)), (time.perf_counter() - t0) * 1000
+
+
+def screen_texts(table, typed: Iterable[str] = ()) -> list[str] | None:
+    """What the screen shows as text: element names, and values except a
+    field value holding text the agent typed and has not submitted. None
+    without a table."""
+    if table is None:
+        return None
+    typed = [normalize(t) for t in typed if t and len(t.strip()) >= MIN_CHARS]
+    out = []
+    for el in table.elements.values():
+        name = element_name(el)
+        if name:
+            out.append(normalize(name))
+        value = el.get("value")
+        if isinstance(value, str) and value:
+            v = normalize(value)
+            if not any(t in v for t in typed):
+                out.append(v)
+    return out
+
+
+def holds(check: Check, texts: list[str]) -> bool:
+    return any(check.text in t for t in texts)
+
+
+@dataclass
+class Outcomes:
+    subgoals: list[Subgoal]
+    failures: int = 0  # `done` proposals a fresh read contradicted
+    met: list[str] = field(default_factory=list)
+
+    @property
+    def checkable(self) -> bool:
+        return any(g.checks for g in self.subgoals)
+
+    def baseline(self, texts: list[str] | None) -> None:
+        """What held before the task acted (None: nothing known)."""
+        for g in self.subgoals:
+            for c in g.checks:
+                c.baseline = None if texts is None else holds(c, texts)
+
+    def progress(self, texts: list[str] | None, turn: int) -> list[Subgoal]:
+        """Subgoals met for the first time on this read."""
+        new = []
+        if texts is None:
+            return new
+        for g in self.subgoals:
+            if g.met_turn is None and g.checks and all(holds(c, texts) for c in g.checks):
+                if any(c.baseline is not True for c in g.checks):
+                    g.met_turn = turn
+                    self.met.append(g.goal)
+                    new.append(g)
+        return new
+
+    def next_goal(self) -> Subgoal | None:
+        return next((g for g in self.subgoals if g.met_turn is None), None)
+
+    def judge(self, texts: list[str] | None) -> Verdict:
+        if not self.checkable or texts is None:
+            return Verdict("inconclusive", "no checks" if not self.checkable else "no fresh screen read")
+        # A subgoal seen met after an earlier turn stays met: its evidence
+        # (a search page's address) is gone once the next step runs.
+        # One never seen, with a later one holding now, may have passed between
+        # two reads: unknown, not failed.
+        unseen = []
+        for i, g in enumerate(self.subgoals):
+            if g.met_turn is not None:
+                continue
+            missing = next((c for c in g.checks if not holds(c, texts)), None)
+            if missing is None:
+                continue
+            if any(h.checks and all(holds(c, texts) for c in h.checks) for h in self.subgoals[i + 1 :]):
+                unseen.append(g.goal)
+                continue
+            return Verdict("failed", f'{g.goal}: the screen does not show "{missing.text}"')
+        if unseen:
+            return Verdict("inconclusive", f"never seen on screen: {unseen[0]}")
+        unchecked = [g.goal for g in self.subgoals if not g.checks]
+        if unchecked:
+            return Verdict("inconclusive", f"no check for: {unchecked[0]}")
+        changed = any(g.met_turn is not None for g in self.subgoals) or any(
+            c.baseline is not True for g in self.subgoals for c in g.checks
+        )
+        if not changed:
+            return Verdict("inconclusive", "every check already held before the task acted")
+        return Verdict("verified", "; ".join(f'"{c.text}"' for g in self.subgoals for c in g.checks))

@@ -228,7 +228,7 @@ def test_a_report_read_before_the_last_focus_move_does_not_count(monkeypatch):
     ran, asked = run(
         monkeypatch,
         [SEARCH],
-        ['type #3 "x"\nclick 120 90\n', 'press return\ndone "x"\n'],
+        ["press #3\nclick 120 90\n", 'press return\ndone "x"\n'],  # nothing typed: no commit
         on_cmd=slow_read,
         step_done=0.0,
         delay_s=0.05,
@@ -247,7 +247,7 @@ def test_a_report_read_after_the_last_focus_move_counts(monkeypatch):
     ran, asked = run(
         monkeypatch,
         [SEARCH],
-        ['type #3 "x"\nclick 120 90\n', 'press return\ndone "x"\n'],
+        ["press #3\nclick 120 90\n", 'press return\ndone "x"\n'],  # nothing typed: no commit
         on_cmd=fresh_read,
         step_done=0.0,
         delay_s=0.05,

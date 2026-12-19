@@ -1,8 +1,9 @@
 """One "yes" to a low-stakes prompt (the focus is unknown, no risk score)
-covers the same kind of line in the same app for the rest of the task.
-Sends, deletes, closes and Run ask every time, and a new task asks again.
-Without a known app (a whole-screen session) nothing is remembered: a yes
-in a browser must not cover a Return in a chat app."""
+covers the same kind of line in the same window for the rest of the task
+(safety/authority.py). Sends, deletes, closes, Run and commits ask every
+time, and a new task asks again. Without a known window nothing is
+remembered, and another window in front drops every yes: a yes in a browser
+must not cover a Return in a chat app (the WhatsApp incident, 18 Dec 2026)."""
 
 import asyncio
 import json
@@ -75,3 +76,67 @@ def test_a_new_task_asks_again(monkeypatch):
 def test_a_send_asks_every_time(monkeypatch):
     [asked] = run(monkeypatch, [("send both", [["press control+enter"], ["press control+enter", 'done "ok"']])])
     assert len(asked) == 2, asked
+
+
+def run_windows(monkeypatch, turns, fronts):
+    """One task, approving every prompt. `fronts[i]` is the opaque window
+    token the client reports after the i-th command ran (the first before
+    the task). Returns (prompts, every command sent to the client)."""
+    as_brain_host(monkeypatch, "windows")
+    planner(monkeypatch, turns, [])
+
+    async def go():
+        asked, sent = [], []
+        state = dict(held=[], pointer={"x": 0, "y": 0})
+        async with client("drive", platform="windows", drive_consent=True) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "client.state", **state, front=fronts[0])
+            await send(ws, "input.text.append", text="fill the form")
+            async with asyncio.timeout(15):
+                while True:
+                    event = json.loads(await ws.recv())
+                    kind, data = event["type"], event["data"]
+                    if kind == "computer.commands":
+                        for c in data["cmds"]:
+                            sent.append(c)
+                            front = fronts[min(len(sent), len(fronts) - 1)]
+                            await send(ws, "client.state", **state, front=front)
+                            await ack(ws, c)
+                    elif kind == "confirm.request":
+                        asked.append(data["summary"])
+                        await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=True)
+                    elif kind == "task.updated" and data.get("state") in ("done", "stopped", "failed"):
+                        break
+        return asked, sent
+
+    return asyncio.run(go())
+
+
+THREE_KEYS = [["press enter"], ["press space"], ["press enter", 'done "ok"']]
+
+
+def test_a_yes_covers_the_same_window_only(monkeypatch):
+    asked, _ = run_windows(monkeypatch, THREE_KEYS, ["w1"])
+    assert len(asked) == 1, asked
+
+
+def test_another_window_in_front_drops_the_yes(monkeypatch):
+    # The incident: a yes for Return in the browser covered Return in the
+    # chat app the model switched to. Now the chat window asks again.
+    asked, _ = run_windows(monkeypatch, THREE_KEYS, ["browser", "chat"])
+    assert len(asked) == 2, asked
+
+
+def test_approved_lines_carry_the_window_they_were_approved_in(monkeypatch):
+    _, sent = run_windows(monkeypatch, [["press left"], ["press enter", 'done "ok"']], ["w1"])
+    by_line = {c["line"]: c for c in sent}
+    assert "expect" not in by_line["press left"]  # nothing was approved
+    assert by_line["press enter"]["expect"] == {"front": "w1"}
+
+
+def test_a_commit_asks_every_time_in_the_same_window(monkeypatch):
+    turns = [['type "hi"'], ["press enter"], ['type "yo"'], ["press enter", 'done "ok"']]
+    asked, sent = run_windows(monkeypatch, turns, ["chat"])
+    commits = [a for a in asked if "submits content" in a]
+    assert len(commits) == 2, asked
+    assert '"hi"' in commits[0] and '"yo"' in commits[1]
