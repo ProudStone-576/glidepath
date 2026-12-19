@@ -88,6 +88,14 @@ def test_no_fresh_read_is_inconclusive():
     assert o.judge(None).kind == "inconclusive"
 
 
+def test_a_check_of_several_words_holds_in_any_order_with_words_between():
+    o = Outcomes([Subgoal("tell the club", [Check("meeting moved to friday")])])
+    o.baseline(screen_texts(table(dict(role="field", title="Write something"))))
+    sent = table(dict(role="text", title="The meeting has moved to Friday."))
+    assert o.judge(screen_texts(sent)).kind == "verified"
+    assert o.judge(screen_texts(table(dict(role="text", title="The meeting is on Friday")))).kind == "failed"
+
+
 def test_progress_counts_each_subgoal_once():
     o = two_steps()
     o.baseline(screen_texts(HOME))
@@ -120,7 +128,7 @@ def address(value):
     return dict(n=1, role="field", title="Address and search bar", value=value, x=10, y=10, w=200, h=20)
 
 
-async def replay(monkeypatch, turns, after_first=None, every_line_changes=False):
+async def replay(monkeypatch, turns, after_first=None, every_line_changes=False, asked=None):
     """Run a planned task in Background with a planner that writes `turns`
     (and PLAN when asked for checks). `after_first`: the element the screen
     shows once the first line ran. `every_line_changes`: each line ran gets a
@@ -134,6 +142,7 @@ async def replay(monkeypatch, turns, after_first=None, every_line_changes=False)
     from glidepath.providers.fake import FakeProvider
 
     prompts = []
+    asked = [] if asked is None else asked
 
     class Planner(FakeProvider):
         name = "test:planner"  # not fake: outcome checks run
@@ -175,6 +184,9 @@ async def replay(monkeypatch, turns, after_first=None, every_line_changes=False)
                             await ws.send(frame(seq=18, color="black"))
                             await send(ws, "media.frame.meta", seq=18, display=7)
                             await send(ws, "ax.elements", **payload(after_first, seq=18))
+                elif kind == "confirm.request":
+                    asked.append(data["summary"])
+                    await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=True)
                 elif kind == "task.updated" and data.get("state") in ("done", "failed", "stopped", "cancelled"):
                     return ran, data, prompts
 
@@ -212,3 +224,16 @@ def test_turns_without_progress_name_what_was_tried_then_end(monkeypatch):
     assert "press tab; press down; press up" in prompts[told[0]]
     assert final["state"] != "done"
     assert len(prompts) <= WIND_DOWN_TURNS + 1  # wound down, not the full 24-turn budget
+
+
+def test_after_an_approved_submit_a_failed_check_never_sends_the_planner_back(monkeypatch):
+    # Measured on Windows: a check that did not match the sent words made the
+    # planner send one message three times.
+    import asyncio
+
+    turns = [['type #1 "the meeting has moved to friday"', "press return", 'done "told them"']] * 3
+    asked = []
+    ran, final, prompts = asyncio.run(replay(monkeypatch, turns, every_line_changes=True, asked=asked))
+    assert any("submits content" in a for a in asked)
+    assert final["state"] == "done" and len(prompts) == 1
+    assert ran.count("press return") == 1

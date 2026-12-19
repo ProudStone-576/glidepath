@@ -142,8 +142,20 @@ def screen_texts(table, typed: Iterable[str] = ()) -> list[str] | None:
     return out
 
 
+def words(text: str) -> list[str]:
+    return re.findall(r"\w+", text)
+
+
 def holds(check: Check, texts: list[str]) -> bool:
-    return any(check.text in t for t in texts)
+    """The check's text in one screen text, or, for a check of several words,
+    all of its words in one text in any order ("meeting moved to friday"
+    holds for "The meeting has moved to Friday")."""
+    if any(check.text in t for t in texts):
+        return True
+    need = words(check.text)
+    if len(need) < 2:
+        return False
+    return any(set(need) <= set(words(t)) for t in texts)
 
 
 @dataclass

@@ -403,6 +403,13 @@ SLOW_READ_HINT = (
     "screenshot and try again, or click the field by its position and type without #N."
 )
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
+# `open "X"` found no installed app named X (clients/windows/src/win/launch.rs):
+# nothing was launched. X may be a web app, or a window that is already open.
+NOT_INSTALLED = " is not installed"
+NOT_INSTALLED_HINT = (
+    "no installed app has that name, so nothing was opened. If it is already on screen, use that window; "
+    "if it is a web app, open its address; otherwise say the app is missing."
+)
 # The client refused an approved line: the window in front or the focused
 # element is not the one the user approved it in (safety/authority.py).
 CONTEXT_CHANGED = "context_changed"
@@ -517,6 +524,8 @@ def recoverable(error, mode):
         return None
     if error.startswith(SLOW_READ):
         return SLOW_READ_HINT
+    if error.endswith(NOT_INSTALLED):
+        return NOT_INSTALLED_HINT
     if mode not in ("background", "dry-run"):
         return None
     return RECOVERY_HINTS.get(error.split(":")[0].strip())
@@ -563,6 +572,7 @@ class SessionBrain(Brain):
         self._typed_in_task: list[str] = []  # never evidence of an outcome
         self._tried: list[str] = []  # acting lines since the last subgoal was met
         self._quiet = 0
+        self._commits = 0  # submits that ran in this task (safety/consequence.py)
         self._turn_no = 0
         self._turn_cap = self.cfg.max_turns
 
@@ -698,6 +708,8 @@ class SessionBrain(Brain):
             await s.publish_tasks()
         elif cmd.verb in MUTATING:
             self._recoveries = 0
+            if self.gate.last_commit is cmd:
+                self._commits += 1
             self._tried = (self._tried + [cmd.as_written])[-TRIED_KEPT:]
             if cmd.verb in ("type", "el_type"):
                 self._typed_in_task.append(cmd.args["text"])
@@ -836,6 +848,14 @@ class SessionBrain(Brain):
         elif self._quiet >= WIND_DOWN_TURNS:
             self.cfg.max_turns = min(self.cfg.max_turns, turn + 1)
 
+    async def _judge(self, o: outcomes.Outcomes) -> outcomes.Verdict:
+        v = o.judge(await self._screen_fresh())
+        if v.kind == "failed" and self._commits:
+            # Something was submitted. Telling the planner it is not done
+            # makes it submit again (measured: one message sent three times).
+            v = outcomes.Verdict("inconclusive", f"after a submit: {v.detail}")
+        return v
+
     async def _await_plan(self) -> None:
         task = self._outcome_task
         if self.outcomes is None and task is not None and not task.done():
@@ -848,7 +868,7 @@ class SessionBrain(Brain):
         o = self.outcomes
         if o is None or not o.checkable or self._app_check():
             return await super()._verify_done(summary)
-        v = o.judge(await self._screen_fresh())
+        v = await self._judge(o)
         self._log("outcome_check", verdict=v.kind, detail=v.detail, failures=o.failures)
         if v.kind == "verified":
             self.print(f"done verified on screen: {v.detail}")
@@ -866,7 +886,7 @@ class SessionBrain(Brain):
     async def _early_done(self):
         o = self.outcomes
         if o is not None and o.checkable and not self._app_check():
-            v = o.judge(await self._screen_fresh())
+            v = await self._judge(o)
             if v.kind != "inconclusive":
                 # A contradicted check vetoes the decider's early yes; the planner keeps its turn.
                 self._log("outcome_check", verdict=v.kind, detail=v.detail, early=True)

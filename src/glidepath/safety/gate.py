@@ -653,6 +653,7 @@ class SafetyGate:
         # model's: a Return the user dictated is not a commit to ask about.
         # Every other rule still applies.
         self.dictated = False
+        self.last_commit: Command | None = None
         pc = self.platform != "macos"
         self.confirm_combos = CONFIRM_COMBOS + WINDOWS_CONFIRM_COMBOS if pc else CONFIRM_COMBOS
         self.close_combos = CLOSE_COMBOS + WINDOWS_CLOSE_COMBOS if pc else CLOSE_COMBOS
@@ -1105,6 +1106,8 @@ class SafetyGate:
     def track_content(self, cmd: Command, v: Verdict) -> None:
         """Pending content after a line that runs (command order)."""
         window = self.window()
+        if v.commit:
+            self.last_commit = cmd  # the brain counts it once the client ran it
         if v.commit and cmd.verb in KEY_VERBS:
             self.pending.committed(window)
         else:
