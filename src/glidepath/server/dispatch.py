@@ -102,7 +102,8 @@ def _reported_name(name: str) -> str:
 class WireGate(SafetyGate):
     def __init__(self, session, decider):
         self.s = session
-        self.grants = Grants()  # the yeses of this task, bound to their window (safety/authority.py)
+        self.grants = Grants()
+        self.declined = 0  # confirmations the user said no to (brain/outcomes.py)  # the yeses of this task, bound to their window (safety/authority.py)
         self.context = ""  # the latest assessment's context: the task, for the focus re-check
         cfg = session.cfg
         live = session.mode != "dry-run"
@@ -202,6 +203,8 @@ class WireGate(SafetyGate):
         if approved is True:
             self.grants.add(kind)
             self.bind(cmd)
+        if approved is not True:
+            self.declined += 1
         return approved is True
 
     async def assess(self, cmd, frame=None, context="", *args, **kw):
@@ -854,6 +857,10 @@ class SessionBrain(Brain):
             # Something was submitted. Telling the planner it is not done
             # makes it submit again (measured: one message sent three times).
             v = outcomes.Verdict("inconclusive", f"after a submit: {v.detail}")
+        elif v.kind == "verified" and getattr(self.gate, "declined", 0):
+            # The user said no to a line of this task: what the screen shows
+            # was not done by it (measured: a tab Edge restored).
+            v = outcomes.Verdict("inconclusive", f"after a declined confirmation: {v.detail}")
         return v
 
     async def _await_plan(self) -> None:
@@ -890,7 +897,7 @@ class SessionBrain(Brain):
             # turn is already streaming, and a wait for a newer read let it
             # act (measured: a sent message sent again).
             v = o.judge(self._screen_now())
-            if v.kind != "verified":
+            if v.kind != "verified" or getattr(self.gate, "declined", 0):
                 v = await self._judge(o)
             if v.kind != "inconclusive":
                 # A contradicted check vetoes the decider's early yes; the planner keeps its turn.

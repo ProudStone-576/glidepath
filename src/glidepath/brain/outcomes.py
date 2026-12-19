@@ -103,6 +103,12 @@ def parse_plan(reply: str) -> list[Subgoal]:
             if isinstance(s, str) and MIN_CHARS <= len(s.strip()) <= MAX_CHARS and s.isprintable()
         ][:MAX_CHECKS]
         if goal:
+            # Checks an earlier subgoal already has prove nothing new about
+            # this one (measured: "play the first video" checked by the
+            # search words): it counts as unchecked.
+            earlier = {c.text for g in out for c in g.checks}
+            if checks and {c.text for c in checks} <= earlier:
+                checks = []
             out.append(Subgoal(goal, checks))
     return out[:MAX_SUBGOALS]
 

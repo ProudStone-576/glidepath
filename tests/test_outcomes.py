@@ -44,6 +44,18 @@ def test_the_plan_reply_is_parsed_and_bounded():
     assert parse_plan("no json here") == [] and parse_plan("{not json}") == []
 
 
+def test_a_subgoal_checked_only_by_an_earlier_subgoals_text_is_unchecked():
+    reply = (
+        '{"subgoals": [{"goal": "search", "shows": ["tame impala"]},'
+        ' {"goal": "play the first video", "shows": ["Tame Impala"]}]}'
+    )
+    search, play = parse_plan(reply)
+    assert [c.text for c in search.checks] == ["tame impala"] and play.checks == []
+    o = Outcomes([search, play])
+    o.baseline(screen_texts(HOME))
+    assert o.judge(screen_texts(RESULTS)).kind == "inconclusive"
+
+
 def test_done_on_the_home_page_is_a_failed_proposal():
     # Measured on Windows: "played the first video" with the home page in front.
     o = two_steps()
@@ -251,3 +263,31 @@ def test_a_second_submit_of_the_same_text_says_so_in_its_prompt(monkeypatch):
     submits = [a for a in asked if "submits content" in a]
     assert len(submits) == 2
     assert REPEATED not in submits[0] and REPEATED in submits[1]
+
+
+def judge_in_brain(texts, commits=0, declined=0):
+    """SessionBrain._judge on a screen showing `texts`."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from glidepath.server.dispatch import SessionBrain
+
+    async def fresh():
+        return texts
+
+    brain = SimpleNamespace(_screen_fresh=fresh, _commits=commits, gate=SimpleNamespace(declined=declined))
+    o = Outcomes([Subgoal("play the first video", [Check("youtube.com/watch")])])
+    o.baseline(screen_texts(HOME))
+    return asyncio.run(SessionBrain._judge(brain, o)).kind
+
+
+def test_after_a_declined_line_the_screen_never_verifies_the_task():
+    # Measured on Windows: the user said no to the agent's search, and a tab
+    # Edge restored showed the result anyway.
+    assert judge_in_brain(screen_texts(WATCH)) == "verified"
+    assert judge_in_brain(screen_texts(WATCH), declined=1) == "inconclusive"
+
+
+def test_after_a_submit_a_failed_check_is_inconclusive():
+    assert judge_in_brain(screen_texts(HOME)) == "failed"
+    assert judge_in_brain(screen_texts(HOME), commits=1) == "inconclusive"
