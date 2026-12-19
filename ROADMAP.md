@@ -107,10 +107,19 @@ of an app that had just opened. A full-screen capture itself is 24 ms p50.
 4. **Outcome verification in the agent.** Implemented (above); open:
    measure verified success and false completion on the Windows set, and
    save routines only after a verified outcome.
-5. **WinEvent hooks** for foreground, focus and window changes instead of
-   polling, feeding a revisioned desktop state.
-6. **Live on Windows**: a Live control in the app and a measured Gemini Live
+5. **Desktop state manager** (next, by measured impact). Every remaining
+   failure in the 19 Dec Relay and YouTube runs is window context, none is
+   safety: the agent cannot switch to a window that is already open (a web
+   app is not an installed app), a window it opened covers the one it needs,
+   and a link opens in another browser. A revisioned model of running apps,
+   their windows, what is visible and what has focus, fed by WinEvent hooks
+   instead of polling, with a `switch` to a known window and a check that the
+   target is visible before acting. See WINDOWS-BENCHMARKS.md.
+6. **Fewer confirmations without weaker checks.** 16 confirmations in 12
+   approved messaging runs; some come from the older keyword layer (any
+   click in a task that says "send"), not from a submit.
+7. **Live on Windows**: a Live control in the app and a measured Gemini Live
    session.
-7. **Evaluation suite to 100 tasks**, each with a Windows-side outcome check.
-8. **Re-run the end-to-end benchmark** on 344b450, then the model path
+8. **Evaluation suite to 100 tasks**, each with a Windows-side outcome check.
+9. **Re-run the end-to-end benchmark** on 344b450, then the model path
    with a working model quota.
