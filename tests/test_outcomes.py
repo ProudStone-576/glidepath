@@ -1,6 +1,8 @@
 """A model's done is a proposal: checks written before the task acts are
 judged against what the screen shows, without a model (brain/outcomes.py)."""
 
+import pytest
+
 from glidepath.brain.outcomes import Check, Outcomes, Subgoal, normalize, parse_plan, screen_texts
 from glidepath.elements import parse_table
 
@@ -140,7 +142,9 @@ def address(value):
     return dict(n=1, role="field", title="Address and search bar", value=value, x=10, y=10, w=200, h=20)
 
 
-async def replay(monkeypatch, turns, after_first=None, every_line_changes=False, asked=None, step_done=1.0):
+async def replay(
+    monkeypatch, turns, after_first=None, every_line_changes=False, asked=None, step_done=1.0, plan=None, decider="fake"
+):
     """Run a planned task in Background with a planner that writes `turns`
     (and PLAN when asked for checks). `after_first`: the element the screen
     shows once the first line ran. `every_line_changes`: each line ran gets a
@@ -166,7 +170,7 @@ async def replay(monkeypatch, turns, after_first=None, every_line_changes=False,
         async def stream(self, messages, *a, **kw):
             text = messages[-1].content
             if text.startswith("You plan how to check"):
-                yield PLAN
+                yield plan or PLAN
                 return
             prompts.append(text)
             for line in turns[min(len(prompts), len(turns)) - 1]:
@@ -175,7 +179,7 @@ async def replay(monkeypatch, turns, after_first=None, every_line_changes=False,
     monkeypatch.setattr("glidepath.server.session.get_provider", lambda *_: Planner())
     monkeypatch.setenv("GLIDEPATH_FAKE_ANSWERS", json.dumps({"risk": 0.1, "step_done": step_done}))
     ran = []
-    async with client(decider="fake") as (ws, s):
+    async with client(decider=decider) as (ws, s):
         await send(ws, "ax.elements", **payload(address("https://www.youtube.com/")))
         await asyncio.sleep(0.05)
         await send(ws, "input.text.append", text="finish the checkout page")
@@ -291,3 +295,19 @@ def test_after_a_declined_line_the_screen_never_verifies_the_task():
 def test_after_a_submit_a_failed_check_is_inconclusive():
     assert judge_in_brain(screen_texts(HOME)) == "failed"
     assert judge_in_brain(screen_texts(HOME), commits=1) == "inconclusive"
+
+
+UNCHECKABLE = '{"subgoals": [{"goal": "play the first video", "shows": []}]}'
+
+
+@pytest.mark.parametrize("decider, state", [("local", "stopped"), ("fake", "done")])
+def test_with_nothing_to_check_a_blind_decider_never_makes_a_done(monkeypatch, decider, state):
+    # The app's offline decider answers step_done 0.5, the threshold, without
+    # looking: measured, "played the first video" on the search results page
+    # was taken as done. A decider that judges the screen (fake: 1.0) still decides.
+    import asyncio
+
+    turns = [["press #1", 'done "played the first video"']]
+    after = address("https://www.youtube.com/results?search_query=tame+impala")
+    ran, final, prompts = asyncio.run(replay(monkeypatch, turns, after_first=after, plan=UNCHECKABLE, decider=decider))
+    assert final["state"] == state

@@ -46,11 +46,13 @@ PROMPT = """You plan how to check a computer task, before it starts. Task:
 {task}
 
 Split it into its subgoals, in order (one or more, at most {n}). For each, give
-short text that will be visible on screen once that subgoal is done and is not
-there before: part of the web address in the browser's address bar, words in a
-window or tab title, a label, or a message shown as sent. Prefer text you are
-certain of (a site's address pattern, words from the task). Leave "shows" empty
-when you cannot know the text in advance.
+short text that will be visible inside the app once that subgoal is done and
+is not there before: part of the web address in the browser's address bar, a
+tab's title, a label or button, or a message shown as sent. The checker reads
+the app's own controls only: never a window's title bar or an app's name.
+Prefer text you are certain of (a site's address pattern, words from the task).
+Each subgoal needs its own text; leave "shows" empty when you cannot know it
+in advance.
 
 Reply with JSON only:
 {{"subgoals": [{{"goal": "...", "shows": ["..."]}}]}}"""

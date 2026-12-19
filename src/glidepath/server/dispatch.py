@@ -870,11 +870,26 @@ class SessionBrain(Brain):
                 async with asyncio.timeout(FRESH_READ_S):
                     await asyncio.shield(task)
 
+    def _blind_judge(self) -> bool:
+        """The decider answers step_done without looking (the offline one
+        says 0.5, the threshold, to everything): its yes is no evidence."""
+        return getattr(self.decider, "name", "") == "local"
+
+    async def _unchecked(self, summary, why: str):
+        """No check decides: the decider's word, unless it cannot judge, then
+        no verdict (the run ends unverified, never as a false done)."""
+        if self.outcomes is not None and self._blind_judge() and not self._app_check():
+            self._log("outcome_check", verdict="unverified", detail=f"{why}; the decider cannot judge the screen")
+            return None
+        return await super()._verify_done(summary)
+
     async def _verify_done(self, summary):
         await self._await_plan()
         o = self.outcomes
-        if o is None or not o.checkable or self._app_check():
+        if o is None or self._app_check():
             return await super()._verify_done(summary)
+        if not o.checkable:
+            return await self._unchecked(summary, "no checks")
         v = await self._judge(o)
         self._log("outcome_check", verdict=v.kind, detail=v.detail, failures=o.failures)
         if v.kind == "verified":
@@ -888,7 +903,7 @@ class SessionBrain(Brain):
             else:
                 self.feedback.append(f"You wrote done, but {v.detail}. Finish that part, or say what went wrong.")
             return 0.0
-        return await super()._verify_done(summary)
+        return await self._unchecked(summary, v.detail)
 
     async def _early_done(self):
         o = self.outcomes
