@@ -154,7 +154,31 @@ restored showed the results anyway (a declined confirmation now rules out
 words (a check that repeats an earlier subgoal's counts as none). One of
 them also opened the video in Firefox, not Edge.
 
-These are 6 to 12 runs per row on one laptop: enough to see a send that
+A rerun at 244969c went the other way (2/6 verified, 3 false `done`), so
+the set went to 5 rounds per task. Two causes, both fixed in 44b5362: with
+no check the model could write for "play the first video", the app's
+offline decider decided, and it answers 0.5 (the threshold) to everything
+without looking; and the model wrote a check ("edge") the brain can never
+see, since it reads no window title bars. Now a run whose checks cannot
+decide, judged only by that decider, ends unverified instead of done.
+
+5 rounds per task at 44b5362:
+
+| Task | Verified | False `done` | Ended unverified but the harness saw it done | Time p50 |
+|---|---|---|---|---|
+| open youtube in edge and search for tame impala | 3/5 | 2 | 0 | 5.6 s |
+| … and play the first video | 2/5 | **0** | 2 | 26.8 s |
+
+The trade-off is visible: no false `done` on the video task, but two runs
+that did play it are reported unverified. The two false `done`s on the
+search task came from the instant path (no planner, so no outcome checks):
+Edge showed the results address but the page title had not loaded when the
+harness looked, so these may be harness timing, not agent errors. One of
+them reported done after the user refused a line; its trace stops
+mid-turn, and `task done N` from the planner (which published the request as
+done without a check) is the likely path, refused since c8537b9.
+
+These are 5 to 12 runs per row on one laptop: enough to see a send that
 should not happen, not enough for a rate.
 
 ## Client stages
