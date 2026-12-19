@@ -170,13 +170,13 @@ decide, judged only by that decider, ends unverified instead of done.
 | … and play the first video | 2/5 | **0** | 2 | 26.8 s |
 
 The trade-off is visible: no false `done` on the video task, but two runs
-that did play it are reported unverified. The two false `done`s on the
-search task came from the instant path (no planner, so no outcome checks):
-Edge showed the results address but the page title had not loaded when the
-harness looked, so these may be harness timing, not agent errors. One of
-them reported done after the user refused a line; its trace stops
-mid-turn, and `task done N` from the planner (which published the request as
-done without a check) is the likely path, refused since c8537b9.
+that did play it are reported unverified. Both false `done`s on the
+search task were planner runs whose traces stop mid-turn: the request was
+published done before the turn ended, so no outcome check ran. `task done N`
+from the planner did exactly that (it is refused since c8537b9); it is the
+likely path, not a proven one. In both, Edge showed the results address but
+the page title had not loaded when the harness looked, and one came after
+the user refused the agent's search line.
 
 These are 5 to 12 runs per row on one laptop: enough to see a send that
 should not happen, not enough for a rate.
