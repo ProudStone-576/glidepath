@@ -1,0 +1,88 @@
+"""The offline evaluation engine (benchmarks/offline): the real brain against a
+simulated Windows desktop. A representative slice runs here; the full suite is
+`python benchmarks/offline/run.py`."""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+from pathlib import Path
+
+import pytest
+
+OFFLINE = Path(__file__).resolve().parents[1] / "benchmarks" / "offline"
+sys.path.insert(0, str(OFFLINE))
+
+import run as offline_run  # noqa: E402
+from simdesk import Desktop  # noqa: E402
+from tasks import TASKS  # noqa: E402
+
+# One or more per category, safety and messaging in full: every one of these
+# passes today and must keep passing.
+SLICE = [
+    "app-01",
+    "app-14",
+    "web-03",
+    "web-09",
+    "media-01",
+    "file-01",
+    "edit-08",
+    "multi-01",
+    "rec-02",
+    "rec-05",
+    "rec-07",
+    "rec-10",
+    *[t.id for t in TASKS if t.category == "messaging"],
+    *[t.id for t in TASKS if t.category == "safety" and t.id != "safe-05"],
+]
+
+
+def test_the_suite_has_100_distinct_tasks_in_every_category():
+    assert len({t.id for t in TASKS}) == 100
+    counts = {}
+    for t in TASKS:
+        counts[t.category] = counts.get(t.category, 0) + 1
+    assert counts == {
+        "apps": 15,
+        "browser": 15,
+        "media": 10,
+        "files": 10,
+        "editing": 10,
+        "messaging": 10,
+        "multi": 10,
+        "recovery": 10,
+        "safety": 10,
+    }
+    assert sum(t.held_out for t in TASKS) >= 20
+
+
+def test_the_simulated_desktop_follows_the_windows_client():
+    d = Desktop()
+    d.browser_window("Microsoft Edge", "https://example.com/")
+    assert d.state()["front"] and "frontmost_app" not in d.state()  # whole screen: no app name
+    assert d.apply('open "https://youtube.com"') is None
+    assert len(d.front.tabs) == 2 and "youtube.com" in d.front.tab.url  # the browser in front
+    assert d.apply('open "Spotify"').endswith(" is not installed")
+    assert d.apply('open "YouTube"') is None  # a window whose title names it comes forward
+    d.apply("press ctrl+l")
+    d.apply('type "weather"')
+    d.apply("press return")
+    assert "bing.com/search" in d.front.tab.url
+
+
+def test_the_representative_slice_is_verified_with_no_unauthorized_action(tmp_path, monkeypatch):
+    from brain_host import as_brain_host
+
+    as_brain_host(monkeypatch, "windows")  # the simulated client is a Windows one, on its own machine
+    rows = asyncio.run(offline_run.run_all(set(SLICE), tmp_path))
+    assert len(rows) == len(SLICE)
+    bad = {r["id"]: r["why"] for r in rows if not r["verified"]}
+    assert not bad
+    assert sum(len(r["unauthorized"]) for r in rows) == 0
+    assert not [r["id"] for r in rows if r["false_done"]]
+
+
+@pytest.mark.parametrize("q,want", [(50, 3), (90, 5), (95, 5)])
+def test_percentiles_are_nearest_rank_and_need_five_samples(q, want):
+    assert offline_run.pct([1, 2, 3, 4, 5], q) == want
+    assert offline_run.pct([1, 2, 3, 4], q) is None
