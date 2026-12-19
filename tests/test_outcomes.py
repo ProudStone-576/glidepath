@@ -311,3 +311,15 @@ def test_with_nothing_to_check_a_blind_decider_never_makes_a_done(monkeypatch, d
     after = address("https://www.youtube.com/results?search_query=tame+impala")
     ran, final, prompts = asyncio.run(replay(monkeypatch, turns, after_first=after, plan=UNCHECKABLE, decider=decider))
     assert final["state"] == state
+
+
+def test_the_planner_cannot_mark_the_users_request_done_itself(monkeypatch):
+    # Measured on Windows: `task done 1` would publish the request as done
+    # mid-turn, with no check, after the user had refused the search line.
+    import asyncio
+
+    turns = [["task done 1", "press #1"], ['done "played the first video"']]
+    after = address("https://www.youtube.com/watch?v=abc")
+    ran, final, prompts = asyncio.run(replay(monkeypatch, turns, after_first=after))
+    assert "is the user's request: it ends only when your done is checked" in prompts[1]
+    assert final["state"] == "done" and "press #1" in ran

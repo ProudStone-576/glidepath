@@ -769,6 +769,20 @@ class SessionBrain(Brain):
         await self.report_updates()
         return result
 
+    def _task_cmd(self, cmd):
+        """`task done #N` on the request this run serves would publish it as
+        done with no check (measured: the app showed done mid-turn, after
+        the user refused the search line). Only `done` ends it; the tasks
+        the planner added itself it may close."""
+        if cmd.args["op"] == "done" and cmd.args["id"] == self.executor.s.current:
+            self._log("task_done_refused", id=cmd.args["id"])
+            self.feedback.append(
+                f"task #{cmd.args['id']} is the user's request: it ends only when your done is checked, "
+                'so write done "what happened" instead.'
+            )
+            return
+        super()._task_cmd(cmd)
+
     # ------------------------------------------- outcomes and budgets (brain/outcomes.py)
     def _checks_enabled(self) -> bool:
         s = self.executor.s
