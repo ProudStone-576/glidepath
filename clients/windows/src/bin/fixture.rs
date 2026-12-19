@@ -31,7 +31,7 @@ mod app {
         RegisterClassW, SW_SHOW, SetTimer, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND,
         WM_DESTROY, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CHILD, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
     };
-    use windows::core::{PCWSTR, w};
+    use windows::core::{HSTRING, PCWSTR, w};
 
     pub const NAME_ID: i32 = 1;
     pub const PASSWORD_ID: i32 = 2;
@@ -123,10 +123,13 @@ mod app {
                 ..Default::default()
             };
             RegisterClassW(&wc);
+            // GLIDEPATH_FIXTURE_TITLE: tells two fixtures apart (the e2e test
+            // of `open` switching to an open window).
+            let title = HSTRING::from(std::env::var("GLIDEPATH_FIXTURE_TITLE").unwrap_or("Glidepath Fixture".into()));
             let hwnd = CreateWindowExW(
                 WINDOW_EX_STYLE(0),
                 class,
-                w!("Glidepath Fixture"),
+                &title,
                 WS_POPUP | WS_BORDER | WS_VISIBLE,
                 120,
                 120,

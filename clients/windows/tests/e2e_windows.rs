@@ -106,7 +106,12 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
+    fixture_titled("Glidepath Fixture")
+}
+
+fn fixture_titled(title: &str) -> Fixture {
     let mut child = Command::new(env!("CARGO_BIN_EXE_glidepath-fixture"))
+        .env("GLIDEPATH_FIXTURE_TITLE", title)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -948,6 +953,33 @@ fn open_finds_known_folders_by_name() {
 }
 
 #[test]
+fn open_switches_to_an_open_window_when_no_app_has_that_name() {
+    // A web app in its own window is not an installed app: `open "Relay"`
+    // failed with Relay in front (Relay benchmark, 19 Dec 2026). A probe
+    // window goes behind a second fixture, then `open` by its name brings it
+    // back. Only windows this test started are used.
+    if !enabled() {
+        return;
+    }
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    win::init().unwrap();
+    let probe = fixture_titled("Glidepath Switch Probe");
+    let _cover = fixture_titled("Glidepath Cover");
+    std::thread::sleep(Duration::from_millis(300));
+    let t = Instant::now();
+    let opened = win::launch::open("glidepath switch probe").unwrap();
+    let ms = t.elapsed().as_millis();
+    let mut pid = 0u32;
+    // SAFETY: reads the owner of the current foreground window.
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
+    println!("switch {ms} ms {opened:?}");
+    assert_eq!(opened.via, "window");
+    assert!(opened.ready, "{opened:?}");
+    assert_eq!(pid, probe.pid);
+    assert!(win::launch::open("glidepath switch probe that is not open").is_err());
+}
+
+#[test]
 fn store_apps_open_by_their_start_menu_name() {
     // Microsoft Store apps have no shortcut file: they are found in the
     // Start menu's app list (the shell's Apps folder) and started by ID.
@@ -966,7 +998,8 @@ fn store_apps_open_by_their_start_menu_name() {
     };
     let opened = win::launch::open(name).unwrap();
     println!("{name}: {opened:?}");
-    assert_eq!(opened.via, "start_apps");
+    // Already running: its open window is brought forward instead of a launch.
+    assert!(matches!(opened.via, "start_apps" | "window"), "{opened:?}");
     assert!(opened.ready, "{opened:?}");
 }
 

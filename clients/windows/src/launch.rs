@@ -104,9 +104,47 @@ pub fn best_shortcut<'a>(app: &str, stems: &'a [String]) -> Option<&'a String> {
     })
 }
 
+/// The open window to switch to for `app` when no installed app has that
+/// name (a web app in its own window, a document): among `titles`, top to
+/// bottom, the first that holds every word of the name as a whole word, any
+/// case. A web app's window is not an installed app (Relay benchmark, 19 Dec
+/// 2026: `open "Relay"` failed with the Relay window in front).
+pub fn window_for(app: &str, titles: &[String]) -> Option<usize> {
+    let words = |s: &str| -> Vec<String> {
+        s.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let want = words(app);
+    if want.is_empty() {
+        return None;
+    }
+    titles.iter().position(|t| {
+        let have = words(t);
+        want.iter().all(|w| have.contains(w))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_open_window_is_found_by_the_words_of_its_name() {
+        let titles: Vec<String> = [
+            "Untitled - Notepad",
+            "Relay - Personal - Microsoft Edge",
+            "Relay notes.txt",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(window_for("Relay", &titles), Some(1)); // the topmost of two
+        assert_eq!(window_for("relay notes", &titles), Some(2));
+        assert_eq!(window_for("Rela", &titles), None); // whole words only
+        assert_eq!(window_for("Slack", &titles), None);
+        assert_eq!(window_for(" - ", &titles), None);
+    }
 
     #[test]
     fn links_open_in_the_browser_as_given() {

@@ -11,7 +11,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GW_OWNER, GWL_EXSTYLE, GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowTextLengthW,
+    GW_OWNER, GWL_EXSTYLE, GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowTextLengthW, GetWindowTextW,
     GetWindowThreadProcessId, SMTO_ABORTIFHUNG, SW_RESTORE, SW_SHOWNORMAL, SendMessageTimeoutW, SetForegroundWindow,
     ShowWindow, WM_NULL, WS_EX_NOACTIVATE,
 };
@@ -171,6 +171,28 @@ pub fn start_apps() -> Vec<(String, String)> {
     apps
 }
 
+/// How long the Store app list is reused: listing it takes 4 to 13 s here
+/// (277 entries), and apps are rarely installed mid-session.
+const START_APPS_TTL: Duration = Duration::from_secs(600);
+
+/// Store apps as (display name, AppUserModelID).
+type StartApps = Vec<(String, String)>;
+
+fn start_apps_cached() -> StartApps {
+    use std::sync::Mutex;
+    static CACHE: Mutex<Option<(Instant, StartApps)>> = Mutex::new(None);
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, apps)) = cache.as_ref()
+        && at.elapsed() < START_APPS_TTL
+        && !apps.is_empty()
+    {
+        return apps.clone();
+    }
+    let apps = start_apps();
+    *cache = Some((Instant::now(), apps.clone()));
+    apps
+}
+
 fn start_menus() -> Vec<PathBuf> {
     ["ProgramData", "APPDATA"]
         .iter()
@@ -265,6 +287,49 @@ fn bring_forward(w: &RawWindow) -> bool {
         }
         moved
     }
+}
+
+fn window_title(hwnd: HWND) -> String {
+    let mut buf = [0u16; 512];
+    // SAFETY: the buffer outlives the call, which writes at most its length.
+    let n = unsafe { GetWindowTextW(hwnd, &mut buf) };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+/// No installed app has this name: switch to an open window whose title
+/// names it (`launch::window_for`), and wait until it is in front and
+/// answering. Titles stay in the client; the brain gets the image name.
+fn switch_to(app: &str) -> Option<Opened> {
+    let windows: Vec<RawWindow> = super::probe::raw_windows()
+        .into_iter()
+        .filter(|w| w.visible && !w.cloaked && !w.tool && app_window(super::probe::hwnd(w.hwnd)))
+        .collect();
+    let titles: Vec<String> = windows
+        .iter()
+        .map(|w| window_title(super::probe::hwnd(w.hwnd)))
+        .collect();
+    let w = &windows[launch::window_for(app, &titles)?];
+    let hwnd = super::probe::hwnd(w.hwnd);
+    let started = Instant::now();
+    let mut asked = Instant::now() - Duration::from_secs(1);
+    let ready = loop {
+        if foreground() == hwnd && answers(hwnd) {
+            break true;
+        }
+        if started.elapsed() >= READY_LIMIT {
+            break false;
+        }
+        if asked.elapsed() >= Duration::from_millis(300) {
+            bring_forward(w);
+            asked = Instant::now();
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    Some(Opened {
+        via: "window",
+        ready,
+        app: image_stem(hwnd),
+    })
 }
 
 /// How long an app already in front gets to open the request in its own window.
@@ -404,10 +469,15 @@ pub fn open(name: &str) -> Result<Opened, String> {
                         return Err(format!("could not start {app}"));
                     }
                     "start_menu"
+                } else if let Some(window) = switch_to(&app) {
+                    // An open window with that name (a web app, a document, a
+                    // Store app already running): milliseconds, where the
+                    // Store app list below takes seconds.
+                    return Ok(window);
                 } else {
                     // Store apps (ChatGPT, Spotify, Calculator ...) have no
                     // shortcut file: start them by their AppUserModelID.
-                    let apps = start_apps();
+                    let apps = start_apps_cached();
                     let names: Vec<String> = apps.iter().map(|(n, _)| n.clone()).collect();
                     let best = launch::best_shortcut(&app, &names).ok_or_else(|| format!("{app} is not installed"))?;
                     let id = &apps[names.iter().position(|n| n == best).unwrap_or(0)].1;
