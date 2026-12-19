@@ -289,6 +289,9 @@ class WireSink(Executor):
         # The brain's stop check (SessionBrain sets it): asked again after the
         # last await before a line is posted.
         self.stopping = lambda: False
+        # Apps `open` brought up and the client saw ready, in this task:
+        # outcome evidence the element table cannot give (no title bars).
+        self.opened_ready: list[str] = []
 
     async def execute(self, cmd, frame):
         s = self.s
@@ -377,6 +380,8 @@ class WireSink(Executor):
             display = observed.get("opened_app")
             if isinstance(display, str) and display.isprintable() and len(display) <= 256:
                 result.opened_app = display
+                if observed.get("ready") is True:
+                    self.opened_ready.append(display)
         return result
 
 
@@ -795,11 +800,21 @@ class SessionBrain(Brain):
             and not name.startswith("fake:")
         )
 
+    def _with_opened(self, texts: list[str] | None) -> list[str] | None:
+        """Plus the apps this task opened and the client saw ready: "Open
+        Edge" is otherwise never visible (measured: every correct search
+        ended unverified on it)."""
+        if texts is None:
+            return None
+        opened = getattr(self.executor, "opened_ready", [])
+        return texts + [outcomes.normalize(a) for a in opened]
+
     def _screen_now(self) -> list[str] | None:
         frame = self.ring.newest()
         if frame is None or self.elements is None:
             return None
-        return outcomes.screen_texts(self.elements.for_frame(frame.width, frame.height), self._typed_in_task)
+        table = self.elements.for_frame(frame.width, frame.height)
+        return self._with_opened(outcomes.screen_texts(table, self._typed_in_task))
 
     async def _screen_fresh(self) -> list[str] | None:
         """What the screen shows, from a read at or after the newest frame; None if none comes."""
@@ -809,7 +824,7 @@ class SessionBrain(Brain):
         table = await self.elements.wait_for(frame.seq, frame.width, frame.height, FRESH_READ_S)
         if table is None or table.frame_seq < frame.seq:
             return None
-        return outcomes.screen_texts(table, self._typed_in_task)
+        return self._with_opened(outcomes.screen_texts(table, self._typed_in_task))
 
     def _start_outcomes(self, task) -> None:
         if not self._checks_enabled():

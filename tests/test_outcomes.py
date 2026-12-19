@@ -323,3 +323,23 @@ def test_the_planner_cannot_mark_the_users_request_done_itself(monkeypatch):
     ran, final, prompts = asyncio.run(replay(monkeypatch, turns, after_first=after))
     assert "is the user's request: it ends only when your done is checked" in prompts[1]
     assert final["state"] == "done" and "press #1" in ran
+
+
+def test_an_app_the_task_opened_and_saw_ready_counts_as_shown():
+    # Measured on Windows: "Open Microsoft Edge" (check "edge") was never
+    # visible in the element table, so every correct search ended unverified.
+    from types import SimpleNamespace
+
+    from glidepath.server.dispatch import SessionBrain
+
+    o = Outcomes(
+        [
+            Subgoal("open Edge", [Check("edge")]),
+            Subgoal("search for tame impala", [Check(normalize("search_query=tame+impala"))]),
+        ]
+    )
+    o.baseline(screen_texts(HOME))
+    brain = SimpleNamespace(executor=SimpleNamespace(opened_ready=[]))
+    assert o.judge(SessionBrain._with_opened(brain, screen_texts(RESULTS))).kind == "inconclusive"
+    brain.executor.opened_ready.append("msedge")
+    assert o.judge(SessionBrain._with_opened(brain, screen_texts(RESULTS))).kind == "verified"
