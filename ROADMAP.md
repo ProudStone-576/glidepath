@@ -122,11 +122,23 @@ of an app that had just opened. A full-screen capture itself is 24 ms p50.
    on the Relay set yet (Gemini quota). Open: app identity of the window in
    front for the brain (a link still lands in another browser), WinEvent
    hooks.
-6. **Fewer confirmations without weaker checks.** 16 confirmations in 12
+6. **Model routing (investigated 19 Dec, not built).** From the session
+   traces of the 19 Dec runs (Gemini 3.5 Flash-Lite): a planner turn's time
+   to first command is 1.8 s p50 / 2.2 s p90 (109 turns), 2.7 turns per run;
+   the outcome-check call is 1.0 s p50 / 1.3 s p90 (43 calls), runs beside
+   the first planner turn and adds no wait unless the model says done in its
+   first turn (then at most 1.5 s). It is text only, about 400 output tokens
+   at most, already on the cheapest model in use; routing it elsewhere would
+   save little. The step_done question already runs locally (the offline
+   decider), which is why outcome checks were needed. What would save the
+   most is fewer planner turns, not a cheaper model per turn: 4.0 to 4.6
+   model calls per verified run on the 19 Dec sets. Not measured: a smaller
+   planner model on the same tasks.
+7. **Fewer confirmations without weaker checks.** 16 confirmations in 12
    approved messaging runs; some come from the older keyword layer (any
    click in a task that says "send"), not from a submit.
-7. **Live on Windows**: a Live control in the app and a measured Gemini Live
+8. **Live on Windows**: a Live control in the app and a measured Gemini Live
    session.
-8. **Evaluation suite to 100 tasks**, each with a Windows-side outcome check.
-9. **Re-run the end-to-end benchmark** on 344b450, then the model path
+9. **Evaluation suite to 100 tasks**, each with a Windows-side outcome check.
+10. **Re-run the end-to-end benchmark** on 344b450, then the model path
    with a working model quota.
