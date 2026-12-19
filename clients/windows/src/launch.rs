@@ -104,6 +104,17 @@ pub fn best_shortcut<'a>(app: &str, stems: &'a [String]) -> Option<&'a String> {
     })
 }
 
+/// Does a window's process image (its file name without `.exe`, any case)
+/// belong to the installed app `open` resolved (`parse`)? Whole name only:
+/// `code` is VS Code, not `codex`. `open` brings that app's top window
+/// forward instead of starting another instance, as the command grammar says
+/// ("open or bring forward an app") and as macOS does; without it a second
+/// Notepad took the text meant for the one the user had open (offline
+/// benchmark, 19 Dec 2026: 7 of 100 tasks).
+pub fn same_app(app: &str, image_stem: &str) -> bool {
+    !app.is_empty() && image_stem.eq_ignore_ascii_case(app)
+}
+
 /// The open window to switch to for `app` when no installed app has that
 /// name (a web app in its own window, a document): among `titles`, top to
 /// bottom, the first that holds every word of the name as a whole word, any
@@ -144,6 +155,16 @@ mod tests {
         assert_eq!(window_for("Rela", &titles), None); // whole words only
         assert_eq!(window_for("Slack", &titles), None);
         assert_eq!(window_for(" - ", &titles), None);
+    }
+
+    #[test]
+    fn an_installed_app_is_matched_by_its_whole_image_name() {
+        assert!(same_app("notepad", "Notepad"));
+        assert!(same_app("msedge", "msedge"));
+        assert!(same_app("code", "Code"));
+        assert!(!same_app("code", "codex"));
+        assert!(!same_app("notepad", "notepad++"));
+        assert!(!same_app("", ""));
     }
 
     #[test]

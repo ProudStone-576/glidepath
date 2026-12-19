@@ -60,6 +60,7 @@ class Window:
     zoom: int = 100
     focus: str = ""  # address | search | draft | document | rename | ""
     address: str = ""  # address bar text while it has focus
+    address_selected: bool = False  # Ctrl+L selects the whole address
     hung: int = 0  # the next N element reads time out (an unresponsive app)
     selected: str = ""  # explorer: the selected file
     undo: list[str] = field(default_factory=list)  # editor: earlier texts
@@ -139,6 +140,7 @@ class Desktop:
         self.report_front_app = False  # the real client sends no app name in a whole-screen session
         self.fail_next: dict[str, str] = {}  # verb -> error the client returns once (failure injection)
         self.launch_opens_dialog = ""  # an app whose launch shows a first-run dialog
+        self.reuse_windows = True  # False: the client before window reuse (every open starts an instance)
         self.target_app = ""  # One App sessions: input and opens go to this app only
         self.reloads = 0
         self.typed_secret: list[str] = []  # text typed into a password field
@@ -418,6 +420,9 @@ class Desktop:
             "media player": "Media Player",
         }
         app = alias.get(key) or next((a for a in self.installed if a.lower() == key), None)
+        if app is not None and self.reuse_windows and (existing := self.windows_by_app(app)):
+            self.raise_window(existing[0])  # glidepath-windows: an open app's top window comes forward
+            return None
         if app is not None:
             w = self.new_window(app)
             if app == self.launch_opens_dialog:
@@ -512,7 +517,7 @@ class Desktop:
                 return None
             if w.browser and t is not None:
                 if key == "l":
-                    w.focus, w.address = "address", ""
+                    w.focus, w.address, w.address_selected = "address", t.url, True  # the address, selected
                 elif key == "t":
                     w.tabs.append(Tab("edge://newtab"))
                     w.active = len(w.tabs) - 1
@@ -626,7 +631,8 @@ class Desktop:
     def _type(self, w: Window, text: str) -> None:
         t = w.tab
         if w.focus == "address":
-            w.address += text
+            w.address = text if w.address_selected else w.address + text
+            w.address_selected = False
         elif w.focus == "search" and t is not None:
             t.field_text += text
         elif w.focus == "draft" and t is not None:

@@ -462,7 +462,8 @@ fn drive_fixture_click_type_click() {
 }
 
 /// `open "Notepad"` in Take over starts Notepad through the Windows shell, by
-/// name only; a path or command line is refused before anything starts.
+/// name only, or brings an open Notepad forward; a path or command line is
+/// refused before anything starts.
 #[test]
 fn open_starts_an_app_by_name_and_refuses_command_lines() {
     if !enabled() {
@@ -483,13 +484,22 @@ fn open_starts_an_app_by_name_and_refuses_command_lines() {
     assert!(glidepath_windows::win::launch::open("cmd /c echo hi").is_err());
     assert_eq!(count(), before, "nothing started for refused names");
     let opened = glidepath_windows::win::launch::open("Notepad").unwrap();
-    assert_eq!(opened.via, "shell");
     assert!(opened.ready, "Notepad came to the front and answers: {opened:?}");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while count() <= before && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(200));
+    if before == 0 {
+        assert_eq!(opened.via, "shell");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while count() <= before && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        assert!(count() > before, "Notepad started");
     }
-    assert!(count() > before, "Notepad started");
+    // A second open brings that window forward instead of starting another Notepad.
+    let started = count();
+    let again = glidepath_windows::win::launch::open("Notepad").unwrap();
+    assert_eq!(again.via, "existing_window", "{again:?}");
+    assert!(again.ready);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(count(), started, "no second Notepad");
     let _ = std::process::Command::new("powershell")
         .args([
             "-NoProfile",

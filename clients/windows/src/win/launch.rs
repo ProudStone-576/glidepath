@@ -309,6 +309,27 @@ fn switch_to(app: &str) -> Option<Opened> {
         .map(|w| window_title(super::probe::hwnd(w.hwnd)))
         .collect();
     let w = &windows[launch::window_for(app, &titles)?];
+    Some(activate(w, "window"))
+}
+
+/// An installed app that already shows a window: its topmost one comes
+/// forward (restored when minimized) instead of a second instance starting
+/// (`launch::same_app`). Folders and links never come here.
+fn existing_window(app: &str) -> Option<Opened> {
+    let w = super::probe::raw_windows().into_iter().find(|w| {
+        w.visible
+            && !w.cloaked
+            && !w.tool
+            && app_window(super::probe::hwnd(w.hwnd))
+            && super::probe::image_path(w.pid)
+                .and_then(|p| Some(Path::new(&p).file_stem()?.to_string_lossy().into_owned()))
+                .is_some_and(|stem| launch::same_app(app, &stem))
+    })?;
+    Some(activate(&w, "existing_window"))
+}
+
+/// Bring `w` to the front and wait until it is there and answering.
+fn activate(w: &RawWindow, via: &'static str) -> Opened {
     let hwnd = super::probe::hwnd(w.hwnd);
     let started = Instant::now();
     let mut asked = Instant::now() - Duration::from_secs(1);
@@ -325,11 +346,11 @@ fn switch_to(app: &str) -> Option<Opened> {
         }
         std::thread::sleep(Duration::from_millis(25));
     };
-    Some(Opened {
-        via: "window",
+    Opened {
+        via,
         ready,
         app: image_stem(hwnd),
-    })
+    }
 }
 
 /// How long an app already in front gets to open the request in its own window.
@@ -451,6 +472,9 @@ pub fn open(name: &str) -> Result<Opened, String> {
                     ready: shown.is_some(),
                     app: shown,
                 });
+            }
+            if let Some(window) = existing_window(&app) {
+                return Ok(window);
             }
             let via = if shell_open(Path::new(&app)) {
                 "shell"
