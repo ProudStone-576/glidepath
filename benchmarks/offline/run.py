@@ -236,7 +236,7 @@ def main() -> int:
         ).stdout.strip()
         dirty = bool(
             subprocess.run(
-                ["git", "status", "--porcelain", "src"], capture_output=True, text=True, cwd=HERE
+                ["git", "status", "--porcelain", "src"], capture_output=True, text=True, cwd=HERE.parents[1]
             ).stdout.strip()
         )
         result = dict(

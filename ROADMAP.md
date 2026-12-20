@@ -88,6 +88,14 @@ mostly the app itself), the first frame of each client session (601 ms p50)
 and, until 344b450, focus reads that waited up to 500 ms behind element reads
 of an app that had just opened. A full-screen capture itself is 24 ms p50.
 
+Windows numbers for the brain's own steps, the local WebSocket round trip
+and end of speech to feedback (simulated model latency) are in
+PERFORMANCE.md (`scripts/perf_report.py`). Found while measuring: the
+brain's session clock is `time.monotonic()`, which ticks every 15.625 ms on
+Windows, so every timing the brain logs or reports there is a whole number
+of ticks. Moving it to `perf_counter` touches every timestamp producer,
+`brain/loop.py` included, so it waits for the uncommitted loop.py work.
+
 ## Next, in order of measured impact
 
 1. **Done (344b450): focus reads off the element-read queue.** 505 ms

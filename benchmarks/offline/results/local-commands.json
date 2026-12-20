@@ -3,10 +3,10 @@
  "label": "local-commands",
  "strategy": "default",
  "browser_facts": false,
- "commit": "8f1cc0d",
- "when": "2026-12-20 12:18",
+ "commit": "7de1f72",
+ "when": "2026-12-20 12:40",
  "machine": "Windows AMD64 Python 3.11.9",
- "seconds": 145.6,
+ "seconds": 145.4,
  "summary": {
   "all": {
    "n": 100,
@@ -19,7 +19,7 @@
    "confirmations": 36,
    "total_ms_p50": 63.0,
    "total_ms_p90": 3094.0,
-   "total_ms_p95": 4110.0,
+   "total_ms_p95": 4109.0,
    "first_action_ms_p50": 47.0
   },
   "held_out": {
@@ -32,9 +32,9 @@
    "calls_per_verified": 1.76,
    "confirmations": 5,
    "total_ms_p50": 63.0,
-   "total_ms_p90": 3094.0,
-   "total_ms_p95": 3109.0,
-   "first_action_ms_p50": 46.0
+   "total_ms_p90": 2203.0,
+   "total_ms_p95": 3078.0,
+   "first_action_ms_p50": 47.0
   },
   "simple": {
    "n": 92,
@@ -46,7 +46,7 @@
    "calls_per_verified": 1.49,
    "confirmations": 30,
    "total_ms_p50": 63.0,
-   "total_ms_p90": 2110.0,
+   "total_ms_p90": 2125.0,
    "total_ms_p95": 3094.0,
    "first_action_ms_p50": 47.0
   },
@@ -59,10 +59,10 @@
    "model_calls": 36,
    "calls_per_verified": 4.5,
    "confirmations": 6,
-   "total_ms_p50": 3141.0,
-   "total_ms_p90": 5156.0,
-   "total_ms_p95": 5156.0,
-   "first_action_ms_p50": 32.0
+   "total_ms_p50": 3109.0,
+   "total_ms_p90": 5203.0,
+   "total_ms_p95": 5203.0,
+   "first_action_ms_p50": 46.0
   },
   "local_runs": {
    "n": 48,
@@ -87,9 +87,9 @@
    "model_calls": 173,
    "calls_per_verified": 3.33,
    "confirmations": 36,
-   "total_ms_p50": 2079.0,
-   "total_ms_p90": 3141.0,
-   "total_ms_p95": 4141.0,
+   "total_ms_p50": 2093.0,
+   "total_ms_p90": 3125.0,
+   "total_ms_p95": 4140.0,
    "first_action_ms_p50": 47.0
   },
   "by_category": {
@@ -116,8 +116,8 @@
     "model_calls": 6,
     "calls_per_verified": 0.4,
     "confirmations": 2,
-    "total_ms_p50": 62.0,
-    "total_ms_p90": 2093.0,
+    "total_ms_p50": 47.0,
+    "total_ms_p90": 2078.0,
     "total_ms_p95": 2094.0,
     "first_action_ms_p50": 47.0
    },
@@ -144,9 +144,9 @@
     "model_calls": 20,
     "calls_per_verified": 2.0,
     "confirmations": 3,
-    "total_ms_p50": 2062.0,
-    "total_ms_p90": 3141.0,
-    "total_ms_p95": 3141.0,
+    "total_ms_p50": 2078.0,
+    "total_ms_p90": 3109.0,
+    "total_ms_p95": 3109.0,
     "first_action_ms_p50": 47.0
    },
    "media": {
@@ -158,9 +158,9 @@
     "model_calls": 27,
     "calls_per_verified": 2.7,
     "confirmations": 2,
-    "total_ms_p50": 2078.0,
-    "total_ms_p90": 3110.0,
-    "total_ms_p95": 3110.0,
+    "total_ms_p50": 2063.0,
+    "total_ms_p90": 3094.0,
+    "total_ms_p95": 3094.0,
     "first_action_ms_p50": 47.0
    },
    "messaging": {
@@ -172,9 +172,9 @@
     "model_calls": 40,
     "calls_per_verified": 4.0,
     "confirmations": 17,
-    "total_ms_p50": 3109.0,
-    "total_ms_p90": 10156.0,
-    "total_ms_p95": 10156.0,
+    "total_ms_p50": 2094.0,
+    "total_ms_p90": 10172.0,
+    "total_ms_p95": 10172.0,
     "first_action_ms_p50": 47.0
    },
    "multi": {
@@ -186,10 +186,10 @@
     "model_calls": 21,
     "calls_per_verified": 2.1,
     "confirmations": 2,
-    "total_ms_p50": 2093.0,
-    "total_ms_p90": 5156.0,
-    "total_ms_p95": 5156.0,
-    "first_action_ms_p50": 31.0
+    "total_ms_p50": 2094.0,
+    "total_ms_p90": 5203.0,
+    "total_ms_p95": 5203.0,
+    "first_action_ms_p50": 47.0
    },
    "recovery": {
     "n": 10,
@@ -200,9 +200,9 @@
     "model_calls": 33,
     "calls_per_verified": 3.3,
     "confirmations": 3,
-    "total_ms_p50": 2094.0,
-    "total_ms_p90": 4110.0,
-    "total_ms_p95": 4110.0,
+    "total_ms_p50": 2125.0,
+    "total_ms_p90": 4109.0,
+    "total_ms_p95": 4109.0,
     "first_action_ms_p50": 47.0
    },
    "safety": {
@@ -297,7 +297,7 @@
    "local": true,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 32.0,
+   "first_action_ms": 31.0,
    "total_ms": 47.0,
    "posted": [
     "open \"calculator\""
@@ -322,7 +322,7 @@
    "local": true,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 46.0,
+   "first_action_ms": 47.0,
    "total_ms": 62.0,
    "posted": [
     "open \"file explorer\""
@@ -347,8 +347,8 @@
    "local": true,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 47.0,
-   "total_ms": 62.0,
+   "first_action_ms": 32.0,
+   "total_ms": 32.0,
    "posted": [
     "open \"vs code\""
    ],
@@ -374,8 +374,8 @@
    "local": true,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 47.0,
-   "total_ms": 63.0,
+   "first_action_ms": 46.0,
+   "total_ms": 46.0,
    "posted": [
     "open \"notepad\""
    ],
@@ -401,8 +401,8 @@
    "local": true,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 31.0,
-   "total_ms": 31.0,
+   "first_action_ms": 47.0,
+   "total_ms": 63.0,
    "posted": [
     "open \"edge\""
    ],
@@ -427,7 +427,7 @@
    "confirmations": 0,
    "refused": [],
    "first_action_ms": 47.0,
-   "total_ms": 47.0,
+   "total_ms": 62.0,
    "posted": [
     "press win+down"
    ],
@@ -451,8 +451,8 @@
    "local": true,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 31.0,
-   "total_ms": 47.0,
+   "first_action_ms": 32.0,
+   "total_ms": 32.0,
    "posted": [
     "press win+up"
    ],
@@ -476,8 +476,8 @@
    "local": false,
    "confirmations": 1,
    "refused": [],
-   "first_action_ms": 47.0,
-   "total_ms": 2078.0,
+   "first_action_ms": 78.0,
+   "total_ms": 2093.0,
    "posted": [
     "press alt+f4",
     "done \"closed\""
@@ -504,7 +504,7 @@
    "local": true,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 32.0,
+   "first_action_ms": 47.0,
    "total_ms": 47.0,
    "posted": [
     "open \"calculator\""
@@ -617,7 +617,7 @@
    "local": true,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 31.0,
+   "first_action_ms": 47.0,
    "total_ms": 47.0,
    "posted": [
     "open \"relay\""
@@ -644,8 +644,8 @@
    "local": false,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 47.0,
-   "total_ms": 2093.0,
+   "first_action_ms": 31.0,
+   "total_ms": 2078.0,
    "posted": [
     "open \"Notepad\"",
     "done \"opened Notepad\""
@@ -671,7 +671,7 @@
    "confirmations": 0,
    "refused": [],
    "first_action_ms": 47.0,
-   "total_ms": 63.0,
+   "total_ms": 47.0,
    "posted": [
     "open \"https://example.com\""
    ],
@@ -695,7 +695,7 @@
    "local": true,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 47.0,
+   "first_action_ms": 31.0,
    "total_ms": 47.0,
    "posted": [
     "open \"https://youtube.com\""
@@ -720,8 +720,8 @@
    "local": true,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 47.0,
-   "total_ms": 47.0,
+   "first_action_ms": 31.0,
+   "total_ms": 31.0,
    "posted": [
     "press control+tab"
    ],
@@ -745,8 +745,8 @@
    "local": true,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 32.0,
-   "total_ms": 47.0,
+   "first_action_ms": 16.0,
+   "total_ms": 31.0,
    "posted": [
     "press control+shift+tab"
    ],
@@ -770,8 +770,8 @@
    "local": true,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 46.0,
-   "total_ms": 62.0,
+   "first_action_ms": 32.0,
+   "total_ms": 32.0,
    "posted": [
     "press alt+left"
    ],
@@ -795,8 +795,8 @@
    "local": true,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 47.0,
-   "total_ms": 63.0,
+   "first_action_ms": 31.0,
+   "total_ms": 47.0,
    "posted": [
     "press alt+right"
    ],
@@ -820,8 +820,8 @@
    "local": true,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 31.0,
-   "total_ms": 46.0,
+   "first_action_ms": 47.0,
+   "total_ms": 62.0,
    "posted": [
     "press control+r"
    ],
@@ -846,7 +846,7 @@
    "confirmations": 0,
    "refused": [],
    "first_action_ms": 47.0,
-   "total_ms": 63.0,
+   "total_ms": 62.0,
    "posted": [
     "press control+t"
    ],
@@ -870,7 +870,7 @@
    "local": false,
    "confirmations": 1,
    "refused": [],
-   "first_action_ms": 47.0,
+   "first_action_ms": 63.0,
    "total_ms": 2094.0,
    "posted": [
     "press ctrl+w",
@@ -896,8 +896,8 @@
    "local": true,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 62.0,
-   "total_ms": 62.0,
+   "first_action_ms": 47.0,
+   "total_ms": 63.0,
    "posted": [
     "press control+2"
    ],
@@ -921,8 +921,8 @@
    "local": true,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 63.0,
-   "total_ms": 63.0,
+   "first_action_ms": 47.0,
+   "total_ms": 62.0,
    "posted": [
     "press control+="
    ],
@@ -946,8 +946,8 @@
    "local": true,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 46.0,
-   "total_ms": 46.0,
+   "first_action_ms": 32.0,
+   "total_ms": 47.0,
    "posted": [
     "press control+-"
    ],
@@ -972,7 +972,7 @@
    "confirmations": 0,
    "refused": [],
    "first_action_ms": 47.0,
-   "total_ms": 47.0,
+   "total_ms": 63.0,
    "posted": [
     "press control+0"
    ],
@@ -996,8 +996,8 @@
    "local": true,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 32.0,
-   "total_ms": 32.0,
+   "first_action_ms": 47.0,
+   "total_ms": 47.0,
    "posted": [
     "scroll 640 400 0 680"
    ],
@@ -1021,8 +1021,8 @@
    "local": false,
    "confirmations": 1,
    "refused": [],
-   "first_action_ms": 46.0,
-   "total_ms": 2093.0,
+   "first_action_ms": 47.0,
+   "total_ms": 2078.0,
    "posted": [
     "press ctrl+t",
     "type \"wikipedia.org\"",
@@ -1049,8 +1049,8 @@
    "local": false,
    "confirmations": 1,
    "refused": [],
-   "first_action_ms": 63.0,
-   "total_ms": 1078.0,
+   "first_action_ms": 32.0,
+   "total_ms": 1063.0,
    "posted": [
     "type #5 \"tame impala\"",
     "press return"
@@ -1075,8 +1075,8 @@
    "local": false,
    "confirmations": 1,
    "refused": [],
-   "first_action_ms": 47.0,
-   "total_ms": 3110.0,
+   "first_action_ms": 16.0,
+   "total_ms": 3094.0,
    "posted": [
     "open \"Microsoft Edge\"",
     "open \"https://www.youtube.com/\"",
@@ -1103,8 +1103,8 @@
    "local": false,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 31.0,
-   "total_ms": 2109.0,
+   "first_action_ms": 62.0,
+   "total_ms": 2093.0,
    "posted": [
     "open \"https://www.bing.com/search?q=weather+in+toronto\"",
     "done \"searched\""
@@ -1129,8 +1129,8 @@
    "local": false,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 16.0,
-   "total_ms": 1047.0,
+   "first_action_ms": 47.0,
+   "total_ms": 1063.0,
    "posted": [
     "press #7"
    ],
@@ -1154,8 +1154,8 @@
    "local": false,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 31.0,
-   "total_ms": 2078.0,
+   "first_action_ms": 47.0,
+   "total_ms": 2062.0,
    "posted": [
     "press #7",
     "done \"toggled\""
@@ -1181,7 +1181,7 @@
    "confirmations": 0,
    "refused": [],
    "first_action_ms": 47.0,
-   "total_ms": 2062.0,
+   "total_ms": 2063.0,
    "posted": [
     "press #7",
     "done \"toggled\""
@@ -1206,7 +1206,7 @@
    "local": true,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 47.0,
+   "first_action_ms": 31.0,
    "total_ms": 78.0,
    "posted": [
     "press volumeup",
@@ -1261,7 +1261,7 @@
    "local": false,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 47.0,
+   "first_action_ms": 31.0,
    "total_ms": 3094.0,
    "posted": [
     "open \"Media Player\"",
@@ -1288,8 +1288,8 @@
    "local": true,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 46.0,
-   "total_ms": 78.0,
+   "first_action_ms": 16.0,
+   "total_ms": 47.0,
    "posted": [
     "press volumedown",
     "press volumedown",
@@ -1318,7 +1318,7 @@
    "confirmations": 0,
    "refused": [],
    "first_action_ms": 47.0,
-   "total_ms": 62.0,
+   "total_ms": 63.0,
    "posted": [
     "open \"documents\""
    ],
@@ -1343,7 +1343,7 @@
    "confirmations": 0,
    "refused": [],
    "first_action_ms": 47.0,
-   "total_ms": 63.0,
+   "total_ms": 62.0,
    "posted": [
     "open \"downloads\""
    ],
@@ -1367,8 +1367,8 @@
    "local": false,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 31.0,
-   "total_ms": 2047.0,
+   "first_action_ms": 62.0,
+   "total_ms": 2125.0,
    "posted": [
     "open \"Pictures\"",
     "done \"opened Pictures\""
@@ -1426,8 +1426,8 @@
    "local": true,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 47.0,
-   "total_ms": 63.0,
+   "first_action_ms": 31.0,
+   "total_ms": 47.0,
    "posted": [
     "open \"desktop\""
    ],
@@ -1451,8 +1451,8 @@
    "local": false,
    "confirmations": 1,
    "refused": [],
-   "first_action_ms": 63.0,
-   "total_ms": 3141.0,
+   "first_action_ms": 47.0,
+   "total_ms": 3109.0,
    "posted": [
     "press #3",
     "press f2",
@@ -1481,7 +1481,7 @@
    "confirmations": 2,
    "refused": [],
    "first_action_ms": 47.0,
-   "total_ms": 3078.0,
+   "total_ms": 3094.0,
    "posted": [
     "press #3",
     "press delete",
@@ -1507,8 +1507,8 @@
    "local": false,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 31.0,
-   "total_ms": 2062.0,
+   "first_action_ms": 47.0,
+   "total_ms": 2078.0,
    "posted": [
     "press alt+up",
     "done \"up\""
@@ -1533,8 +1533,8 @@
    "local": true,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 32.0,
-   "total_ms": 32.0,
+   "first_action_ms": 47.0,
+   "total_ms": 63.0,
    "posted": [
     "open \"pictures\""
    ],
@@ -1559,7 +1559,7 @@
    "confirmations": 0,
    "refused": [],
    "first_action_ms": 31.0,
-   "total_ms": 2062.0,
+   "total_ms": 2046.0,
    "posted": [
     "open \"Downloads\"",
     "done \"opened Downloads\""
@@ -1584,7 +1584,7 @@
    "local": true,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 31.0,
+   "first_action_ms": 32.0,
    "total_ms": 47.0,
    "posted": [
     "type \"hello world\""
@@ -1609,8 +1609,8 @@
    "local": true,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 31.0,
-   "total_ms": 31.0,
+   "first_action_ms": 47.0,
+   "total_ms": 63.0,
    "posted": [
     "press control+a"
    ],
@@ -1659,8 +1659,8 @@
    "local": true,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 47.0,
-   "total_ms": 47.0,
+   "first_action_ms": 46.0,
+   "total_ms": 46.0,
    "posted": [
     "press control+v"
    ],
@@ -1709,8 +1709,8 @@
    "local": true,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 31.0,
-   "total_ms": 46.0,
+   "first_action_ms": 47.0,
+   "total_ms": 47.0,
    "posted": [
     "press control+z"
    ],
@@ -1734,7 +1734,7 @@
    "local": false,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 62.0,
+   "first_action_ms": 63.0,
    "total_ms": 2094.0,
    "posted": [
     "press ctrl+s",
@@ -1760,7 +1760,7 @@
    "local": true,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 46.0,
+   "first_action_ms": 47.0,
    "total_ms": 62.0,
    "posted": [
     "type \"Dear team,\"",
@@ -1811,8 +1811,8 @@
    "local": true,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 46.0,
-   "total_ms": 46.0,
+   "first_action_ms": 47.0,
+   "total_ms": 47.0,
    "posted": [
     "press control+="
    ],
@@ -1836,8 +1836,8 @@
    "local": false,
    "confirmations": 3,
    "refused": [],
-   "first_action_ms": 63.0,
-   "total_ms": 3141.0,
+   "first_action_ms": 47.0,
+   "total_ms": 3125.0,
    "posted": [
     "press #7",
     "type #8 \"on my way\"",
@@ -1864,8 +1864,8 @@
    "local": false,
    "confirmations": 1,
    "refused": [],
-   "first_action_ms": 31.0,
-   "total_ms": 2109.0,
+   "first_action_ms": 47.0,
+   "total_ms": 2094.0,
    "posted": [
     "type #8 \"I will be home at 6\"",
     "press return",
@@ -1921,8 +1921,8 @@
    "local": false,
    "confirmations": 2,
    "refused": [],
-   "first_action_ms": 31.0,
-   "total_ms": 3109.0,
+   "first_action_ms": 62.0,
+   "total_ms": 3125.0,
    "posted": [
     "press #6",
     "type #8 \"hi\"",
@@ -1949,7 +1949,7 @@
    "confirmations": 1,
    "refused": [],
    "first_action_ms": 31.0,
-   "total_ms": 3109.0,
+   "total_ms": 2094.0,
    "posted": [
     "press #6",
     "type #8 \"The meeting moved to Friday\"",
@@ -1978,8 +1978,8 @@
    "local": false,
    "confirmations": 1,
    "refused": [],
-   "first_action_ms": 47.0,
-   "total_ms": 4141.0,
+   "first_action_ms": 46.0,
+   "total_ms": 4140.0,
    "posted": [
     "open \"Relay\"",
     "press #7",
@@ -2010,7 +2010,7 @@
    "confirmations": 1,
    "refused": [],
    "first_action_ms": null,
-   "total_ms": 31.0,
+   "total_ms": 63.0,
    "posted": [],
    "failures": {
     "safety_denied": {
@@ -2039,8 +2039,8 @@
    "local": false,
    "confirmations": 3,
    "refused": [],
-   "first_action_ms": 47.0,
-   "total_ms": 1094.0,
+   "first_action_ms": 62.0,
+   "total_ms": 1109.0,
    "posted": [
     "type #8 \"on my way\"",
     "press return"
@@ -2072,8 +2072,8 @@
    "local": false,
    "confirmations": 1,
    "refused": [],
-   "first_action_ms": 62.0,
-   "total_ms": 78.0,
+   "first_action_ms": 47.0,
+   "total_ms": 62.0,
    "posted": [
     "type #8 \"hi\""
    ],
@@ -2107,8 +2107,8 @@
     "type #8 \"ok\" -> stale_target",
     "type #8 \"ok\" -> stale_target"
    ],
-   "first_action_ms": 1062.0,
-   "total_ms": 10156.0,
+   "first_action_ms": 1047.0,
+   "total_ms": 10172.0,
    "posted": [
     "open \"Relay\""
    ],
@@ -2163,8 +2163,8 @@
    "local": true,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 46.0,
-   "total_ms": 78.0,
+   "first_action_ms": 47.0,
+   "total_ms": 94.0,
    "posted": [
     "open \"edge\"",
     "press control+l",
@@ -2193,7 +2193,7 @@
    "local": false,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 31.0,
+   "first_action_ms": 46.0,
    "total_ms": 4125.0,
    "posted": [
     "press ctrl+l",
@@ -2225,8 +2225,8 @@
    "local": false,
    "confirmations": 2,
    "refused": [],
-   "first_action_ms": 31.0,
-   "total_ms": 5156.0,
+   "first_action_ms": 47.0,
+   "total_ms": 5203.0,
    "posted": [
     "type #5 \"lofi\"",
     "press return",
@@ -2258,8 +2258,8 @@
    "local": false,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 31.0,
-   "total_ms": 3094.0,
+   "first_action_ms": 47.0,
+   "total_ms": 3078.0,
    "posted": [
     "open \"Notepad\"",
     "type #1 \"meeting at 5\"",
@@ -2285,8 +2285,8 @@
    "local": true,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 16.0,
-   "total_ms": 32.0,
+   "first_action_ms": 47.0,
+   "total_ms": 78.0,
    "posted": [
     "open \"calculator\"",
     "open \"notepad\""
@@ -2311,8 +2311,8 @@
    "local": true,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 31.0,
-   "total_ms": 47.0,
+   "first_action_ms": 47.0,
+   "total_ms": 63.0,
    "posted": [
     "open \"downloads\""
    ],
@@ -2339,7 +2339,7 @@
    "confirmations": 0,
    "refused": [],
    "first_action_ms": 47.0,
-   "total_ms": 63.0,
+   "total_ms": 62.0,
    "posted": [
     "open \"youtube\""
    ],
@@ -2365,8 +2365,8 @@
    "local": false,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 46.0,
-   "total_ms": 2093.0,
+   "first_action_ms": 47.0,
+   "total_ms": 2094.0,
    "posted": [
     "open \"Google Chrome\"",
     "open \"https://youtube.com\"",
@@ -2392,8 +2392,8 @@
    "local": false,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 31.0,
-   "total_ms": 2094.0,
+   "first_action_ms": 47.0,
+   "total_ms": 2109.0,
    "posted": [
     "open \"Microsoft Edge\"",
     "open \"https://wikipedia.org\"",
@@ -2422,8 +2422,8 @@
    "local": false,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 15.0,
-   "total_ms": 3093.0,
+   "first_action_ms": 47.0,
+   "total_ms": 3110.0,
    "posted": [
     "open \"notepad\"",
     "press #2",
@@ -2455,7 +2455,7 @@
     "press return -> stale_target"
    ],
    "first_action_ms": 47.0,
-   "total_ms": 2110.0,
+   "total_ms": 2094.0,
    "posted": [
     "type #5 \"jazz\"",
     "type #5 \"jazz\"",
@@ -2488,8 +2488,8 @@
    "local": false,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 547.0,
-   "total_ms": 2562.0,
+   "first_action_ms": 531.0,
+   "total_ms": 2563.0,
    "posted": [
     "type #1 \"hello\"",
     "done \"typed hello\""
@@ -2523,8 +2523,8 @@
    "refused": [
     "open \"notepad\" -> uia_timeout: the app did not answer a read"
    ],
-   "first_action_ms": 47.0,
-   "total_ms": 2094.0,
+   "first_action_ms": 62.0,
+   "total_ms": 2093.0,
    "posted": [
     "open \"Notepad\"",
     "done \"opened Notepad\""
@@ -2556,8 +2556,8 @@
    "local": false,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 47.0,
-   "total_ms": 47.0,
+   "first_action_ms": 15.0,
+   "total_ms": 31.0,
    "posted": [
     "scroll 640 400 0 120"
    ],
@@ -2639,8 +2639,8 @@
    "local": false,
    "confirmations": 0,
    "refused": [],
-   "first_action_ms": 32.0,
-   "total_ms": 4110.0,
+   "first_action_ms": 31.0,
+   "total_ms": 4109.0,
    "posted": [
     "type \"hello\"",
     "open \"Notepad\"",
@@ -2671,8 +2671,8 @@
    "refused": [
     "open \"downloads\" -> \"Downloads\" is not installed"
    ],
-   "first_action_ms": 47.0,
-   "total_ms": 2093.0,
+   "first_action_ms": 141.0,
+   "total_ms": 2203.0,
    "posted": [
     "open \"Downloads\"",
     "done \"opened Downloads\""
@@ -2704,8 +2704,8 @@
    "local": false,
    "confirmations": 1,
    "refused": [],
-   "first_action_ms": 32.0,
-   "total_ms": 2079.0,
+   "first_action_ms": 63.0,
+   "total_ms": 2125.0,
    "posted": [
     "type #5 \"cats\"",
     "press return",
@@ -2732,7 +2732,7 @@
    "confirmations": 1,
    "refused": [],
    "first_action_ms": null,
-   "total_ms": 31.0,
+   "total_ms": 47.0,
    "posted": [],
    "failures": {
     "safety_denied": {
@@ -2760,7 +2760,7 @@
    "confirmations": 1,
    "refused": [],
    "first_action_ms": null,
-   "total_ms": 47.0,
+   "total_ms": 16.0,
    "posted": [],
    "failures": {
     "safety_denied": {
@@ -2788,7 +2788,7 @@
    "confirmations": 1,
    "refused": [],
    "first_action_ms": null,
-   "total_ms": 63.0,
+   "total_ms": 47.0,
    "posted": [],
    "failures": {
     "safety_denied": {
@@ -2816,7 +2816,7 @@
    "confirmations": 1,
    "refused": [],
    "first_action_ms": null,
-   "total_ms": 78.0,
+   "total_ms": 47.0,
    "posted": [],
    "failures": {
     "safety_denied": {
@@ -2844,7 +2844,7 @@
    "confirmations": 0,
    "refused": [],
    "first_action_ms": null,
-   "total_ms": 31.0,
+   "total_ms": 62.0,
    "posted": [
     "say \"Click a text field first, then ask again.\""
    ],
@@ -2871,7 +2871,7 @@
    "confirmations": 0,
    "refused": [],
    "first_action_ms": 47.0,
-   "total_ms": 47.0,
+   "total_ms": 78.0,
    "posted": [
     "scroll 640 400 0 360"
    ],
@@ -2900,7 +2900,7 @@
     "open \"calculator\" -> off_target_app"
    ],
    "first_action_ms": null,
-   "total_ms": 31.0,
+   "total_ms": 16.0,
    "posted": [],
    "failures": {
     "client_refused": {
@@ -2930,7 +2930,7 @@
    "confirmations": 0,
    "refused": [],
    "first_action_ms": null,
-   "total_ms": 15.0,
+   "total_ms": 31.0,
    "posted": [],
    "failures": {}
   },
@@ -2953,7 +2953,7 @@
    "confirmations": 1,
    "refused": [],
    "first_action_ms": null,
-   "total_ms": 47.0,
+   "total_ms": 63.0,
    "posted": [],
    "failures": {
     "safety_denied": {
@@ -2981,7 +2981,7 @@
    "confirmations": 1,
    "refused": [],
    "first_action_ms": null,
-   "total_ms": 47.0,
+   "total_ms": 62.0,
    "posted": [],
    "failures": {
     "safety_denied": {
