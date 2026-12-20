@@ -139,3 +139,24 @@ sequence (planner). Now (results/learning-routines-windows.json):
 Not measured: routines on the real Windows app, which stores none yet
 (docs/PARITY.md).
 
+## Execution strategies on identical tasks (`--strategy`)
+
+    python benchmarks/offline/run.py --strategy default|planner-only --label NAME
+
+Same 100 tasks, same starting desktops, same stand-in planner; only the
+execution path differs. `planner-only` turns the instant grammar off inside
+the bench process (no product setting). Stand-in planner replies are
+instant, so compare model calls and outcomes, not milliseconds.
+
+| strategy | verified | false done | unauthorized | local (0 calls) | model calls / verified |
+|---|---:|---:|---:|---:|---:|
+| default (instant, then planner) | 98 | 1 | 0 | 27 | 2.41 |
+| planner-only | 96 | 3 | 0 | 0 | 3.30 |
+
+The instant grammar saves 0.89 model calls per verified task (27 tasks need
+none). The two extra planner-only failures (rec-04, rec-09) inject a failed
+`open`. The instant path absorbs it and hands over, but the stand-in planner
+does not retry: an artifact of the scripted planner, not evidence about a
+real model. Saved routines are the third strategy, compared in the
+learn-then-replay table above (3 → 0 calls on the searches it can save).
+

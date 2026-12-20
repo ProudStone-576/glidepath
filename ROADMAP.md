@@ -137,7 +137,9 @@ of an app that had just opened. A full-screen capture itself is 24 ms p50.
    decider), which is why outcome checks were needed. What would save the
    most is fewer planner turns, not a cheaper model per turn: 4.0 to 4.6
    model calls per verified run on the 19 Dec sets. Not measured: a smaller
-   planner model on the same tasks.
+   planner model on the same tasks. **Done (20 Dec): bounded provider
+   retries** for passing server errors; a quota 429 fails at once
+   (`providers/_http.py`). See docs/NOCA-AUDIT.md for the NOCA comparison.
 7. **Fewer confirmations without weaker checks.** 16 confirmations in 12
    approved messaging runs; some come from the older keyword layer (any
    click in a task that says "send"), not from a submit.

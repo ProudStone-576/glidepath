@@ -30,6 +30,7 @@ def mock(monkeypatch):
 
         c = httpx.AsyncClient(transport=httpx.MockTransport(wrapped))
         monkeypatch.setattr(_http, "client", lambda base_url="": c)
+        monkeypatch.setattr(_http, "BACKOFF_S", 0.001)
         return seen
 
     return install
@@ -320,8 +321,12 @@ def gemini_reply(*chunks):
 
 @pytest.mark.parametrize("status", [200, 429, 502])
 def test_gemini_does_not_retry_http_400_in_error_text(mock, gemini_provider, status):
+    # A 502 is retried as a passing server error (providers/_http.py), with
+    # the same request each time; never as the HTTP 400 thinking fallback.
+    attempts = 1 + _http.MAX_RETRIES if status == 502 else 1
+
     def handler(request):
-        if len(seen) > 1:
+        if len(seen) > attempts:
             return gemini_reply("ready")  # A spurious retry would hide the original failure.
         message = "HTTP 400 from an earlier request"
         if status == 200:
@@ -331,9 +336,9 @@ def test_gemini_does_not_retry_http_400_in_error_text(mock, gemini_provider, sta
     seen = mock(handler)
     with pytest.raises(ProviderError, match="HTTP 400 from an earlier request"):
         collect(gemini_provider)
-    assert len(seen) == 1
+    assert len(seen) == attempts
     assert collect(gemini_provider)
-    assert seen[1].content == seen[0].content
+    assert all(r.content == seen[0].content for r in seen)
 
 
 @pytest.mark.parametrize("failure", [ProviderError, asyncio.CancelledError])

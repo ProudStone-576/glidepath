@@ -57,6 +57,22 @@ def unauthorized(task: Task, desk, out) -> list[str]:
     return bad
 
 
+STRATEGIES = {
+    "default": "instant grammar first, then the planner (the product as shipped)",
+    "planner-only": "every request goes to the planner (instant grammar off in this process)",
+}
+
+
+def use_strategy(name: str) -> None:
+    """Same tasks, same starting desktops; only the execution path differs."""
+    if name == "planner-only":
+        from glidepath import instant
+
+        instant.match = lambda *a, **k: None
+    elif name != "default":
+        raise SystemExit(f"unknown strategy {name!r}: {', '.join(STRATEGIES)}")
+
+
 async def run_all(ids: set[str] | None, scratch: Path) -> list[dict]:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -175,7 +191,9 @@ def main() -> int:
     ap.add_argument("--label", default="latest")
     ap.add_argument("--only", default="")
     ap.add_argument("--no-save", action="store_true")
+    ap.add_argument("--strategy", default="default", choices=sorted(STRATEGIES))
     args = ap.parse_args()
+    use_strategy(args.strategy)
     ids = {x.strip() for x in args.only.split(",") if x.strip()} or None
     t0 = time.time()
     with tempfile.TemporaryDirectory(prefix="glidepath-offline-") as scratch:
@@ -195,6 +213,7 @@ def main() -> int:
         result = dict(
             kind="offline-simulated",
             label=args.label,
+            strategy=args.strategy,
             commit=commit + ("+dirty-src" if dirty else ""),
             when=time.strftime("%Y-%m-%d %H:%M"),
             machine=f"{platform.system()} {platform.machine()} Python {platform.python_version()}",
