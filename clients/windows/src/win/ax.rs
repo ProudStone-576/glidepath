@@ -13,7 +13,7 @@
 //! none of those patterns). One action is chosen in `uia::plan_act`; never a
 //! password field.
 
-use glidepath_client_core::backend::{Accessibility, AxAction, Focused};
+use glidepath_client_core::backend::{Accessibility, AxAction, Focused, HitPart};
 use glidepath_client_core::privacy::{AxNode, TargetBinding};
 use glidepath_client_core::protocol::AxElement;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
@@ -57,6 +57,8 @@ const READ_BUDGET: Duration = Duration::from_millis(1200);
 const TREE_WAIT: Duration = Duration::from_millis(1500);
 const ACT_WAIT: Duration = Duration::from_millis(2000);
 const HIT_WAIT: Duration = Duration::from_millis(500);
+/// Ancestors a hit chain climbs from the element under the point.
+const HIT_CHAIN: usize = 8;
 /// How far up a focused element without a name looks for one.
 const FOCUS_ANCESTORS: usize = 4;
 const FOCUS_TITLE_CHARS: usize = 120;
@@ -289,6 +291,39 @@ impl Uia {
         }
     }
 
+    fn hit_chain(&mut self, x: f64, y: f64) -> Option<(u32, Vec<HitPart>)> {
+        use windows::Win32::Foundation::POINT;
+        let point = POINT {
+            x: x.floor() as i32,
+            y: y.floor() as i32,
+        };
+        // SAFETY: a UIA hit test and parent walk; elements are only read.
+        unsafe {
+            let mut e = self.uia.ElementFromPoint(point).ok()?;
+            let pid = e.CurrentProcessId().ok()? as u32;
+            let walker = self.uia.ControlViewWalker().ok()?;
+            let mut chain = Vec::new();
+            for _ in 0..HIT_CHAIN {
+                let r = e.CurrentBoundingRectangle().ok()?;
+                chain.push(HitPart {
+                    role: uia::role(e.CurrentControlType().map(|c| c.0).unwrap_or(0)).to_string(),
+                    name: e.CurrentName().map(|s| s.to_string()).unwrap_or_default(),
+                    rect: [
+                        r.left as f64,
+                        r.top as f64,
+                        (r.right - r.left) as f64,
+                        (r.bottom - r.top) as f64,
+                    ],
+                });
+                match walker.GetParentElement(&e) {
+                    Ok(p) if p.CurrentProcessId().ok() == Some(pid as i32) => e = p,
+                    _ => break,
+                }
+            }
+            Some((pid, chain))
+        }
+    }
+
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
         let start = probe::memo_start_time();
         let found = uia::locate(&self.last, element, &start, target)
@@ -375,6 +410,11 @@ enum Job {
         x: f64,
         y: f64,
     },
+    Chain {
+        id: u64,
+        x: f64,
+        y: f64,
+    },
     Focus {
         id: u64,
     },
@@ -394,6 +434,10 @@ enum Done {
         id: u64,
         result: Option<(u32, [f64; 4])>,
     },
+    Chain {
+        id: u64,
+        result: Option<(u32, Vec<HitPart>)>,
+    },
     Focus {
         id: u64,
         result: Option<Focused>,
@@ -403,7 +447,11 @@ enum Done {
 impl Done {
     fn id(&self) -> u64 {
         match self {
-            Done::Tree { id, .. } | Done::Act { id, .. } | Done::At { id, .. } | Done::Focus { id, .. } => *id,
+            Done::Tree { id, .. }
+            | Done::Act { id, .. }
+            | Done::At { id, .. }
+            | Done::Chain { id, .. }
+            | Done::Focus { id, .. } => *id,
         }
     }
 }
@@ -466,6 +514,10 @@ impl Worker {
                             id,
                             result: uia.element_at(x, y),
                         },
+                        Job::Chain { id, x, y } => Done::Chain {
+                            id,
+                            result: uia.hit_chain(x, y),
+                        },
                         Job::Focus { id } => Done::Focus {
                             id,
                             result: uia.focused(),
@@ -511,7 +563,7 @@ impl WinAx {
         let job = job(id);
         let worker = match job {
             Job::Tree { .. } | Job::Act { .. } => &self.reads,
-            Job::At { .. } | Job::Focus { .. } => &self.quick,
+            Job::At { .. } | Job::Chain { .. } | Job::Focus { .. } => &self.quick,
         };
         worker
             .jobs
@@ -577,6 +629,14 @@ impl Accessibility for WinAx {
         let id = self.submit(|id| Job::At { id, x, y }).ok()?;
         match self.wait(true, id, HIT_WAIT, "a hit test").ok()? {
             Done::At { result, .. } => result,
+            _ => None,
+        }
+    }
+
+    fn hit_chain(&mut self, x: f64, y: f64) -> Option<(u32, Vec<HitPart>)> {
+        let id = self.submit(|id| Job::Chain { id, x, y }).ok()?;
+        match self.wait(true, id, HIT_WAIT, "a hit test").ok()? {
+            Done::Chain { result, .. } => result,
             _ => None,
         }
     }

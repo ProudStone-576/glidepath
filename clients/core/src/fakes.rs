@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input, Opened};
+use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, HitPart, Input, Opened};
 use crate::plan::{Held, PlannedEvent};
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
@@ -116,11 +116,16 @@ pub struct FakeAccessibility {
     pub focus: Rc<RefCell<Option<crate::backend::Focused>>>,
     /// How many times `focused` was read (a UI Automation call on Windows).
     pub focus_reads: Rc<RefCell<u32>>,
+    /// When set, `tree` fails with it (an app too slow to read whole).
+    pub tree_error: Rc<RefCell<Option<String>>>,
 }
 
 impl Accessibility for FakeAccessibility {
     fn tree(&mut self, target: TargetBinding, _region: [f64; 4], _frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
         self.reads.borrow_mut().push(target);
+        if let Some(e) = self.tree_error.borrow().clone() {
+            return Err(e);
+        }
         Ok(self.tree.borrow().clone())
     }
     fn act(&mut self, _target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
@@ -172,6 +177,35 @@ impl Accessibility for FakeAccessibility {
             walk(n, x, y, &mut best);
         }
         best
+    }
+    /// The deepest path of nodes containing the point, smallest first.
+    fn hit_chain(&mut self, x: f64, y: f64) -> Option<(u32, Vec<HitPart>)> {
+        fn path(n: &AxNode, x: f64, y: f64, out: &mut Vec<(u32, HitPart)>) -> bool {
+            let r = [n.rect[0] as f64, n.rect[1] as f64, n.rect[2] as f64, n.rect[3] as f64];
+            if !(x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3]) {
+                return false;
+            }
+            let part = HitPart {
+                role: n.role.clone(),
+                name: n.title.clone().unwrap_or_default(),
+                rect: r,
+            };
+            out.push((n.owner.map_or(0, |o| o.pid), part));
+            for c in n.children.iter().rev() {
+                if path(c, x, y, out) {
+                    break;
+                }
+            }
+            true
+        }
+        let mut out = Vec::new();
+        for n in self.tree.borrow().iter().rev() {
+            if path(n, x, y, &mut out) {
+                break;
+            }
+        }
+        let (pid, _) = out.last()?.clone();
+        Some((pid, out.into_iter().rev().map(|(_, p)| p).collect()))
     }
 }
 
@@ -272,6 +306,7 @@ pub struct FakeHandles {
     pub ax_finished: Rc<RefCell<Vec<u32>>>,
     pub focus: Rc<RefCell<Option<crate::backend::Focused>>>,
     pub focus_reads: Rc<RefCell<u32>>,
+    pub tree_error: Rc<RefCell<Option<String>>>,
     pub foreground: Rc<RefCell<Option<TargetBinding>>>,
     pub posted: Rc<RefCell<Vec<(Mode, PlannedEvent)>>>,
     pub held: Rc<RefCell<Held>>,
@@ -307,6 +342,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         ax_finished: ax.finished.clone(),
         focus: ax.focus.clone(),
         focus_reads: ax.focus_reads.clone(),
+        tree_error: ax.tree_error.clone(),
         foreground: capture.foreground.clone(),
         posted: input.posted.clone(),
         held: input.held.clone(),

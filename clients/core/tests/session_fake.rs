@@ -1098,6 +1098,112 @@ fn a_window_event_makes_a_frame_due_at_once_but_not_in_a_flood() {
     assert!(!c.frame_due());
 }
 
+/// A whole-screen Drive session over APP (1280 x 800, frame pixels are
+/// global points) with an element table of `nodes` already sent.
+fn drive_with_table(nodes: Vec<AxNode>) -> (Client<MemTransport>, Brain, FakeHandles) {
+    use glidepath_client_core::privacy::WindowInfo;
+    let (client_end, brain_end) = mem_pair();
+    let (mut backends, h) = fakes::backends(None);
+    let mut capture = fakes::FakeCapture::new();
+    capture.windows = vec![WindowInfo {
+        owner: APP,
+        rect: [0.0, 0.0, 1280.0, 800.0],
+        on_screen: true,
+    }];
+    backends.capture = Box::new(capture);
+    let mut cfg = ClientConfig::new("glidepath-windows/0.1");
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    cfg.screen_elements = true;
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "glidepath/0.2"}));
+    let mut c = Client::new(cfg, client_end, backends);
+    c.start(Duration::from_secs(1)).unwrap();
+    brain.expect("session.create");
+    h.tree.borrow_mut().extend(nodes);
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    brain.expect("ax.elements");
+    (c, brain, h)
+}
+
+const SLOW_READ: &str = "uia_timeout: the app did not answer a read within 1500 ms";
+
+fn press(brain: &mut Brain, c: &mut Client<MemTransport>, n: u32) -> Value {
+    let el = json!({"table": "t1", "n": n});
+    command(
+        brain,
+        c,
+        json!([{"cmd_id": format!("c_{n:012}"), "line": format!("press #{n}"), "frame_seq": 1, "mode": "drive", "element": el}]),
+    )[0]
+    .clone()
+}
+
+#[test]
+fn a_press_on_a_page_too_slow_to_reread_clicks_only_the_control_a_hit_test_confirms() {
+    // YouTube in Edge: the whole-tree re-read before `press #N` timed out,
+    // so the press failed and the planner went on without the share link.
+    let share = AxNode {
+        children: vec![AxNode {
+            role: "image".into(),
+            owner: Some(APP),
+            rect: [608, 308, 16, 16],
+            ..Default::default()
+        }],
+        ..button("Share", [600, 300, 80, 30], true)
+    };
+    let (mut c, mut brain, h) = drive_with_table(vec![share, button("Untitled", [100, 100, 10, 10], true)]);
+    *h.tree_error.borrow_mut() = Some(SLOW_READ.into());
+    let r = press(&mut brain, &mut c, 2); // #1 is the button higher up
+    assert_eq!(r["ok"], json!(true), "{r}");
+    assert_eq!(r["observed"]["fallback"], json!("click"));
+    assert_eq!(r["observed"]["checked"], json!("hit_test"));
+    let posted: Vec<String> = h.posted.borrow().iter().map(|(_, e)| e.to_string()).collect();
+    assert_eq!(posted, ["mouse_move 640.5 315.5", "mouse_down left", "mouse_up left"]);
+}
+
+#[test]
+fn the_slow_page_fallback_never_clicks_something_else() {
+    let (mut c, mut brain, h) = drive_with_table(vec![
+        button("Share", [600, 300, 80, 30], true),
+        AxNode {
+            role: "button".into(),
+            owner: Some(APP),
+            rect: [100, 100, 40, 20],
+            ..Default::default()
+        },
+    ]);
+    *h.tree_error.borrow_mut() = Some(SLOW_READ.into());
+    // The page scrolled: another button now sits where Share was.
+    h.tree.borrow_mut()[0] = button("Like", [600, 300, 80, 30], true);
+    assert_eq!(press(&mut brain, &mut c, 1)["error"], json!("stale_target"));
+    // Share is back but moved by 10 px: not the place the table named.
+    h.tree.borrow_mut()[0] = button("Share", [610, 300, 80, 30], true);
+    assert_eq!(press(&mut brain, &mut c, 1)["error"], json!("stale_target"));
+    // Another app's window over it.
+    h.tree.borrow_mut()[0] = button("Share", [600, 300, 80, 30], true);
+    h.tree.borrow_mut().push(AxNode {
+        role: "window".into(),
+        title: Some("Share".into()),
+        owner: Some(TargetBinding {
+            pid: 777,
+            start_time: 7,
+        }),
+        rect: [500, 250, 300, 200],
+        ..Default::default()
+    });
+    assert!(
+        press(&mut brain, &mut c, 1)["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("off_target_window"),
+    );
+    // No name to recognize it by: the read's own error.
+    assert_eq!(press(&mut brain, &mut c, 2)["error"], json!(SLOW_READ));
+    assert!(h.posted.borrow().is_empty(), "nothing was clicked");
+}
+
 fn is_state(text: &str) -> bool {
     serde_json::from_str::<Value>(text).unwrap()["type"] == "client.state"
 }

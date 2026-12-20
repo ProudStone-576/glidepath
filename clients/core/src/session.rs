@@ -1005,6 +1005,65 @@ impl<T: Transport> Client<T> {
         }))
     }
 
+    /// `press #N` in Drive when the app did not answer the whole-tree re-read
+    /// in time: click the element's centre only if a hit test there finds
+    /// this very control (same app, role and name, its rect within 2 px of
+    /// where the table put it) at the point, or as an ancestor of what is
+    /// there. Anything else fails as the read did; a window on top fails as
+    /// covered. Nothing is clicked unchecked.
+    fn press_by_hit(
+        &mut self,
+        target: TargetBinding,
+        el: &AxElement,
+        m: plan::Mapping,
+        slow: String,
+    ) -> Result<Value, String> {
+        let Some(name) = el.title.as_deref().filter(|t| !t.is_empty()) else {
+            return Err(slow); // nothing to recognize it by
+        };
+        if el.enabled == Some(false) {
+            return Err("element_disabled".into());
+        }
+        let (cx, cy) = (el.x + el.w / 2, el.y + el.h / 2);
+        let (gx, gy) = m.to_global(cx, cy)?;
+        let (left, top) = m.to_global(el.x, el.y)?;
+        let sx = m.region[2] / m.frame[0] as f64;
+        let sy = m.region[3] / m.frame[1] as f64;
+        let want = [left, top, el.w as f64 * sx, el.h as f64 * sy];
+        let slack = 2.0f64.max(2.0 * sx.max(sy));
+        let same_place = |r: [f64; 4]| (0..4).all(|i| (r[i] - want[i]).abs() <= slack);
+        match self.b.ax.hit_chain(gx, gy) {
+            Some((pid, chain)) if pid == target.pid => {
+                if !chain
+                    .iter()
+                    .any(|p| p.role == el.role && p.name == name && same_place(p.rect))
+                {
+                    return Err("stale_target".into());
+                }
+            }
+            Some(_) => return Err(COVERED.into()),
+            None => return Err(slow),
+        }
+        let click = Line::Click {
+            x: cx,
+            y: cy,
+            button: lines::Button::Left,
+            count: 1,
+        };
+        let events = plan::plan(&click, &m)?;
+        let read_back = json!({ "role": el.role, "title": el.title, "label": el.label });
+        match self.b.input.post(&events, self.cfg.mode, None) {
+            Ok(via) => {
+                self.posted_input();
+                Ok(json!({ "via": via, "element": read_back, "fallback": "click", "checked": "hit_test" }))
+            }
+            Err(e) => {
+                self.release_input();
+                Err(e)
+            }
+        }
+    }
+
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
         if self.binding().is_none() && !self.cfg.screen_elements {
             return Err("no_target_app".into()); // this session sends no tables
@@ -1031,7 +1090,18 @@ impl<T: Transport> Client<T> {
         let el = table.iter().find(|e| e.n == Some(n)).cloned().ok_or("stale_target")?;
         // Re-read: the element must still be there with the same role, name and frame.
         let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
-        let tree = self.b.ax.tree(target, m.region, m.frame)?;
+        let tree = match self.b.ax.tree(target, m.region, m.frame) {
+            Ok(tree) => tree,
+            // A big web page can take longer to read whole than the limit.
+            Err(slow)
+                if slow.starts_with("uia_timeout")
+                    && self.cfg.mode == Mode::Drive
+                    && matches!(line, Line::PressElement { .. }) =>
+            {
+                return self.press_by_hit(target, &el, m, slow);
+            }
+            Err(e) => return Err(e),
+        };
         let (now, _) = privacy::element_table(&tree, target, m.frame);
         let same = |e: &AxElement| {
             e.role == el.role

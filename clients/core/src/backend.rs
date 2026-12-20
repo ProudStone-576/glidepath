@@ -77,6 +77,14 @@ pub struct Focused {
     pub editable: Option<bool>,
 }
 
+/// One element on a hit test's chain: role, name and global rect.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HitPart {
+    pub role: String,
+    pub name: String,
+    pub rect: [f64; 4],
+}
+
 pub trait Accessibility {
     /// The bound target's accessibility tree, rects in pixels of the frame
     /// that shows `region` at `frame` size. Reads only that process.
@@ -94,6 +102,14 @@ pub trait Accessibility {
     }
 
     fn element_at(&mut self, _x: f64, _y: f64) -> Option<(u32, [f64; 4])> {
+        None
+    }
+    /// What a click at a global point would hit: the owning pid, and from
+    /// the smallest element there up through its ancestors (at most a few
+    /// levels), each one's normalized role, name and global rect. None when
+    /// the backend cannot tell. A quick check of one control when reading
+    /// the whole tree is too slow.
+    fn hit_chain(&mut self, _x: f64, _y: f64) -> Option<(u32, Vec<HitPart>)> {
         None
     }
     /// Start reading `target`'s tree in the background; the result comes
