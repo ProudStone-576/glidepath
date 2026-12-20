@@ -1066,6 +1066,41 @@ fn stop_cuts_a_wait_short_and_drops_what_follows() {
     assert_eq!(posted, [once, once].concat(), "never `press a`");
 }
 
+/// Whole screen: client.state names the frontmost app on the captured display
+/// by its image name, never the client's own window on top of it.
+#[test]
+fn whole_screen_state_names_the_frontmost_app_not_our_own_window() {
+    use glidepath_client_core::privacy::WindowInfo;
+    let own = TargetBinding { pid: 9, start_time: 1 };
+    let (client_end, brain_end) = mem_pair();
+    let (mut backends, _h) = fakes::backends(None);
+    let mut capture = fakes::FakeCapture::new();
+    capture.windows = vec![
+        WindowInfo {
+            owner: own,
+            rect: [900.0, 0.0, 380.0, 300.0],
+            on_screen: true,
+        },
+        WindowInfo {
+            owner: APP,
+            rect: [0.0, 0.0, 1280.0, 800.0],
+            on_screen: true,
+        },
+    ];
+    capture.names = vec![(own.pid, "glidepath-windows".into()), (APP.pid, "msedge".into())];
+    backends.capture = Box::new(capture);
+    let mut cfg = ClientConfig::new("glidepath-windows/0.1");
+    cfg.mode = Mode::DryRun;
+    cfg.skip_pids = vec![own.pid];
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "glidepath/0.2"}));
+    let mut c = Client::new(cfg, client_end, backends);
+    c.start(Duration::from_secs(1)).unwrap();
+    assert!(c.capture_once().unwrap());
+    pump_for(&mut c, 300);
+    assert_eq!(brain.state()["frontmost_app"], json!("msedge"));
+}
+
 /// Whole screen with `screen_elements`: each frame carries the frontmost
 /// app's table (never the client's own windows), element lines act on that
 /// app, and a control without a press action is clicked in Drive.

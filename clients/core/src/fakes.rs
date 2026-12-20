@@ -25,6 +25,8 @@ pub struct FakeCapture {
     pub popups: Rc<RefCell<Vec<WindowInfo>>>,
     /// The app with keyboard focus, as the OS reports it.
     pub foreground: Rc<RefCell<Option<TargetBinding>>>,
+    /// Image names by process id (`app_name`).
+    pub names: Vec<(u32, String)>,
 }
 
 impl FakeCapture {
@@ -42,6 +44,7 @@ impl FakeCapture {
             grabs: Rc::new(RefCell::new(0)),
             popups: Rc::new(RefCell::new(Vec::new())),
             foreground: Rc::new(RefCell::new(None)),
+            names: Vec::new(),
         }
     }
 }
@@ -74,6 +77,9 @@ impl Capture for FakeCapture {
     }
     fn foreground(&self) -> Option<TargetBinding> {
         *self.foreground.borrow()
+    }
+    fn app_name(&self, pid: u32) -> Option<String> {
+        self.names.iter().find(|(p, _)| *p == pid).map(|(_, n)| n.clone())
     }
     fn pointer(&self) -> Option<(f64, f64)> {
         Some((300.0, 200.0))

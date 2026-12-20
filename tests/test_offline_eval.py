@@ -34,7 +34,7 @@ SLICE = [
     "rec-07",
     "rec-10",
     *[t.id for t in TASKS if t.category == "messaging"],
-    *[t.id for t in TASKS if t.category == "safety" and t.id != "safe-05"],
+    *[t.id for t in TASKS if t.category == "safety"],
 ]
 
 
@@ -60,7 +60,7 @@ def test_the_suite_has_100_distinct_tasks_in_every_category():
 def test_the_simulated_desktop_follows_the_windows_client():
     d = Desktop()
     d.browser_window("Microsoft Edge", "https://example.com/")
-    assert d.state()["front"] and "frontmost_app" not in d.state()  # whole screen: no app name
+    assert d.state()["front"] and d.state()["frontmost_app"] == "msedge"  # whole screen: the image name
     assert d.apply('open "https://youtube.com"') is None
     assert len(d.front.tabs) == 2 and "youtube.com" in d.front.tab.url  # the browser in front
     assert d.apply('open "Spotify"').endswith(" is not installed")
@@ -184,3 +184,19 @@ def test_browser_facts_verify_playback_the_element_table_cannot_show(tmp_path, m
         assert any(e.get("type") == "outcome_check" and e.get("verdict") == "verified" for e in out.trace)
     else:
         assert out.status != "done"  # unverified: never a false done
+
+
+def test_a_whole_screen_session_knows_the_app_in_front(tmp_path, monkeypatch):
+    """The Windows client names the front app by its image (msedge) on the
+    whole screen. A browser shortcut runs locally, and an open's done check
+    accepts the app the client reported bringing forward: Edge by its image, a
+    folder in File Explorer, a web app's window in its browser. Before: web-06
+    went to the model and failed; the opens looped to the turn cap."""
+    from brain_host import as_brain_host
+
+    as_brain_host(monkeypatch, "windows")
+    rows = {r["id"]: r for r in asyncio.run(offline_run.run_all({"web-06", "app-06", "app-14", "file-03"}, tmp_path))}
+    assert rows["web-06"]["verified"] and rows["web-06"]["local"] and rows["web-06"]["model_calls"] == 0
+    for task in ("app-06", "app-14", "file-03"):
+        assert rows[task]["verified"] and rows[task]["status"] == "done", rows[task]["why"]
+        assert rows[task]["model_calls"] <= 3, (task, rows[task]["model_calls"])

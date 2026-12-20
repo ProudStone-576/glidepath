@@ -146,6 +146,8 @@ pub struct Client<T: Transport> {
     /// The id of the last command this client ran.
     last_cmd: Option<String>,
     focus_seen: Option<FocusSeen>,
+    /// The last app named in `frontmost_app`: one process lookup per app.
+    front_name: Option<(TargetBinding, Option<String>)>,
     guard: FrameGuard,
     /// Recent element tables: id, the app instance they were read from, elements.
     tables: VecDeque<(String, TargetBinding, Vec<AxElement>)>,
@@ -199,6 +201,7 @@ impl<T: Transport> Client<T> {
             state_due: Some((Instant::now(), 0)),
             last_cmd: None,
             focus_seen: None,
+            front_name: None,
             guard,
             tables: VecDeque::new(),
             last_table: None,
@@ -1138,6 +1141,35 @@ impl<T: Transport> Client<T> {
         })
     }
 
+    /// `client.state.frontmost_app`: the target's name while it is in front;
+    /// on the whole screen the image name of the frontmost app on the
+    /// captured display (never this client's own windows).
+    fn frontmost_app(&mut self) -> Option<String> {
+        let front = match self.binding() {
+            Some(_) => self.b.capture.foreground(),
+            None => {
+                let (_, m) = self.frames.back()?;
+                privacy::frontmost(
+                    &self.b.capture.windows(),
+                    m.region,
+                    &self.cfg.skip_pids,
+                    self.b.capture.foreground(),
+                )
+            }
+        };
+        let capture = &self.b.capture;
+        let named = &mut self.front_name;
+        privacy::frontmost_for_wire(front, &self.cfg.scope, |pid| {
+            let app = front?;
+            if let Some((_, name)) = named.as_ref().filter(|(seen, _)| *seen == app) {
+                return name.clone();
+            }
+            let name = capture.app_name(pid);
+            *named = Some((app, name.clone()));
+            name
+        })
+    }
+
     /// The focused element (role, name) when it belongs to the app that may
     /// be read; None otherwise.
     fn read_focus(&mut self) -> Option<(String, String, Option<bool>)> {
@@ -1211,7 +1243,7 @@ impl<T: Transport> Client<T> {
         };
         let state = ClientState {
             held: self.b.input.held(),
-            frontmost_app: privacy::frontmost_for_wire(self.b.capture.foreground(), &self.cfg.scope),
+            frontmost_app: self.frontmost_app(),
             pointer,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
             front: self.front_token(),

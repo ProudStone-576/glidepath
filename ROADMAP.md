@@ -123,9 +123,11 @@ of an app that had just opened. A full-screen capture itself is 24 ms p50.
    on the Relay set yet (Gemini quota). **Second part done (1572c38):**
    `open` of an installed app that already shows a window brings that window
    forward instead of starting another instance (offline suite 89 → 96/100).
-   Open: app identity of the window in front for the brain. Whole-screen
-   sessions send no app name by privacy rule (`privacy::frontmost_for_wire`);
-   changing that is a policy decision, not taken. WinEvent hooks.
+   **App identity done (20 Dec, user-approved):** whole-screen sessions name
+   the front app by its image (`privacy::frontmost_for_wire`), never the
+   client's own; Private sessions still never name another app. Offline
+   99 → 100/100, 2.40 → 2.27 model calls per verified task. Open: WinEvent
+   hooks.
 6. **Model routing (investigated 19 Dec, not built).** From the session
    traces of the 19 Dec runs (Gemini 3.5 Flash-Lite): a planner turn's time
    to first command is 1.8 s p50 / 2.2 s p90 (109 turns), 2.7 turns per run;

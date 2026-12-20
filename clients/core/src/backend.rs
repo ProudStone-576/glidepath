@@ -32,6 +32,11 @@ pub trait Capture {
     fn foreground(&self) -> Option<TargetBinding> {
         None
     }
+    /// The image name of a process, without its extension (`msedge`):
+    /// `client.state.frontmost_app` in whole-screen sessions. Default: unknown.
+    fn app_name(&self, _pid: u32) -> Option<String> {
+        None
+    }
     /// Whether `window_at` answers: hit testing is checked before Drive
     /// clicks only on backends that can do it.
     fn hit_tests(&self) -> bool {

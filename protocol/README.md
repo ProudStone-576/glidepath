@@ -51,8 +51,10 @@ on one side and not here fails the tests.
   (pid plus start time) and fails closed (no window, no frame; a foreign frame
   or a reused pid stops capture for good).
 - Accessibility reads only the bound target. Secure text fields and everything
-  under them are never read or listed. Another app's name never goes to the
-  brain (`client.state.frontmost_app` is the target's name or null).
+  under them are never read or listed. With a target app, another app's name
+  never goes to the brain (`client.state.frontmost_app` is the target's name
+  or null). On the whole screen, which the brain already sees, it is the
+  frontmost app's process image name (`msedge`), never the client's own.
 - Esc twice stops everything (`computer.input.nack` with scope `escape`). A client
   that draws clears its drawings on one Esc and says so (`draw.event` cleared).
 - Drawings never post input and are never drawn over a password field.

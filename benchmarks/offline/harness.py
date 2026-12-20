@@ -26,7 +26,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from simdesk import H, W, Desktop, site_title
+from simdesk import H, W, Desktop, image_name, site_title
 
 HEADER = struct.Struct(">BdI")
 ACTING = {"click", "double", "type", "press", "scroll", "drag", "focus", "open", "hold", "release", "copy"}
@@ -345,7 +345,13 @@ class Bench:
                                     results.append(dict(cmd_id=c["cmd_id"], ok=False, error=err))
                                 else:
                                     out.posted.append(line)
-                                    results.append(dict(cmd_id=c["cmd_id"], ok=True, at=time.monotonic() - t0))
+                                    done = dict(cmd_id=c["cmd_id"], ok=True, at=time.monotonic() - t0)
+                                    if line.split()[0] == "open" and desk.front is not None:
+                                        # glidepath-windows: the image of the window open brought forward.
+                                        done["observed"] = dict(
+                                            via="shell", opened_app=image_name(desk.front.app), ready=True
+                                        )
+                                    results.append(done)
                                     if line.split()[0] in ACTING and out.first_action_ms is None:
                                         out.first_action_ms = (time.monotonic() - t0) * 1000
                                     acted += line.split()[0] in ACTING

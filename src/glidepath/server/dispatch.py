@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 from PIL import Image
 from .. import draw
+from ..app_names import opened_is_front
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain import outcomes
@@ -646,6 +647,23 @@ class SessionBrain(Brain):
         self._log("reopen_skipped", line=cmd.raw)
         self._finish_timing(timing)
         return True
+
+    def _app_check(self):
+        """The base check matches names loosely ("Chrome" in "Google Chrome").
+        The Windows client names the app in front by its image (msedge), so
+        also accept the app the last open reported bringing forward (a web
+        app's window is its browser), or what `open` starts there."""
+        why = super()._app_check()
+        front = self.frontmost_app()
+        if why is None or not front or not self._opened:
+            return why
+        by_client = getattr(self.executor, "opened_by", [])[-1:]
+        if any(
+            line.casefold() == self._opened.strip().casefold() and app.casefold() == front.casefold()
+            for line, app in by_client
+        ):
+            return None
+        return None if opened_is_front(self._opened, front) else why
 
     def frontmost_app(self):
         """The client's last report (client.state); None in Private mode when

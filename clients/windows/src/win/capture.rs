@@ -392,6 +392,11 @@ impl Capture for WinCapture {
         })
     }
 
+    fn app_name(&self, pid: u32) -> Option<String> {
+        let path = super::probe::image_path(pid)?;
+        Some(std::path::Path::new(&path).file_stem()?.to_string_lossy().into_owned())
+    }
+
     fn displays(&self) -> Vec<DisplayInfo> {
         // Per-monitor DPI aware: points are physical pixels on Windows.
         self.monitors

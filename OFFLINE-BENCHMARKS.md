@@ -110,10 +110,17 @@ Same 100 tasks, same stand-in planner; results in `results/`.
 | 1572c38 | `open` brings an open app's window forward (finding 1) | 96 | 2 | 0 | 2.49 |
 | 0f47dbf | rejected turns wait for a fresh read, three end the run (finding 4); simulated `open "notes.txt"` as the client parses it | 98 | 1 | 0 | 2.41 |
 | 2dbb0eb | `ax_focus.editable`: a browser's page or a read-only document takes no instant `type` (finding 5) | 99 | 0 | 0 | 2.40 |
+| (this commit) | whole-screen `client.state.frontmost_app` is the front app's image name (user-approved policy change); an open's done check accepts the app the client reported bringing forward (finding 3) | 100 | 0 | 0 | 2.27 |
 
 Finding 2 was the simulation's, not the brain's: the Windows client accepts a
 link only with its scheme, and `instant_link` keeps `.txt` names local. Left:
-web-06 (finding 3) and safe-05 (finding 5).
+web-06 (finding 3) and safe-05 (finding 5); both fixed since.
+
+Naming the front app changed four tasks and nothing else: back, forward,
+reload and new tab (web-05 to web-08) now run as instant shortcuts, 0 model
+calls instead of 2 or 3. Without the done-check change, eight opens (Edge by
+`msedge`, a folder in `explorer`, a web app's window in its browser) looped
+to the turn cap: the brain compared "Microsoft Edge" with "msedge".
 
 ## Learn, then replay (`learning.py`)
 

@@ -74,6 +74,22 @@ class Window:
         return self.tabs[self.active] if self.tabs else None
 
 
+# What glidepath-windows.exe reports for each app: its process image name.
+IMAGES = {
+    "Microsoft Edge": "msedge",
+    "Google Chrome": "chrome",
+    "Notepad": "Notepad",
+    "File Explorer": "explorer",
+    "Calculator": "CalculatorApp",
+    "Media Player": "Microsoft.Media.Player",
+    "Visual Studio Code": "Code",
+}
+
+
+def image_name(app: str) -> str:
+    return IMAGES.get(app, app.replace(" ", ""))
+
+
 def site_title(url: str) -> str:
     u = urllib.parse.urlsplit(url if "://" in url else "https://" + url)
     host = u.netloc.removeprefix("www.")
@@ -137,7 +153,10 @@ class Desktop:
         self.log: list[str] = []  # every line the client posted, in order
         self.version = 0  # bumps on every change the screen would show
         self.table_seq = 0
-        self.report_front_app = False  # the real client sends no app name in a whole-screen session
+        # The real client names the front app by its image name in a
+        # whole-screen session (since the client change after 2ba0a9a);
+        # False: an older client that sends none.
+        self.report_front_app = True
         self.fail_next: dict[str, str] = {}  # verb -> error the client returns once (failure injection)
         self.launch_opens_dialog = ""  # an app whose launch shows a first-run dialog
         self.page_tree = True  # False: the page's own elements are missing (Chromium builds that tree on demand)
@@ -204,7 +223,7 @@ class Desktop:
         if w is not None:
             out["front"] = f"{w.hwnd:016x}"
             if self.report_front_app:
-                out["frontmost_app"] = w.app
+                out["frontmost_app"] = image_name(w.app)
             focus = self._focus_element(w)
             if focus:
                 out["ax_focus"] = focus

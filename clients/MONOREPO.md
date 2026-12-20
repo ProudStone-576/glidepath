@@ -74,8 +74,9 @@ The brain stays Python and ships inside each installer.
   means no frame, and a frame from anything else, or after the process exits
   or its pid is reused, stops capture for good.
 - Accessibility reads only the bound target. Secure text fields and
-  everything under them are never read or listed. Another app's name never
-  goes to the brain.
+  everything under them are never read or listed. With a target app, another
+  app's name never goes to the brain; on the whole screen the frontmost app's
+  image name does (`client.state.frontmost_app`).
 - Esc twice stops everything. A client without UI denies every confirmation.
 - Guide mode never acts: the client refuses every input-posting line itself.
 - `session.create` names the client's `platform` (macos, windows, linux), so

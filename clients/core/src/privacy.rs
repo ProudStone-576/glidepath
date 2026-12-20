@@ -301,12 +301,19 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
     (table, truncated)
 }
 
-/// `client.state.frontmost_app`: the target's name when it is frontmost, else
-/// None. Another app's name never leaves the client.
-pub fn frontmost_for_wire(frontmost: Option<TargetBinding>, scope: &CaptureScope) -> Option<String> {
+/// `client.state.frontmost_app`. With a target app: the target's name when it
+/// is frontmost, else None; another app's name never leaves the client. On
+/// the whole screen, which the brain already sees: the frontmost app's image
+/// name (`name_of`), never asked for in a Private session.
+pub fn frontmost_for_wire(
+    frontmost: Option<TargetBinding>,
+    scope: &CaptureScope,
+    name_of: impl FnOnce(u32) -> Option<String>,
+) -> Option<String> {
     match scope {
         CaptureScope::Private { binding, name, .. } if frontmost == Some(*binding) => Some(name.clone()),
-        _ => None,
+        CaptureScope::Private { .. } => None,
+        CaptureScope::FullScreen { .. } => frontmost.and_then(|f| name_of(f.pid)),
     }
 }
 
@@ -510,12 +517,22 @@ mod tests {
     }
 
     #[test]
-    fn other_apps_names_never_reach_the_wire() {
-        assert_eq!(frontmost_for_wire(Some(APP), &private()), Some("FixtureApp".into()));
-        assert_eq!(frontmost_for_wire(Some(OTHER), &private()), None);
+    fn other_apps_names_never_reach_the_wire_with_a_target() {
+        let never = |_| -> Option<String> { panic!("another app's name was read in a Private session") };
         assert_eq!(
-            frontmost_for_wire(Some(OTHER), &CaptureScope::FullScreen { display: 1 }),
-            None
+            frontmost_for_wire(Some(APP), &private(), never),
+            Some("FixtureApp".into())
         );
+        assert_eq!(frontmost_for_wire(Some(OTHER), &private(), never), None);
+        assert_eq!(frontmost_for_wire(None, &private(), never), None);
+    }
+
+    #[test]
+    fn the_whole_screen_names_the_frontmost_app() {
+        let screen = CaptureScope::FullScreen { display: 1 };
+        let name = |pid| (pid == OTHER.pid).then(|| "msedge".to_string());
+        assert_eq!(frontmost_for_wire(Some(OTHER), &screen, name), Some("msedge".into()));
+        assert_eq!(frontmost_for_wire(None, &screen, name), None);
+        assert_eq!(frontmost_for_wire(Some(APP), &screen, name), None, "name unknown");
     }
 }
