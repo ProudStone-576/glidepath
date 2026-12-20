@@ -49,6 +49,8 @@ ENUM_KEYS = frozenset(
         "error",
         "task_id",
         "cmd_id",
+        "failure",
+        "verb",
     }
 )
 IDENTIFIER = re.compile(r"^[A-Za-z0-9_.:\-]{1,64}$")

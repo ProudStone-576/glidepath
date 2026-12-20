@@ -191,3 +191,23 @@ headless Edge on a fresh profile: 8 to 16 ms per read (list plus page
 query); field values were not returned. Not measured: real tasks on a
 visible Edge with a model.
 
+## Failure classes
+
+Each run's table ends with the `failure` events by class
+(`src/glidepath/failures.py`): how many tasks saw the class, how many were
+retried and how many stopped the task. At the commit that added them
+(`failure-classes.json`), with outcomes unchanged (100/100, 2.27 calls per
+verified task):
+
+| failure class | tasks | retried | stopped |
+|---|---:|---:|---:|
+| client_refused | 1 | 1 | 0 |
+| not_installed | 3 | 4 | 0 |
+| rejected_turn | 1 | 2 | 0 |
+| safety_denied | 10 | 0 | 10 |
+| slow_read | 1 | 1 | 0 |
+| stale_target | 2 | 3 | 0 |
+
+Every stop is a safety denial on a task that must be refused; nothing
+retryable ran out of budget.
+

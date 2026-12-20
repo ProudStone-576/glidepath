@@ -112,6 +112,8 @@ def test_turns_whose_every_line_is_rejected_stop_after_three(tmp_path, monkeypat
     assert out.state == "stopped"
     assert out.planner_turns == 3
     assert not out.posted
+    classes = [(e["failure"], e["retry"]) for e in out.trace if e.get("type") == "failure"]
+    assert classes == [("rejected_turn", True), ("rejected_turn", True), ("rejected_turn", False)]
 
 
 def test_a_rejected_turn_waits_for_a_fresh_element_read(tmp_path, monkeypatch):

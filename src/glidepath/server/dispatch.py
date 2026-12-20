@@ -10,7 +10,7 @@ from io import BytesIO
 from urllib.parse import urlsplit
 
 from PIL import Image
-from .. import draw
+from .. import draw, failures
 from ..app_names import opened_is_front
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
@@ -411,15 +411,15 @@ RECOVERY_HINTS = {
 # The app did not answer the read of its elements in time: nothing was posted
 # (the read comes before any input), so in every mode, Drive too, the planner
 # may try again. A timeout of the action itself still stops: it may have run.
-SLOW_READ = "uia_timeout: the app did not answer a read"
+SLOW_READ = failures.SLOW_READ_ERROR
 SLOW_READ_HINT = (
     "the app was too slow to list its elements, so nothing was typed or clicked. Look at the new "
     "screenshot and try again, or click the field by its position and type without #N."
 )
-MAX_RECOVERIES = 2  # refusals in a row before the task stops
+MAX_RECOVERIES = failures.POLICIES[failures.CLIENT_REFUSED].budget  # refusals in a row before the task stops
 # `open "X"` found no installed app named X (clients/windows/src/win/launch.rs):
 # nothing was launched. X may be a web app, or a window that is already open.
-NOT_INSTALLED = " is not installed"
+NOT_INSTALLED = failures.NOT_INSTALLED_SUFFIX
 NOT_INSTALLED_HINT = (
     "no installed app has that name, so nothing was opened. If it is already on screen, use that window; "
     "if it is a web app, open its address; otherwise say the app is missing."
@@ -459,7 +459,7 @@ def link_landed_elsewhere(opened_by) -> str | None:
 
 
 def moved_under(error) -> bool:
-    return isinstance(error, str) and error.split(":")[0].strip() == "off_target_window"
+    return failures.code(error) == "off_target_window"
 
 
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
@@ -567,13 +567,10 @@ def recoverable(error, mode):
     """The planner hint for a client refusal it may recover from, else None."""
     if not isinstance(error, str):
         return None
-    if error.startswith(SLOW_READ):
-        return SLOW_READ_HINT
-    if error.endswith(NOT_INSTALLED):
-        return NOT_INSTALLED_HINT
-    if mode not in ("background", "dry-run"):
-        return None
-    return RECOVERY_HINTS.get(error.split(":")[0].strip())
+    failure = failures.classify(error, None, mode)
+    if failure == failures.CLIENT_REFUSED:
+        return RECOVERY_HINTS.get(failures.code(error))
+    return {failures.SLOW_READ: SLOW_READ_HINT, failures.NOT_INSTALLED: NOT_INSTALLED_HINT}.get(failure)
 
 
 def client_to_session(at, frame):
@@ -609,7 +606,7 @@ MAX_REJECTED_TURNS = 3
 class SessionBrain(Brain):
     recording: Recording | None = None
     outcome_provider = None  # () -> provider for the outcome checks (Session.brain sets it for planned tasks)
-    _recoveries = 0
+    _budget: failures.Budget | None = None
     stops_on_refused_line = False  # _dispatch below stops or recovers on each line
 
     def __init__(self, *args, **kwargs):
@@ -626,6 +623,7 @@ class SessionBrain(Brain):
         self._commits = 0  # submits that ran in this task (safety/consequence.py)
         self._turn_no = 0
         self._turn_cap = self.cfg.max_turns
+        self._budget = failures.Budget()
         self._rejected_turns = 0
         self._browser_facts: list[str] = []
         self._browser = None
@@ -750,35 +748,30 @@ class SessionBrain(Brain):
             # A previous click may have succeeded. Its screen cannot verify the refused step.
             self._refused_turn = True
             self.interrupt("command rejected")
-            if error == "stale_target":
-                if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
-                    self.killswitch.trigger("no fresh frame")
-            elif str(error).startswith(CONTEXT_CHANGED) and self._recoveries < MAX_RECOVERIES:
-                # The user approved this line in another window or focus; the
-                # client refused it before posting anything.
-                self._recoveries += 1
-                self.feedback.append(f"{cmd.raw} did not run: {CONTEXT_HINT}")
-                if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
-                    self.killswitch.trigger("no fresh frame")
-            elif moved_under(error) and self._recoveries < MAX_RECOVERIES:
-                # The client hit-tested the point and posted nothing: a window
-                # opened, closed or moved there since the frame. In every mode,
-                # Drive included, the next turn plans on a newer frame.
-                self._recoveries += 1
-                self.feedback.append(f"{cmd.raw} did not run: {MOVED_HINT}")
-                if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
-                    self.killswitch.trigger("no fresh frame")
-            elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:
-                # The client refused the line and posted nothing: tell the
-                # planner why and let it try another way on the next turn.
-                self._recoveries += 1
-                self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
-            else:
+            # Only a class whose failure posted nothing retries, within its
+            # budget (failures.py): the client refused the line first (the
+            # approved window or focus changed, a window moved under the
+            # point, a hinted refusal outside Drive), or the read before it
+            # timed out. A denial, an action that may have run, or anything
+            # unknown stops the task.
+            failure = failures.classify(error, timing.extra.get("verdict"), s.mode)
+            retry, attempt, budget = self._budget.spend(failure)
+            self._log("failure", failure=failure, verb=cmd.verb, attempt=attempt, budget=budget, retry=retry)
+            if not retry:
                 self.killswitch.trigger(FAILED_STOP)
+                return
+            if failure == failures.CONTEXT_CHANGED:
+                self.feedback.append(f"{cmd.raw} did not run: {CONTEXT_HINT}")
+            elif failure == failures.SCREEN_MOVED:
+                self.feedback.append(f"{cmd.raw} did not run: {MOVED_HINT}")
+            elif failure != failures.STALE_TARGET:
+                self.feedback.append(f"{cmd.raw} did not run ({failures.code(error)}): {recoverable(error, s.mode)}")
+            if failures.POLICIES[failure].fresh_frame and not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
+                self.killswitch.trigger("no fresh frame")
         elif cmd.verb == "note":
             await s.publish_tasks()
         elif cmd.verb in MUTATING:
-            self._recoveries = 0
+            self._budget.clear()
             if self.gate.last_commit is cmd:
                 self._commits += 1
             self._tried = (self._tried + [cmd.as_written])[-TRIED_KEPT:]
@@ -837,7 +830,16 @@ class SessionBrain(Brain):
             self._rejected_turns = 0
             return
         self._rejected_turns += 1
-        if self._rejected_turns >= MAX_REJECTED_TURNS:
+        last = self._rejected_turns >= MAX_REJECTED_TURNS
+        self._log(
+            "failure",
+            failure=failures.REJECTED_TURN,
+            turn=turn,
+            attempt=self._rejected_turns,
+            budget=MAX_REJECTED_TURNS - 1,
+            retry=not last,
+        )
+        if last:
             self.cfg.max_turns = min(self.cfg.max_turns, turn)
             self._log("rejected_turns", turn=turn, count=self._rejected_turns)
             return
@@ -984,8 +986,10 @@ class SessionBrain(Brain):
                 "Pick a different element or another way to do it."
             )
             self._log("no_progress", turn=turn, goal=nxt.goal, tried=len(self._tried))
+            self._log("failure", failure=failures.NO_PROGRESS, turn=turn, attempt=self._quiet, retry=True)
         elif self._quiet >= WIND_DOWN_TURNS:
             self.cfg.max_turns = min(self.cfg.max_turns, turn + 1)
+            self._log("failure", failure=failures.NO_PROGRESS, turn=turn, attempt=self._quiet, retry=False)
 
     async def _judge(self, o: outcomes.Outcomes) -> outcomes.Verdict:
         await self._read_browser()

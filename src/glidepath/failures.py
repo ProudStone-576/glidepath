@@ -1,0 +1,109 @@
+"""One name for each way a step can fail, and what happens next.
+
+Every failure the brain recovers from, or stops on, is classified here, so
+the retry budget, the wait for a fresh frame and the planner's hint come
+from one table, and the trace names the class (`failure` events).
+
+Only a class whose failure posted nothing may retry: the client refused the
+line before any input, or the read before it timed out. A safety denial, an
+action that may have run, and anything unknown stop the task.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+STALE_TARGET = "stale_target"  # the line named a frame or element table that is gone
+CONTEXT_CHANGED = "context_changed"  # the approved window or focus is no longer in front
+SCREEN_MOVED = "screen_moved"  # the window under the point is not the one the planner saw
+SLOW_READ = "slow_read"  # the app did not answer the element read (before any input)
+NOT_INSTALLED = "not_installed"  # open found no installed app of that name
+CLIENT_REFUSED = "client_refused"  # a refusal with a hint (Background and dry-run only)
+SAFETY_DENIED = "safety_denied"  # the gate or the user said no
+FAILED = "failed"  # anything else: it may have run, or nobody knows
+# Turn-level classes (dispatch.py: _after_rejected, _after_turn).
+REJECTED_TURN = "rejected_turn"  # every line of a turn was rejected
+NO_PROGRESS = "no_progress"  # turns acted without meeting a subgoal
+
+
+@dataclass(frozen=True)
+class Policy:
+    retry: bool  # another turn is safe: nothing was posted
+    group: str = ""  # failures in a row are counted per group
+    budget: int = 0  # retries in a row within the group before the task stops
+    fresh_frame: bool = False  # the next turn plans on a newer frame
+
+
+# Client refusals share one budget of two in a row, as before this table.
+REFUSALS = "refusal"
+POLICIES = {
+    STALE_TARGET: Policy(retry=True, group=STALE_TARGET, budget=3, fresh_frame=True),
+    CONTEXT_CHANGED: Policy(retry=True, group=REFUSALS, budget=2, fresh_frame=True),
+    SCREEN_MOVED: Policy(retry=True, group=REFUSALS, budget=2, fresh_frame=True),
+    SLOW_READ: Policy(retry=True, group=REFUSALS, budget=2),
+    NOT_INSTALLED: Policy(retry=True, group=REFUSALS, budget=2),
+    CLIENT_REFUSED: Policy(retry=True, group=REFUSALS, budget=2),
+    SAFETY_DENIED: Policy(retry=False),
+    FAILED: Policy(retry=False),
+}
+
+SLOW_READ_ERROR = "uia_timeout: the app did not answer a read"
+NOT_INSTALLED_SUFFIX = " is not installed"
+# Refusals the planner may work around in Background and dry-run, where the
+# real pointer and keyboard are not in play.
+HINTED = frozenset(
+    {
+        "no_target_app",
+        "open_not_found",
+        "off_target_app",
+        "element_disabled",
+        "off_target_element",
+        "background_focus",
+    }
+)
+
+
+def code(error) -> str:
+    """The error's code: the text before its first colon."""
+    return error.split(":")[0].strip() if isinstance(error, str) else ""
+
+
+def classify(error, verdict: str | None, mode: str) -> str:
+    """The class of a step that failed (`error` from the client or executor)
+    or was denied (`verdict` "deny")."""
+    if not error:
+        return SAFETY_DENIED if verdict == "deny" else FAILED
+    if not isinstance(error, str):
+        return FAILED
+    if error == STALE_TARGET:
+        return STALE_TARGET
+    if error.startswith(CONTEXT_CHANGED):
+        return CONTEXT_CHANGED
+    if code(error) == "off_target_window":
+        return SCREEN_MOVED
+    if error.startswith(SLOW_READ_ERROR):
+        return SLOW_READ
+    if error.endswith(NOT_INSTALLED_SUFFIX):
+        return NOT_INSTALLED
+    if mode in ("background", "dry-run") and code(error) in HINTED:
+        return CLIENT_REFUSED
+    return FAILED
+
+
+class Budget:
+    """Failures in a row per group. A step that acts clears every count."""
+
+    def __init__(self) -> None:
+        self.in_a_row: dict[str, int] = {}
+
+    def spend(self, failure: str) -> tuple[bool, int, int]:
+        """(retry?, attempt, budget) for one more failure of this class."""
+        p = POLICIES[failure]
+        if not p.retry:
+            return False, 0, 0
+        n = self.in_a_row.get(p.group, 0) + 1
+        self.in_a_row[p.group] = n
+        return n <= p.budget, n, p.budget
+
+    def clear(self) -> None:
+        self.in_a_row.clear()

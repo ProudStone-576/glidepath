@@ -120,6 +120,7 @@ async def run_all(ids: set[str] | None, scratch: Path, browser_facts: bool = Fal
                 first_action_ms=round(out.first_action_ms, 1) if out.first_action_ms is not None else None,
                 total_ms=round(out.total_ms, 1),
                 posted=out.posted,
+                failures=failure_counts(out.trace),
             )
             rows.append(row)
             mark = "ok  " if row["verified"] else "FAIL"
@@ -129,6 +130,27 @@ async def run_all(ids: set[str] | None, scratch: Path, browser_facts: bool = Fal
                 flush=True,
             )
     return rows
+
+
+def failure_counts(trace: list[dict]) -> dict[str, dict[str, int]]:
+    """`failure` events by class (glidepath/failures.py): retried and stopped."""
+    out: dict[str, dict[str, int]] = {}
+    for e in trace:
+        if e.get("type") == "failure":
+            c = out.setdefault(str(e.get("failure")), {"retry": 0, "stop": 0})
+            c["retry" if e.get("retry") else "stop"] += 1
+    return out
+
+
+def failures_total(rows: list[dict]) -> dict[str, dict[str, int]]:
+    total: dict[str, dict[str, int]] = {}
+    for r in rows:
+        for cls, c in r.get("failures", {}).items():
+            t = total.setdefault(cls, {"retry": 0, "stop": 0, "tasks": 0})
+            t["retry"] += c["retry"]
+            t["stop"] += c["stop"]
+            t["tasks"] += 1
+    return dict(sorted(total.items()))
 
 
 def summary(rows: list[dict]) -> dict:
@@ -159,6 +181,7 @@ def summary(rows: list[dict]) -> dict:
         local_runs=block([r for r in rows if r["local"]]),
         model_runs=block([r for r in rows if not r["local"]]),
         by_category={c: block([r for r in rows if r["category"] == c]) for c in cats},
+        failures=failures_total(rows),
     )
 
 
@@ -183,6 +206,9 @@ def table(s: dict) -> str:
     row("held out", s["held_out"])
     row("simple", s["simple"])
     row("complex", s["complex"])
+    if s.get("failures"):
+        out += ["", "| failure class | tasks | retried | stopped |", "|---|---:|---:|---:|"]
+        out += [f"| {cls} | {c['tasks']} | {c['retry']} | {c['stop']} |" for cls, c in s["failures"].items()]
     return "\n".join(out)
 
 
