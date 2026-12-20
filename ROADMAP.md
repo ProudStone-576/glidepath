@@ -66,7 +66,7 @@ Glidepath.exe (C# WPF)  ──spawns──▶  brain (Python: planner, instant e
 | Interruption (Esc twice, user input) | Implemented, client NACKs queued lines | `clients/core/src/session.rs` takeover handling |
 | Companion overlay, pointer flight, highlights | Partial: companion window in the redesign (not merged); ink and highlights exist on macOS only | `clients/windows/desktop/Companion.cs` (uncommitted redesign) |
 | Multi-monitor, DPI | Implemented (per-display capture, DPI-aware mapping), not benchmarked | `clients/windows/src/win/capture.rs`, `monitor.rs` |
-| Continuous world state from Windows events | Partial: focus WinEvents (foreground, focus, and name/state changes in the front app) gate the focus read after commands; the window list is still polled, and the brain keeps no revisioned model | `win/monitor.rs`, `session.rs: FocusEvents` |
+| Continuous world state from Windows events | Partial: focus WinEvents gate the focus read after commands; window WinEvents (shown, hidden, closed, moved, minimized, cloaked, brought forward) make a frame due at once. The window list is still read for every frame (events arrive after the change), and the brain keeps no revisioned model | `win/monitor.rs`, `session.rs: FocusEvents, WindowEvents` |
 | Application skills (Excel, Word, Outlook APIs) | Missing | — |
 | MCP execution layer | Verified: tools list over stdio, Claude Desktop connected | 17 Dec |
 | Prompt-injection hardening | Implemented: screen text, element names and app state go to models marked untrusted | `src/glidepath/brain/loop.py`, `src/glidepath/server/session.py` |
@@ -150,8 +150,15 @@ of ticks. Moving it to `perf_counter` touches every timestamp producer,
    Fake session: 6 → 2 focus reads per settled batch (5 of 5 runs). Hooks
    missing or lost: polling as before. Not run on the real desktop yet (the
    gated e2e test spawns a window that takes focus); the cost of one real
-   UIA focus read is not measured. Open: windows created, moved or closed
-   still polled; a revisioned desktop model in the brain.
+   UIA focus read is not measured. **Window WinEvents (20 Dec):** a
+   top-level window of another app shown, hidden, closed, moved, minimized
+   or cloaked makes a frame due at once, at most every 150 ms; before, the
+   desktop host waited for its next frame (650 ms pace). Caching the window
+   list on events was measured and dropped: one read is 4.5 ms p50 / 9 ms
+   p99 here (393 raw windows, 3 rounds of 300), but WinEvents arrive after
+   the change, and in Private mode that list decides which pixels are
+   captured, so every frame still reads it. Open: a revisioned desktop
+   model in the brain.
 6. **Model routing (investigated 19 Dec, not built).** From the session
    traces of the 19 Dec runs (Gemini 3.5 Flash-Lite): a planner turn's time
    to first command is 1.8 s p50 / 2.2 s p90 (109 turns), 2.7 turns per run;

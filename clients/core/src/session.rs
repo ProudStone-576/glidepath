@@ -65,6 +65,12 @@ pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 /// watch is off or lost. While the count stands still the focus read is
 /// skipped; any event, or None, reads it again as before.
 pub type FocusEvents = Box<dyn FnMut() -> Option<u64>>;
+/// How many OS events so far said a top-level window appeared, closed,
+/// moved, minimized or was cloaked (WinEvents on Windows), or None when the
+/// watch is off. A change makes a frame due at once (at most every
+/// WINDOW_FRAME_GAP); the window list itself is still read for every frame,
+/// since these events arrive after the change.
+pub type WindowEvents = Box<dyn FnMut() -> Option<u64>>;
 pub type Confirmation = Box<dyn FnMut(&ConfirmRequest) -> bool>;
 pub type StepObserver = Box<dyn FnMut(&str, Option<(f64, f64)>)>;
 /// Live mode's agent voice: PCM16, 24 kHz, mono, as it streams in.
@@ -90,6 +96,9 @@ const FOCUS_POLL: Duration = Duration::from_millis(40);
 const FOCUS_SETTLED: Duration = Duration::from_millis(200);
 const FOCUS_SETTLE_LIMIT: Duration = Duration::from_millis(1000);
 const STATE_AGAIN: Duration = Duration::from_millis(1300);
+/// The least time between frames made due by window events, so dragging a
+/// window cannot flood the brain with frames.
+const WINDOW_FRAME_GAP: Duration = Duration::from_millis(150);
 
 /// A focus read while it settles: what, unchanged since when, read when.
 type FocusSeen = (Option<(String, String, Option<bool>)>, Instant, Instant);
@@ -179,6 +188,9 @@ pub struct Client<T: Transport> {
     focus_events: Option<FocusEvents>,
     /// The focus-event count taken just before the last focus read.
     focus_mark: Option<u64>,
+    window_events: Option<WindowEvents>,
+    /// The window-event count and the time when the last frame was captured.
+    window_mark: Option<(Option<u64>, Instant)>,
     pub confirmation: Option<Confirmation>,
     pub observer: Option<StepObserver>,
     /// Plays Live mode's agent voice; without one the audio is dropped.
@@ -224,6 +236,8 @@ impl<T: Transport> Client<T> {
             monitor: None,
             focus_events: None,
             focus_mark: None,
+            window_events: None,
+            window_mark: None,
             confirmation: None,
             observer: None,
             voice: None,
@@ -344,9 +358,23 @@ impl<T: Transport> Client<T> {
     /// element table (Private mode). Returns whether a frame was sent.
     /// A follow-up frame is due now: input was posted and the next of the
     /// FOLLOW_UP delays has passed. Hosts capture then, besides their pace.
-    pub fn frame_due(&self) -> bool {
-        self.follow_up
-            .is_some_and(|(at, n)| n < FOLLOW_UP.len() && at.elapsed() >= FOLLOW_UP[n])
+    /// Also due when a window appeared, closed or moved since the last frame
+    /// (at most every WINDOW_FRAME_GAP).
+    pub fn frame_due(&mut self) -> bool {
+        let follow_up = self
+            .follow_up
+            .is_some_and(|(at, n)| n < FOLLOW_UP.len() && at.elapsed() >= FOLLOW_UP[n]);
+        follow_up || self.windows_changed()
+    }
+
+    fn windows_changed(&mut self) -> bool {
+        let Some(count) = self.window_events.as_mut().and_then(|f| f()) else {
+            return false;
+        };
+        match self.window_mark {
+            Some((seen, at)) => seen != Some(count) && at.elapsed() >= WINDOW_FRAME_GAP,
+            None => false, // no frame yet: the host's first capture comes anyway
+        }
     }
 
     fn posted_input(&mut self) {
@@ -363,6 +391,10 @@ impl<T: Transport> Client<T> {
             self.follow_up = (n < FOLLOW_UP.len()).then_some((at, n));
         }
         self.poll_tables()?;
+        // Taken before the window list is read, so a change during the read
+        // makes the next frame due.
+        let count = self.window_events.as_mut().and_then(|f| f());
+        self.window_mark = Some((count, Instant::now()));
         // Live layout first (#748): bounds, windows and input must agree
         // with the OS right now, not with startup coordinates.
         self.b.capture.refresh();
@@ -921,6 +953,12 @@ impl<T: Transport> Client<T> {
     /// only when something may have changed.
     pub fn set_focus_events(&mut self, events: FocusEvents) {
         self.focus_events = Some(events);
+    }
+
+    /// The OS window-event count, so a window that appears, closes or moves
+    /// makes a frame due at once instead of at the host's next frame.
+    pub fn set_window_events(&mut self, events: WindowEvents) {
+        self.window_events = Some(events);
     }
 
     /// Feed everything the user did since the last poll to the session.

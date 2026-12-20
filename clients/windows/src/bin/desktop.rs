@@ -141,6 +141,10 @@ mod host {
             // Focus WinEvents from the monitor's thread: after commands,
             // focus is read when it may have moved, not every 40 ms.
             client.set_focus_events(Box::new(win::monitor::focus_event_count));
+            // A window of another app appearing, closing or moving makes a
+            // frame due at once; the panel's own windows never do.
+            win::monitor::ignore_windows_of(&win::own_processes());
+            client.set_window_events(Box::new(win::monitor::window_event_count));
         }
         client.set_user_monitor(Box::new(move || {
             if stop.load(Ordering::Acquire) {

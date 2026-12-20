@@ -87,7 +87,9 @@ fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
         // WinEvents from the monitor's thread: focus is read when it may
         // have moved, not every 40 ms.
         focus_events: Some(Box::new(win::monitor::focus_event_count)),
+        window_events: Some(Box::new(win::monitor::window_event_count)),
     };
+    win::monitor::ignore_windows_of(&win::own_processes());
     runner::run_with_output(CLIENT_NAME, a, backends, hooks, output)
 }
 
@@ -97,6 +99,7 @@ fn real(_: &Args, _: impl FnMut(String)) -> Result<(), String> {
         target: FAKE_TARGET,
         user_events: Box::new(Vec::new),
         focus_events: None,
+        window_events: None,
     };
     Err("the real Windows backends run on Windows only; use --fake here".into())
 }

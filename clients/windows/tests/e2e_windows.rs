@@ -359,6 +359,35 @@ fn a_new_window_taking_focus_moves_the_focus_event_count() {
 }
 
 #[test]
+fn a_window_that_appears_and_closes_moves_the_window_event_count() {
+    if !enabled() {
+        return;
+    }
+    let _monitor = win::monitor::Monitor::start().unwrap();
+    win::monitor::ignore_windows_of(&[std::process::id()]);
+    let count = || win::monitor::window_event_count().expect("the window WinEvent hooks are installed");
+    let changed_after = |before: u64, t: Instant, what: &str| {
+        while count() == before {
+            assert!(t.elapsed() < Duration::from_secs(3), "no window WinEvent when {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        t.elapsed().as_millis()
+    };
+    let (before, t) = (count(), Instant::now());
+    let fx = fixture();
+    println!(
+        "window event {} ms after the fixture started",
+        changed_after(before, t, "it opened")
+    );
+    let (before, t) = (count(), Instant::now());
+    drop(fx);
+    println!(
+        "window event {} ms after the fixture was closed",
+        changed_after(before, t, "it closed")
+    );
+}
+
+#[test]
 fn the_hooks_see_the_users_escape_twice_and_ignore_the_agents() {
     if !enabled() {
         return;

@@ -1059,6 +1059,45 @@ fn losing_the_focus_events_falls_back_to_polling() {
     assert!(report["ax_focus"]["settled_ms"].as_u64().unwrap() >= 200, "{report}");
 }
 
+#[test]
+fn a_window_event_makes_a_frame_due_at_once_but_not_in_a_flood() {
+    let (mut c, _brain, h) = session(Mode::DryRun, true);
+    let count = std::rc::Rc::new(std::cell::Cell::new(Some(0u64)));
+    let shared = count.clone();
+    c.set_window_events(Box::new(move || shared.get()));
+    assert!(!c.frame_due(), "no frame yet: the host's first capture comes anyway");
+    assert!(c.capture_once().unwrap());
+    assert!(!c.frame_due(), "nothing changed");
+    count.set(Some(1)); // a dialog appeared
+    assert!(!c.frame_due(), "within 150 ms of the last frame");
+    std::thread::sleep(Duration::from_millis(160));
+    assert!(
+        c.frame_due(),
+        "a window changed: due now, not at the host's 650 ms pace"
+    );
+    let grabs = *h.grabs.borrow();
+    assert!(c.capture_once().unwrap());
+    assert_eq!(*h.grabs.borrow(), grabs + 1, "the frame reads the screen again");
+    std::thread::sleep(Duration::from_millis(160));
+    assert!(!c.frame_due(), "that change was captured");
+    // A drag: events keep coming, frames at most every 150 ms.
+    let t = Instant::now();
+    let mut frames = 0;
+    while t.elapsed() < Duration::from_millis(600) {
+        count.set(count.get().map(|n| n + 1));
+        if c.frame_due() {
+            assert!(c.capture_once().unwrap());
+            frames += 1;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!((2..=4).contains(&frames), "{frames} frames in 600 ms of dragging");
+    // The watch lost: the host's own pace only.
+    count.set(None);
+    std::thread::sleep(Duration::from_millis(160));
+    assert!(!c.frame_due());
+}
+
 fn is_state(text: &str) -> bool {
     serde_json::from_str::<Value>(text).unwrap()["type"] == "client.state"
 }

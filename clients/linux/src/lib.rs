@@ -101,6 +101,7 @@ pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
         target: real.target.unwrap_or(FAKE_TARGET),
         user_events: user_monitor(monitor),
         focus_events: None,
+        window_events: None,
     };
     runner::run_with_output(CLIENT_NAME, a, real.backends, hooks, output)
 }

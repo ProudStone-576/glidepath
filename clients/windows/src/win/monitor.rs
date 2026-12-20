@@ -7,7 +7,8 @@
 //! that may move keyboard focus bumps a counter the session reads, so after
 //! commands it reads focus through UI Automation only when something changed
 //! instead of every 40 ms. Without the hooks the count is None and the
-//! session polls as before.
+//! session polls as before. Window WinEvents (shown, hidden, closed, moved,
+//! minimized, cloaked) bump a second counter that makes a frame due at once.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -20,9 +21,9 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, HC_ACTION,
-    KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
-    WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_QUIT,
+    CallNextHookEx, DispatchMessageW, GA_ROOT, GetAncestor, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
+    HC_ACTION, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SetWindowsHookExW, TranslateMessage,
+    UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_QUIT,
 };
 
 use crate::hooks::{self, Pumped};
@@ -47,6 +48,27 @@ static USER_INPUT: AtomicU64 = AtomicU64::new(0);
 static FOCUS_EVENTS: AtomicU64 = AtomicU64::new(0);
 static FOCUS_WATCHED: AtomicBool = AtomicBool::new(false);
 
+/// Window WinEvents of other apps' top-level windows, whether their hooks are
+/// installed, and the processes whose windows never count (this client's
+/// own, such as the app's panel).
+static WINDOW_EVENTS: AtomicU64 = AtomicU64::new(0);
+static WINDOW_WATCHED: AtomicBool = AtomicBool::new(false);
+static OWN_PIDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+/// The window-event count; None when its hooks are not installed or the
+/// hook thread is gone.
+pub fn window_event_count() -> Option<u64> {
+    (WINDOW_WATCHED.load(Ordering::SeqCst) && !LOST.load(Ordering::SeqCst))
+        .then(|| WINDOW_EVENTS.load(Ordering::SeqCst))
+}
+
+/// Processes whose window changes never make a frame due (the app's own).
+pub fn ignore_windows_of(pids: &[u32]) {
+    if let Ok(mut own) = OWN_PIDS.lock() {
+        *own = pids.to_vec();
+    }
+}
+
 /// The focus-event count; None when the WinEvent hooks are not installed
 /// or the hook thread is gone (the session then polls focus).
 pub fn focus_event_count() -> Option<u64> {
@@ -64,11 +86,21 @@ unsafe extern "system" fn winevent(
     _hook: HWINEVENTHOOK,
     event: u32,
     hwnd: HWND,
-    _object: i32,
-    _child: i32,
+    object: i32,
+    child: i32,
     _thread: u32,
     _time: u32,
 ) {
+    if event == hooks::EVENT_SYSTEM_FOREGROUND || hooks::WINDOW_WINEVENTS.contains(&event) {
+        // Cheap tests first: the caret and cursor move constantly.
+        let whole = object == 0 && child == 0 && !hwnd.is_invalid();
+        // SAFETY: plain reads of a window's root and owner.
+        let top_level = whole && unsafe { GetAncestor(hwnd, GA_ROOT) } == hwnd;
+        let own = top_level && OWN_PIDS.lock().map(|p| p.contains(&pid_of(hwnd))).unwrap_or(false);
+        if hooks::window_may_change(event, object, child, top_level, own) {
+            WINDOW_EVENTS.fetch_add(1, Ordering::SeqCst);
+        }
+    }
     let in_front = || {
         // SAFETY: plain reads of the foreground window and an owner pid.
         let front = unsafe { GetForegroundWindow() };
@@ -174,6 +206,20 @@ impl Monitor {
                         }
                     }
                     FOCUS_WATCHED.store(!focus_hooks.is_empty(), Ordering::SeqCst);
+                    // Window WinEvents, from every process (the client's own
+                    // windows are filtered by pid in the callback). The
+                    // foreground change comes through the focus hook, so the
+                    // window count needs both sets.
+                    let mut window_hooks: Vec<HWINEVENTHOOK> = hooks::WINDOW_WINEVENTS
+                        .iter()
+                        .map(|&e| SetWinEventHook(e, e, None, Some(winevent), 0, 0, WINEVENT_OUTOFCONTEXT))
+                        .collect();
+                    if focus_hooks.is_empty() || window_hooks.iter().any(|h| h.is_invalid()) {
+                        for h in window_hooks.drain(..).filter(|h| !h.is_invalid()) {
+                            let _ = UnhookWinEvent(h);
+                        }
+                    }
+                    WINDOW_WATCHED.store(!window_hooks.is_empty(), Ordering::SeqCst);
                     let _ = ready_tx.send(Ok(GetCurrentThreadId()));
                     let mut msg = MSG::default();
                     loop {
@@ -191,6 +237,10 @@ impl Monitor {
                         }
                     }
                     FOCUS_WATCHED.store(false, Ordering::SeqCst);
+                    WINDOW_WATCHED.store(false, Ordering::SeqCst);
+                    for h in window_hooks {
+                        let _ = UnhookWinEvent(h);
+                    }
                     for h in focus_hooks {
                         let _ = UnhookWinEvent(h);
                     }

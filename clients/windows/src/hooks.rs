@@ -41,6 +41,37 @@ pub const FOCUS_WINEVENTS: [u32; 4] = [
     EVENT_OBJECT_NAMECHANGE,
 ];
 
+pub const EVENT_SYSTEM_MINIMIZESTART: u32 = 0x0016;
+pub const EVENT_SYSTEM_MINIMIZEEND: u32 = 0x0017;
+pub const EVENT_OBJECT_DESTROY: u32 = 0x8001;
+pub const EVENT_OBJECT_SHOW: u32 = 0x8002;
+pub const EVENT_OBJECT_HIDE: u32 = 0x8003;
+pub const EVENT_OBJECT_LOCATIONCHANGE: u32 = 0x800B;
+pub const EVENT_OBJECT_CLOAKED: u32 = 0x8017;
+pub const EVENT_OBJECT_UNCLOAKED: u32 = 0x8018;
+
+/// The WinEvents that may change the window list (besides the foreground
+/// change, which the focus hooks already receive).
+pub const WINDOW_WINEVENTS: [u32; 8] = [
+    EVENT_SYSTEM_MINIMIZESTART,
+    EVENT_SYSTEM_MINIMIZEEND,
+    EVENT_OBJECT_DESTROY,
+    EVENT_OBJECT_SHOW,
+    EVENT_OBJECT_HIDE,
+    EVENT_OBJECT_LOCATIONCHANGE,
+    EVENT_OBJECT_CLOAKED,
+    EVENT_OBJECT_UNCLOAKED,
+];
+
+/// Whether a WinEvent changes a top-level window of another app: shown,
+/// hidden, closed, moved, minimized or restored, cloaked, or brought to the
+/// front. Events for parts of a window (the caret, the cursor, controls)
+/// and for this client's own windows never count.
+pub fn window_may_change(event: u32, object: i32, child: i32, top_level: bool, own: bool) -> bool {
+    let whole_window = object == 0 && child == 0 && top_level; // OBJID_WINDOW, CHILDID_SELF
+    !own && whole_window && (event == EVENT_SYSTEM_FOREGROUND || WINDOW_WINEVENTS.contains(&event))
+}
+
 /// Whether a WinEvent may have changed what the session reports as focus
 /// (role, title, editable). A new foreground window or focused object
 /// always may; a name or state change only in the foreground app, since
@@ -157,6 +188,38 @@ mod tests {
         for e in FOCUS_WINEVENTS {
             assert!(focus_may_move(e, true));
         }
+    }
+
+    #[test]
+    fn window_winevents_count_whole_top_level_windows_of_other_apps_only() {
+        for e in WINDOW_WINEVENTS.iter().chain([EVENT_SYSTEM_FOREGROUND].iter()) {
+            assert!(window_may_change(*e, 0, 0, true, false), "{e:#x}");
+        }
+        assert!(
+            !window_may_change(EVENT_OBJECT_LOCATIONCHANGE, -8, 0, true, false),
+            "the caret moving"
+        );
+        assert!(
+            !window_may_change(EVENT_OBJECT_LOCATIONCHANGE, -9, 0, true, false),
+            "the cursor moving"
+        );
+        assert!(
+            !window_may_change(EVENT_OBJECT_SHOW, 0, 3, true, false),
+            "a child element"
+        );
+        assert!(
+            !window_may_change(EVENT_OBJECT_SHOW, 0, 0, false, false),
+            "a child window"
+        );
+        assert!(!window_may_change(EVENT_OBJECT_SHOW, 0, 0, true, true), "our own panel");
+        assert!(
+            !window_may_change(EVENT_OBJECT_FOCUS, 0, 0, true, false),
+            "focus is not the window list"
+        );
+        assert!(
+            !window_may_change(EVENT_OBJECT_NAMECHANGE, 0, 0, true, false),
+            "titles are not in the list"
+        );
     }
 
     #[test]

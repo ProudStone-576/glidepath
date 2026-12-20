@@ -16,7 +16,7 @@ use crate::backend::Backends;
 use crate::fakes;
 use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
-use crate::session::{Client, ClientConfig, FocusEvents, UserMonitor};
+use crate::session::{Client, ClientConfig, FocusEvents, UserMonitor, WindowEvents};
 use crate::transport::{Transport, WsTransport};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -129,6 +129,9 @@ pub struct RunHooks {
     /// OS events that may have moved keyboard focus (WinEvents on Windows);
     /// None polls the focus as before.
     pub focus_events: Option<FocusEvents>,
+    /// OS events that a window appeared, closed or moved; a frame is then
+    /// due at once. None keeps the once-a-second pace alone.
+    pub window_events: Option<WindowEvents>,
 }
 
 impl RunHooks {
@@ -138,6 +141,7 @@ impl RunHooks {
             target: FAKE_TARGET,
             user_events: Box::new(Vec::new),
             focus_events: None,
+            window_events: None,
         }
     }
 }
@@ -194,6 +198,9 @@ pub fn run_with_output(
     c.set_user_monitor(hooks.user_events);
     if let Some(events) = hooks.focus_events {
         c.set_focus_events(events);
+    }
+    if let Some(events) = hooks.window_events {
+        c.set_window_events(events);
     }
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));
@@ -264,7 +271,7 @@ fn wait_for_task<T: Transport>(
         if now >= budget {
             break;
         }
-        if now.saturating_sub(last_frame) >= Duration::from_secs(1) {
+        if now.saturating_sub(last_frame) >= Duration::from_secs(1) || c.frame_due() {
             c.capture_once()?;
             last_frame = elapsed();
         }

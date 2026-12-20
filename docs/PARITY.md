@@ -56,7 +56,7 @@ it, with the gap named), **Missing**.
 | Model routing by cost level (local → routine → small → standard → advanced) | One planner model per session; the decider is separate. No router, no provider health, no budget |
 | HTTP 429 and quota handling | `providers/_http.py` turns every status ≥ 400 into one `ProviderError`; no `Retry-After`, no backoff, no health record. A quota error ends the run (seen in the 17 Dec Notepad tasks) |
 | Token and cost accounting | `StreamTiming` has `input_tokens` and `output_tokens`; nothing sums them per task or prices them |
-| WinEvent hooks (foreground, create, destroy, name change, focus) | Foreground, focus, and name/state changes in the front app are hooked (`win/monitor.rs`); they gate the focus read after commands. Create, destroy and move are not hooked: the window list is still polled |
+| WinEvent hooks (foreground, create, destroy, name change, focus) | Foreground, focus, and name/state changes in the front app are hooked (`win/monitor.rs`); they gate the focus read after commands. Window shown, hidden, destroyed, moved, minimized and cloaked are hooked too and make a frame due at once; the list itself is still read for every frame |
 | Offline task suite with independent verifiers | 10 real-desktop tasks plus 4 messaging and 3 YouTube; 5 offline speed scenarios. Upstream added 10 stubbed everyday requests. No 100-task suite, no failure injection, no interruption cases |
 | Application skills (Excel, Word, Outlook object models) | Neither project has them |
 | A run whose every line is refused stops early | Upstream 2a563a4 (#1226) stops after three such turns; Glidepath still spends its turn budget |

@@ -230,6 +230,7 @@ fn xvfb_end_to_end() {
             target: real.target.unwrap_or(FAKE_TARGET),
             user_events: glidepath_linux::user_monitor(monitor),
             focus_events: None,
+            window_events: None,
         };
         let out = runner::run_with(glidepath_linux::CLIENT_NAME, &args, real.backends, hooks).unwrap();
         drop(brain.stdin.take());
