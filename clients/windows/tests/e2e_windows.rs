@@ -263,6 +263,14 @@ fn private_background_session_types_and_presses_through_ui_automation() {
     )
     .unwrap();
 
+    // Pressing the button submits what this task typed: the brain asks
+    // first. Approve that exact press only, and nothing else.
+    let asked = Rc::new(RefCell::new(Vec::<String>::new()));
+    let seen = asked.clone();
+    c.confirmation = Some(Box::new(move |r| {
+        seen.borrow_mut().push(r.summary.clone());
+        r.summary.contains("(button \"Press me\")") && r.summary.contains("\"hello from glidepath\"")
+    }));
     c.send_text("fill in the name and press the button").unwrap();
     let deadline = Instant::now() + Duration::from_secs(40);
     let mut last = Instant::now();
@@ -296,6 +304,12 @@ fn private_background_session_types_and_presses_through_ui_automation() {
         .recv_timeout(Duration::from_secs(5))
         .expect("the fixture saw no press");
     assert_eq!(pressed, "pressed name=hello from glidepath");
+    assert_eq!(
+        asked.borrow().len(),
+        1,
+        "the submit was confirmed once: {:?}",
+        asked.borrow()
+    );
 
     // Privacy: the secret never left the client, nothing else was read.
     let mut seen = Vec::new();
@@ -1024,7 +1038,10 @@ fn store_apps_open_by_their_start_menu_name() {
     let opened = win::launch::open(name).unwrap();
     println!("{name}: {opened:?}");
     // Already running: its open window is brought forward instead of a launch.
-    assert!(matches!(opened.via, "start_apps" | "window"), "{opened:?}");
+    assert!(
+        matches!(opened.via, "start_apps" | "window" | "existing_window"),
+        "{opened:?}"
+    );
     assert!(opened.ready, "{opened:?}");
 }
 
