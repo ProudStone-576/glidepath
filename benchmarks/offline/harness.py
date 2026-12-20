@@ -26,7 +26,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from simdesk import H, W, Desktop
+from simdesk import H, W, Desktop, site_title
 
 HEADER = struct.Struct(">BdI")
 ACTING = {"click", "double", "type", "press", "scroll", "drag", "focus", "open", "hold", "release", "copy"}
@@ -101,11 +101,30 @@ class SimPlanner:
         self.timing.mark_done()
 
 
+def sim_page(desk: Desktop):
+    """What glidepath/browser.py would read from the front Edge tab: only when
+    a browser window is in front (the page holds focus)."""
+    from glidepath.browser import PageState
+
+    w = desk.front
+    if w is None or not w.browser or w.tab is None:
+        return None
+    t = w.tab
+    media = [dict(kind="video", paused=not t.playing, ended=False, time=0)] if "/watch" in t.url else []
+    fields = [dict(name="Search", type="text", filled=bool(t.field_text))] if "youtube.com" in t.url else []
+    return PageState(
+        url=t.url, title=site_title(t.url), visible=True, focused=True, selection="", media=media, fields=fields
+    )
+
+
 class Bench:
     """One Hub for many runs; each task is one fresh client session."""
 
-    def __init__(self, scratch: Path, port: int):
+    def __init__(self, scratch: Path, port: int, *, browser_facts: bool = False):
         self.scratch, self.port = scratch, port
+        # True: the brain reads the front Edge tab as glidepath/browser.py
+        # would from Glidepath's own profile (simulated CDP); False: no facts.
+        self.browser_facts = browser_facts
         self.runs_dir = scratch / "runs"
         self.current: dict = {}
         self.server = None
@@ -138,6 +157,18 @@ class Bench:
         cfg.log_sessions = True
         cfg.drive_allowed = True
         cfg.app_response_timeout_s = 1.0
+        cfg.data_dir = str(self.scratch / "data")  # never the user's own profile folder
+        cfg.browser_checks = self.browser_facts
+        if self.browser_facts:
+            from glidepath import browser
+
+            self._saved_front = browser.Reader.front
+            bench = self
+
+            async def front(reader, *, focused_only=True):
+                return sim_page(bench.current["desk"])
+
+            browser.Reader.front = front
         self.hub = Hub(cfg)
         self.server = serve(self.hub.websocket, "127.0.0.1", self.port, max_size=8 << 20, origins=[None])
         await self.server.__aenter__()
@@ -148,6 +179,10 @@ class Bench:
         from glidepath.server import dispatch
 
         await self.server.__aexit__(*exc)
+        if self.browser_facts:
+            from glidepath import browser
+
+            browser.Reader.front = self._saved_front
         fake_mod.create = self._saved_create
         dispatch.SCRIPTED_VENDORS.update(self._saved_vendors)
 

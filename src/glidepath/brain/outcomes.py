@@ -57,6 +57,15 @@ in advance.
 Reply with JSON only:
 {{"subgoals": [{{"goal": "...", "shows": ["..."]}}]}}"""
 
+# Added when Glidepath's own browser is in front (glidepath/browser.py): the
+# checker also reads these facts from the browser itself.
+BROWSER_FACTS = """
+The checker also reads the browser page itself, and these exact phrases hold
+when true: "media playing" or "media paused" (a video or audio on the page),
+"<field name> filled" or "<field name> empty", "<checkbox name> checked",
+"selected <text>" (text selected on the page), and the full web address with
+each query value as "<name> <value>" (for example "search_query cats")."""
+
 
 @dataclass
 class Check:
@@ -115,11 +124,12 @@ def parse_plan(reply: str) -> list[Subgoal]:
     return out[:MAX_SUBGOALS]
 
 
-async def plan(provider, task: str) -> tuple[list[Subgoal], float]:
+async def plan(provider, task: str, *, browser: bool = False) -> tuple[list[Subgoal], float]:
     """Ask the planner's model for the subgoals (text only, one call).
-    Returns ([], ms) when it fails or is slow: checks are an addition."""
+    Returns ([], ms) when it fails or is slow: checks are an addition.
+    `browser`: browser facts are readable, so checks may name them."""
     t0 = time.perf_counter()
-    prompt = PROMPT.format(task=task.strip()[:1000], n=MAX_SUBGOALS)
+    prompt = PROMPT.format(task=task.strip()[:1000], n=MAX_SUBGOALS) + (BROWSER_FACTS if browser else "")
     parts: list[str] = []
     try:
         async with asyncio.timeout(PLAN_TIMEOUT_S):

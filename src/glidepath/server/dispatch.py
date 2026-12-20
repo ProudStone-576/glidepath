@@ -7,6 +7,7 @@ import time
 import uuid
 from contextlib import suppress
 from io import BytesIO
+from urllib.parse import urlsplit
 
 from PIL import Image
 from .. import draw
@@ -625,6 +626,8 @@ class SessionBrain(Brain):
         self._turn_no = 0
         self._turn_cap = self.cfg.max_turns
         self._rejected_turns = 0
+        self._browser_facts: list[str] = []
+        self._browser = None
 
     def skips_reopen(self, cmd, timing, assessment) -> bool:
         """An `open` of something this task already opened is not run again:
@@ -803,6 +806,7 @@ class SessionBrain(Brain):
         frame = self.ring.newest()
         result = await super()._turn(turn)
         await self.report_updates()
+        await self._read_browser()
         self._after_turn(turn)
         await self._after_rejected(turn, result[0], frame.seq if frame is not None else None)
         return result
@@ -870,6 +874,7 @@ class SessionBrain(Brain):
         ended unverified on it)."""
         if texts is None:
             return None
+        texts = texts + self._browser_facts
         # Only the app the last open brought up: a link that landed in another
         # browser leaves the one opened before behind it (measured: Firefox).
         opened = getattr(self.executor, "opened_ready", [])[-1:]
@@ -881,6 +886,21 @@ class SessionBrain(Brain):
             return None
         table = self.elements.for_frame(frame.width, frame.height)
         return self._with_opened(outcomes.screen_texts(table, self._typed_in_task))
+
+    async def _read_browser(self) -> None:
+        """Facts of the page in front of Glidepath's own browser, for the
+        outcome checks; none while it is not running (glidepath/browser.py)."""
+        if not getattr(self.executor.s.cfg, "browser_checks", False) or not self._checks_enabled():
+            return
+        if self._browser is None:
+            from ..browser import Reader
+
+            self._browser = Reader(self.executor.s.cfg.data_dir)
+        page = await self._browser.front()
+        self._browser_facts = page.facts() if page else []
+        if page:
+            # The host only: an address can hold what the user searched for.
+            self._log("browser_facts", host=urlsplit(page.url).hostname, media=len(page.media), playing=page.playing)
 
     async def _screen_fresh(self) -> list[str] | None:
         """What the screen shows, from a read at or after the newest frame; None if none comes."""
@@ -905,12 +925,15 @@ class SessionBrain(Brain):
             return
 
         async def go():
-            subgoals, ms = await outcomes.plan(provider, task)
+            await self._read_browser()  # before planning: checks may name browser facts
+            subgoals, ms = await outcomes.plan(provider, task, browser=bool(self._browser_facts))
             shown = [{"goal": g.goal, "shows": [c.text for c in g.checks]} for g in subgoals]
             self._log("outcome_plan", ms=round(ms), subgoals=shown)
             if subgoals:
                 o = outcomes.Outcomes(subgoals)
-                o.baseline(self._start_texts)
+                # What the browser already showed counts as before, like the screen.
+                start = self._start_texts
+                o.baseline(None if start is None else start + self._browser_facts)
                 self.outcomes = o
                 self._grow(TURNS_PER_SUBGOAL * (len(subgoals) - 1))
 
@@ -947,6 +970,7 @@ class SessionBrain(Brain):
             self.cfg.max_turns = min(self.cfg.max_turns, turn + 1)
 
     async def _judge(self, o: outcomes.Outcomes) -> outcomes.Verdict:
+        await self._read_browser()
         v = o.judge(await self._screen_fresh())
         if v.kind == "failed" and self._commits:
             # Something was submitted. Telling the planner it is not done

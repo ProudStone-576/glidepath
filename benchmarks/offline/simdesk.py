@@ -140,6 +140,7 @@ class Desktop:
         self.report_front_app = False  # the real client sends no app name in a whole-screen session
         self.fail_next: dict[str, str] = {}  # verb -> error the client returns once (failure injection)
         self.launch_opens_dialog = ""  # an app whose launch shows a first-run dialog
+        self.page_tree = True  # False: the page's own elements are missing (Chromium builds that tree on demand)
         self.report_editable = True  # False: the client before ax_focus.editable
         self.reuse_windows = True  # False: the client before window reuse (every open starts an instance)
         self.target_app = ""  # One App sessions: input and opens go to this app only
@@ -250,7 +251,8 @@ class Desktop:
             els.append(self._el("button", "Refresh"))
             addr = w.address if w.focus == "address" else (w.tab.url if w.tab else "")
             els.append(self._el("field", "Address and search bar", value=addr))
-            els += self._page(w)
+            if self.page_tree:
+                els += self._page(w)
         elif w.app == "Notepad":
             els.append(self._el("document", "Text editor", value=w.text[:400]))
             els.append(self._el("text", w.path or "Untitled"))

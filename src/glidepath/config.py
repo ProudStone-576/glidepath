@@ -217,6 +217,12 @@ class Config:
     # progress (server/dispatch.py, up to ADAPTIVE_MAX_TURNS unless max_turns
     # is set). Scripted (fake:) planners skip it: their turns are counted.
     outcome_checks: bool = True
+    # Browser facts for outcome checks (glidepath/browser.py): the address,
+    # title, media state, selection and filled fields of the page in front of
+    # the browser `glidepath browser` started on Glidepath's own profile, read
+    # over local CDP. Does nothing while that browser is not running; a
+    # browser on the user's own profile is never read.
+    browser_checks: bool = True
     # Ask before irreversible, high-risk actions (send, delete, pay,
     # credentials). False: never ask; deny rules still apply. Only the app
     # that started this brain can turn it off per session (session.create

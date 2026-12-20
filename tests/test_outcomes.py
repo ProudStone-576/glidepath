@@ -279,7 +279,12 @@ def judge_in_brain(texts, commits=0, declined=0):
     async def fresh():
         return texts
 
-    brain = SimpleNamespace(_screen_fresh=fresh, _commits=commits, gate=SimpleNamespace(declined=declined))
+    async def no_browser():
+        return None
+
+    brain = SimpleNamespace(
+        _screen_fresh=fresh, _commits=commits, gate=SimpleNamespace(declined=declined), _read_browser=no_browser
+    )
     o = Outcomes([Subgoal("play the first video", [Check("youtube.com/watch")])])
     o.baseline(screen_texts(HOME))
     return asyncio.run(SessionBrain._judge(brain, o)).kind
@@ -339,7 +344,7 @@ def test_an_app_the_task_opened_and_saw_ready_counts_as_shown():
         ]
     )
     o.baseline(screen_texts(HOME))
-    brain = SimpleNamespace(executor=SimpleNamespace(opened_ready=[]))
+    brain = SimpleNamespace(executor=SimpleNamespace(opened_ready=[]), _browser_facts=[])
     assert o.judge(SessionBrain._with_opened(brain, screen_texts(RESULTS))).kind == "inconclusive"
     brain.executor.opened_ready.append("msedge")
     assert o.judge(SessionBrain._with_opened(brain, screen_texts(RESULTS))).kind == "verified"
@@ -353,7 +358,7 @@ def test_only_the_app_the_last_open_brought_up_counts():
 
     o = Outcomes([Subgoal("open Edge", [Check("edge")])])
     o.baseline(screen_texts(HOME))
-    brain = SimpleNamespace(executor=SimpleNamespace(opened_ready=["msedge", "firefox"]))
+    brain = SimpleNamespace(executor=SimpleNamespace(opened_ready=["msedge", "firefox"]), _browser_facts=[])
     assert o.judge(SessionBrain._with_opened(brain, screen_texts(WATCH))).kind == "failed"
 
 

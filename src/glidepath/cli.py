@@ -1,4 +1,4 @@
-"""glidepath run | doctor | replay | bench | serve | mcp | update"""
+"""glidepath run | doctor | replay | bench | serve | mcp | update | browser"""
 
 from __future__ import annotations
 
@@ -1384,7 +1384,31 @@ def build_parser() -> argparse.ArgumentParser:
     nr.add_argument("app")
     nsub.add_parser("clear", help="forget all notes for all apps")
     notes.set_defaults(func=cmd_notes)
+    br = sub.add_parser(
+        "browser",
+        help="start a browser on Glidepath's own profile so outcome checks can read its page (local, read-only)",
+    )
+    br.add_argument("url", nargs="?", default="about:blank")
+    br.add_argument("--exe", help="browser executable (default: Edge, then Chrome)")
+    br.set_defaults(func=cmd_browser)
     return p
+
+
+def cmd_browser(args) -> int:
+    """Start Edge or Chrome on data_dir/browser-profile with a 127.0.0.1
+    debugging port. Outcome checks then read the page in front of it
+    (glidepath/browser.py). The user's own browser profile is never used."""
+    from . import browser
+
+    cfg = _config_from_args(args)
+    try:
+        proc = browser.start(cfg.data_dir, args.exe, url=args.url)
+    except (RuntimeError, OSError) as exc:
+        print(f"cannot start the browser: {exc}", file=sys.stderr)
+        return 1
+    print(f"started on its own profile ({browser.profile_dir(cfg.data_dir)}), process {proc.pid}")
+    print("outcome checks read the page in front of this browser; sign-ins made here stay in that profile")
+    return 0
 
 
 def _running_apps() -> list[tuple[str, str]]:

@@ -73,12 +73,12 @@ def use_strategy(name: str) -> None:
         raise SystemExit(f"unknown strategy {name!r}: {', '.join(STRATEGIES)}")
 
 
-async def run_all(ids: set[str] | None, scratch: Path) -> list[dict]:
+async def run_all(ids: set[str] | None, scratch: Path, browser_facts: bool = False) -> list[dict]:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     rows = []
-    async with Bench(scratch, port) as bench:
+    async with Bench(scratch, port, browser_facts=browser_facts) as bench:
         for task in TASKS:
             if ids and task.id not in ids:
                 continue
@@ -192,12 +192,15 @@ def main() -> int:
     ap.add_argument("--only", default="")
     ap.add_argument("--no-save", action="store_true")
     ap.add_argument("--strategy", default="default", choices=sorted(STRATEGIES))
+    ap.add_argument(
+        "--browser-facts", action="store_true", help="outcome checks also read the front Edge tab (simulated CDP)"
+    )
     args = ap.parse_args()
     use_strategy(args.strategy)
     ids = {x.strip() for x in args.only.split(",") if x.strip()} or None
     t0 = time.time()
     with tempfile.TemporaryDirectory(prefix="glidepath-offline-") as scratch:
-        rows = asyncio.run(run_all(ids, Path(scratch)))
+        rows = asyncio.run(run_all(ids, Path(scratch), args.browser_facts))
     s = summary(rows)
     print()
     print(table(s))
@@ -214,6 +217,7 @@ def main() -> int:
             kind="offline-simulated",
             label=args.label,
             strategy=args.strategy,
+            browser_facts=args.browser_facts,
             commit=commit + ("+dirty-src" if dirty else ""),
             when=time.strftime("%Y-%m-%d %H:%M"),
             machine=f"{platform.system()} {platform.machine()} Python {platform.python_version()}",

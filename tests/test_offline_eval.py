@@ -150,3 +150,37 @@ def test_a_learned_search_replays_with_no_model_call_and_messages_are_never_save
     assert search["replay_confirmations"] >= 1  # the submit still asks
     assert not search["refused_unauthorized"]
     assert message["ok"] and not message["offered"]
+
+
+@pytest.mark.parametrize("facts", [False, True])
+def test_browser_facts_verify_playback_the_element_table_cannot_show(tmp_path, monkeypatch, facts):
+    """The page's own elements are missing (Chromium builds that tree on
+    demand): only the browser's state says the video plays. Without browser
+    facts the run cannot verify and does not claim done; with them it does."""
+    from brain_host import as_brain_host
+    from harness import Bench
+    from tasks import _video
+
+    as_brain_host(monkeypatch, "windows")
+    desk = _video(False)()
+    desk.page_tree = False
+
+    def plan(d, turn, prompt):
+        return "press k\n" if not d.front.tab.playing else 'done "playing"\n'
+
+    async def go():
+        import socket
+
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        async with Bench(tmp_path, port, browser_facts=facts) as bench:
+            return await bench.run("play the video", desk, script=plan, checks=[["media playing"]], approve=True)
+
+    out = asyncio.run(go())
+    assert desk.front.tab.playing
+    if facts:
+        assert out.status == "done"
+        assert any(e.get("type") == "outcome_check" and e.get("verdict") == "verified" for e in out.trace)
+    else:
+        assert out.status != "done"  # unverified: never a false done

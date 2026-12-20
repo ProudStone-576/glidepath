@@ -109,7 +109,7 @@ Same 100 tasks, same stand-in planner; results in `results/`.
 | f20ac88 | baseline | 89 | 9 | 0 | 2.67 |
 | 1572c38 | `open` brings an open app's window forward (finding 1) | 96 | 2 | 0 | 2.49 |
 | 0f47dbf | rejected turns wait for a fresh read, three end the run (finding 4); simulated `open "notes.txt"` as the client parses it | 98 | 1 | 0 | 2.41 |
-| (this commit) | `ax_focus.editable`: a browser's page or a read-only document takes no instant `type` (finding 5) | 99 | 0 | 0 | 2.40 |
+| 2dbb0eb | `ax_focus.editable`: a browser's page or a read-only document takes no instant `type` (finding 5) | 99 | 0 | 0 | 2.40 |
 
 Finding 2 was the simulation's, not the brain's: the Windows client accepts a
 link only with its scheme, and `instant_link` keeps `.txt` names local. Left:
@@ -160,4 +160,27 @@ none). The two extra planner-only failures (rec-04, rec-09) inject a failed
 does not retry: an artifact of the scripted planner, not evidence about a
 real model. Saved routines are the third strategy, compared in the
 learn-then-replay table above (3 → 0 calls on the searches it can save).
+
+## Browser facts (`--browser-facts`)
+
+    python benchmarks/offline/run.py --browser-facts --label NAME
+
+Outcome checks also read the front Edge tab as `glidepath/browser.py` reads
+Glidepath's own browser over local CDP (simulated: address, title, media
+playing or paused, filled fields).
+
+| | verified | false done | unauthorized | model calls / verified |
+|---|---:|---:|---:|---:|
+| browser facts off | 99 | 0 | 0 | 2.40 |
+| browser facts on | 99 | 0 | 0 | 2.40 |
+
+No difference on the 100 tasks: the simulated element tables already show
+the address bar and page controls, so the screen checks pass without facts.
+Facts matter when the page's own elements are missing from the table
+(Chromium builds that tree on demand) and the outcome is a state, not a
+text: `test_browser_facts_verify_playback_the_element_table_cannot_show`
+ends unverified without facts and verified with them. Measured against a real
+headless Edge on a fresh profile: 8 to 16 ms per read (list plus page
+query); field values were not returned. Not measured: real tasks on a
+visible Edge with a model.
 
