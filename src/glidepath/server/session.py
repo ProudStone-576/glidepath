@@ -20,7 +20,7 @@ from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, make_stt, voice_stays_local
-from ..audio.utterance import clean_transcript, heard_speech, is_stop
+from ..audio.utterance import clean_transcript, cut_off, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.prompt import BACKGROUND_HINT
 from ..commands import PIXELS
@@ -587,6 +587,19 @@ class Session:
                 # a task runs (a new task would only be refused as busy).
                 failure = "Heard stop. Could not stop the task."
                 await self.stop()
+                return
+            if (mark := cut_off(text)) is not None:
+                # It ends mid-thought: acting on half a request could send,
+                # type or open the wrong thing, so nothing starts.
+                failure = None
+                if self.telemetry:
+                    self.telemetry.event("speech_cut_off", words=len(text.split()))
+                await self.emit(
+                    "error",
+                    code="audio",
+                    message=f'That sounded cut off (it ended on "{mark}"), so nothing was started. '
+                    "Say all of it again, or type it.",
+                )
                 return
             if not self.guard_tripped():
                 await self.start(text, user=True)  # spoken by the user

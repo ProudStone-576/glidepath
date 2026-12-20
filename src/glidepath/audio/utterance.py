@@ -8,6 +8,9 @@
   is_stop(text)             True when the whole utterance is a stop word
                             ("stop", "arrête", "توقف" ...): the session stops
                             the running task instead of starting a new one
+  cut_off(text)             what shows the transcript ends mid-thought ("send
+                            the report to", "open Notepad and"): nothing is
+                            started from it
 
 Stop words are whole utterances only, so "stop the timer" stays a task.
 """
@@ -140,3 +143,33 @@ def is_stop(text: str) -> bool:
     # "stop, stop" / "arrête arrête"
     parts = s.split()
     return len(parts) in (2, 3) and len(set(parts)) == 1 and parts[0] in _STOP_WORDS
+
+
+# A spoken request cannot end on these: a pause ended the utterance, or the
+# talk keys came up, before the rest was said ("send the report to", "open
+# Notepad and"). Particles that do end requests (up, down, on, off, in, out,
+# it, this, that) are not here: "turn the volume up", "copy that".
+_DANGLING = frozenset(
+    {
+        # English
+        *"and or but nor to the a an my your his her their our its with for from of at into onto about than "
+        "because if then by as via plus".split(),
+        # Spanish
+        *"y o pero ni al de del el la los las un una unos unas con para por que mi mis tu tus su sus".split(),
+        # French
+        *"et ou mais à au aux le les une du des avec pour par mon ma mes ton ta tes son sa ses".split(),
+    }
+)
+_CUT_MARKS = ("...", "…", ",", ":", ";", "-", "–", "—")
+
+
+def cut_off(text: str) -> str | None:
+    """The word or mark that shows the transcript ends mid-thought, else None."""
+    s = clean_transcript(text).rstrip()
+    if not s:
+        return None
+    for mark in _CUT_MARKS:
+        if s.endswith(mark):
+            return mark
+    words = _norm(s).split()
+    return words[-1] if words and words[-1] in _DANGLING else None

@@ -20,7 +20,7 @@ from ..decide import base as dq
 from ..decide.base import Decider
 from .early import EarlyTranscriber
 from .stt import STT
-from .utterance import clean_transcript
+from .utterance import clean_transcript, cut_off
 from .vad import EnergyVAD
 
 INTENT_COMPLETE = dq.Question(
@@ -36,7 +36,7 @@ INTENT_COMPLETE = dq.Question(
 
 @dataclass
 class VoiceEvent:
-    kind: str  # partial | intent | final | ignored | stt_error
+    kind: str  # partial | intent | final | ignored | cut_off | stt_error
     text: str
     t: float  # seconds since pipeline start
     probability: float | None = None
@@ -138,6 +138,8 @@ class VoicePipeline:
             self.events.append(ev)
             if self._fired or len(text.split()) < self.min_words_for_intent:
                 return
+            if cut_off(text) is not None:
+                return  # mid-thought: wait for more speech or the final transcript
             p, dms = await self._addressed(text, partial=True)
             if accept_partials and p is not None and p >= self.act_threshold and not self._fired:
                 self._fired = True
@@ -228,6 +230,10 @@ class VoicePipeline:
             return
         stt_ms = (time.perf_counter() - t0) * 1000
         if not text:
+            return
+        if not self._fired and cut_off(text) is not None:
+            # The whole utterance ends mid-thought: nothing starts from it.
+            self.events.append(VoiceEvent("cut_off", text, time.monotonic() - start, stt_ms=stt_ms))
             return
         fired = self._fired
         p, dms = (1.0, 0.0) if fired else await self._addressed(text)

@@ -62,6 +62,7 @@ Glidepath.exe (C# WPF)  ──spawns──▶  brain (Python: planner, instant e
 | Visual grounding model | Implemented (Dexter pointer lane), not verified on Windows | `src/glidepath/point/` |
 | Native real-time voice (Gemini Live, OpenAI Realtime) | Implemented, not verified on Windows | Needs a Live session from the app; the Windows app has no Live control yet |
 | Continuous listening, a task per phrase | Verified (README "Live voice") | Windows Speech and local Whisper |
+| No action from speech that ends mid-thought | Implemented with tests (push to talk, continuous partials and finals); 0 of 114 complete requests flagged, 29% of all truncations of the 100 task texts caught (the rest end on a content word). Speech-to-text confidence is not used: the STT interface returns text only | `audio/utterance.py: cut_off`, `tests/test_speech_cut_off.py` |
 | Interruption (Esc twice, user input) | Implemented, client NACKs queued lines | `clients/core/src/session.rs` takeover handling |
 | Companion overlay, pointer flight, highlights | Partial: companion window in the redesign (not merged); ink and highlights exist on macOS only | `clients/windows/desktop/Companion.cs` (uncommitted redesign) |
 | Multi-monitor, DPI | Implemented (per-display capture, DPI-aware mapping), not benchmarked | `clients/windows/src/win/capture.rs`, `monitor.rs` |
