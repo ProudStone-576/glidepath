@@ -143,7 +143,15 @@ def address(value):
 
 
 async def replay(
-    monkeypatch, turns, after_first=None, every_line_changes=False, asked=None, step_done=1.0, plan=None, decider="fake"
+    monkeypatch,
+    turns,
+    after_first=None,
+    every_line_changes=False,
+    asked=None,
+    step_done=1.0,
+    plan=None,
+    decider="fake",
+    unread_after_first=False,
 ):
     """Run a planned task in Background with a planner that writes `turns`
     (and PLAN when asked for checks). `after_first`: the element the screen
@@ -196,6 +204,10 @@ async def replay(
                             await ws.send(frame(seq=seq, color="black" if len(ran) % 2 else "white"))
                             await send(ws, "media.frame.meta", seq=seq, display=7)
                             await send(ws, "ax.elements", **payload(address("https://www.youtube.com/"), seq=seq))
+                        if unread_after_first and len(ran) == 1:
+                            # The screen changed, and no element read of it came.
+                            await ws.send(frame(seq=18, color="black"))
+                            await send(ws, "media.frame.meta", seq=18, display=7)
                         if after_first is not None and len(ran) == 1:
                             await ws.send(frame(seq=18, color="black"))
                             await send(ws, "media.frame.meta", seq=18, display=7)
@@ -276,7 +288,7 @@ def judge_in_brain(texts, commits=0, declined=0):
 
     from glidepath.server.dispatch import SessionBrain
 
-    async def fresh():
+    async def fresh(wait=None):
         return texts
 
     async def no_browser():
@@ -316,6 +328,20 @@ def test_with_nothing_to_check_a_blind_decider_never_makes_a_done(monkeypatch, d
     after = address("https://www.youtube.com/results?search_query=tame+impala")
     ran, final, prompts = asyncio.run(replay(monkeypatch, turns, after_first=after, plan=UNCHECKABLE, decider=decider))
     assert final["state"] == state
+
+
+def test_a_done_sent_with_its_action_before_any_read_is_refused_once(monkeypatch):
+    # Measured on Windows (20 Dec): "press #16" and "done" in one reply on a
+    # YouTube page too big to read in time; the run ended unverified with the
+    # "start it at 3:15" goal never looked at. Now the planner is sent back
+    # once to look; a second unread done ends the run as before.
+    import asyncio
+
+    turns = [["press #1", 'done "played the first video"'], ['done "played the first video"']]
+    ran, final, prompts = asyncio.run(replay(monkeypatch, turns, unread_after_first=True, decider="local"))
+    assert len(prompts) == 2
+    assert '"play the first video" is not confirmed on screen yet' in prompts[1]
+    assert final["state"] != "done"
 
 
 def test_the_planner_cannot_mark_the_users_request_done_itself(monkeypatch):

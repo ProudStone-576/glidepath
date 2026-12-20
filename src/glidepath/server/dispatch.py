@@ -595,6 +595,16 @@ WIND_DOWN_TURNS = 5
 MAX_OUTCOME_RETRIES = 2  # `done` proposals a fresh read contradicts before the run ends unverified
 TRIED_KEPT = 8
 FRESH_READ_S = 1.5
+# A `done` is judged on a read of the screen after it; a big web page can
+# take longer to read than FRESH_READ_S (the client gives up at 2.5 s).
+DONE_READ_S = 3.0
+
+
+def texts_unread(v: outcomes.Verdict) -> bool:
+    """The verdict is inconclusive only because no fresh screen read came."""
+    return v.detail == outcomes.NO_FRESH_READ
+
+
 # Turns in a row whose every line the parser rejected (an element number with
 # no table, a malformed line) before the run stops. Each such turn is a model
 # call that cannot act; without a wait the brain re-planned on the same frame
@@ -621,6 +631,7 @@ class SessionBrain(Brain):
         self._tried: list[str] = []  # acting lines since the last subgoal was met
         self._quiet = 0
         self._commits = 0  # submits that ran in this task (safety/consequence.py)
+        self._unread_done_refused = False  # a done refused once for want of a screen read
         self._turn_no = 0
         self._turn_cap = self.cfg.max_turns
         self._budget = failures.Budget()
@@ -922,12 +933,12 @@ class SessionBrain(Brain):
             # The host only: an address can hold what the user searched for.
             self._log("browser_facts", host=urlsplit(page.url).hostname, media=len(page.media), playing=page.playing)
 
-    async def _screen_fresh(self) -> list[str] | None:
+    async def _screen_fresh(self, wait: float = FRESH_READ_S) -> list[str] | None:
         """What the screen shows, from a read at or after the newest frame; None if none comes."""
         frame = self.ring.newest()
         if frame is None or self.elements is None:
             return None
-        table = await self.elements.wait_for(frame.seq, frame.width, frame.height, FRESH_READ_S)
+        table = await self.elements.wait_for(frame.seq, frame.width, frame.height, wait)
         if table is None or table.frame_seq < frame.seq:
             return None
         return self._with_opened(outcomes.screen_texts(table, self._typed_in_task))
@@ -991,9 +1002,9 @@ class SessionBrain(Brain):
             self.cfg.max_turns = min(self.cfg.max_turns, turn + 1)
             self._log("failure", failure=failures.NO_PROGRESS, turn=turn, attempt=self._quiet, retry=False)
 
-    async def _judge(self, o: outcomes.Outcomes) -> outcomes.Verdict:
+    async def _judge(self, o: outcomes.Outcomes, wait: float = FRESH_READ_S) -> outcomes.Verdict:
         await self._read_browser()
-        v = o.judge(await self._screen_fresh())
+        v = o.judge(await self._screen_fresh(wait))
         if v.kind == "failed" and self._commits:
             # Something was submitted. Telling the planner it is not done
             # makes it submit again (measured: one message sent three times).
@@ -1031,8 +1042,28 @@ class SessionBrain(Brain):
             return await super()._verify_done(summary)
         if not o.checkable:
             return await self._unchecked(summary, "no checks")
-        v = await self._judge(o)
+        v = await self._judge(o, DONE_READ_S)
         self._log("outcome_check", verdict=v.kind, detail=v.detail, failures=o.failures)
+        if (
+            v.kind == "inconclusive"
+            and texts_unread(v)
+            and (goal := o.next_goal()) is not None
+            and not self._commits
+            and not getattr(self.gate, "declined", 0)
+            and not self._unread_done_refused
+        ):
+            # A done sent with the action it claims (press, then done in one
+            # reply) before any read could show it, a planned goal still
+            # unseen: once per task, the planner looks at the screen first.
+            # Never after a submit (a retry could send twice).
+            self._unread_done_refused = True
+            self._log("outcome_check", verdict="refused", detail=f"unread; not seen yet: {goal.goal}")
+            self.feedback.append(
+                f'You wrote done, but "{goal.goal}" is not confirmed on screen yet. Look at the new '
+                "screenshot: if something is in the way (an ad, a dialog, a page still loading), deal with "
+                "it, finish what is missing, then write done."
+            )
+            return 0.0
         if v.kind == "verified":
             self.print(f"done verified on screen: {v.detail}")
             return 1.0

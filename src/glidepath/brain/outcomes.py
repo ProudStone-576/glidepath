@@ -160,6 +160,9 @@ def screen_texts(table, typed: Iterable[str] = ()) -> list[str] | None:
     return out
 
 
+NO_FRESH_READ = "no fresh screen read"
+
+
 def words(text: str) -> list[str]:
     return re.findall(r"\w+", text)
 
@@ -210,7 +213,7 @@ class Outcomes:
 
     def judge(self, texts: list[str] | None) -> Verdict:
         if not self.checkable or texts is None:
-            return Verdict("inconclusive", "no checks" if not self.checkable else "no fresh screen read")
+            return Verdict("inconclusive", "no checks" if not self.checkable else NO_FRESH_READ)
         # A subgoal seen met after an earlier turn stays met: its evidence
         # (a search page's address) is gone once the next step runs.
         # One never seen, with a later one holding now, may have passed between
