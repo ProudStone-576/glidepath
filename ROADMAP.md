@@ -69,7 +69,8 @@ Glidepath.exe (C# WPF)  ──spawns──▶  brain (Python: planner, instant e
 | Application skills (Excel, Word, Outlook APIs) | Missing | — |
 | MCP execution layer | Verified: tools list over stdio, Claude Desktop connected | 17 Dec |
 | Prompt-injection hardening | Implemented: screen text, element names and app state go to models marked untrusted | `src/glidepath/brain/loop.py`, `src/glidepath/server/session.py` |
-| 100-task Windows evaluation suite | Missing: 10 tasks today (3 held out) | `clients/windows/tests/bench_windows.rs` |
+| 100-task evaluation suite | Implemented: 100 simulated tasks, 21 held out (OFFLINE-BENCHMARKS.md); real-desktop set is 10 tasks | `benchmarks/offline/`, `clients/windows/tests/bench_windows.rs` |
+| Saved routines on Windows | Implemented and tested offline (lowercase roles, multi-word search, focus-bound submit); the Windows app stores none yet | `benchmarks/offline/learning.py`, `tests/test_routine_steps.py` |
 
 ## Where the time goes (measured)
 
@@ -119,9 +120,12 @@ of an app that had just opened. A full-screen capture itself is 24 ms p50.
    that name brings forward the open window whose title names it (0.4 s,
    e2e-tested with fixture windows); the Store app list it used to wait for
    (12.5 s on every miss) is checked after it and cached. Not re-measured
-   on the Relay set yet (Gemini quota). Open: app identity of the window in
-   front for the brain (a link still lands in another browser), WinEvent
-   hooks.
+   on the Relay set yet (Gemini quota). **Second part done (1572c38):**
+   `open` of an installed app that already shows a window brings that window
+   forward instead of starting another instance (offline suite 89 → 96/100).
+   Open: app identity of the window in front for the brain. Whole-screen
+   sessions send no app name by privacy rule (`privacy::frontmost_for_wire`);
+   changing that is a policy decision, not taken. WinEvent hooks.
 6. **Model routing (investigated 19 Dec, not built).** From the session
    traces of the 19 Dec runs (Gemini 3.5 Flash-Lite): a planner turn's time
    to first command is 1.8 s p50 / 2.2 s p90 (109 turns), 2.7 turns per run;

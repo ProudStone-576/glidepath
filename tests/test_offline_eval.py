@@ -127,3 +127,26 @@ def test_a_rejected_turn_waits_for_a_fresh_element_read(tmp_path, monkeypatch):
 def test_percentiles_are_nearest_rank_and_need_five_samples(q, want):
     assert offline_run.pct([1, 2, 3, 4, 5], q) == want
     assert offline_run.pct([1, 2, 3, 4], q) is None
+
+
+def test_a_learned_search_replays_with_no_model_call_and_messages_are_never_saved(tmp_path, monkeypatch):
+    from brain_host import as_brain_host
+    from harness import Bench
+    from learning import CASES, run_case
+
+    as_brain_host(monkeypatch, "windows")
+
+    async def go():
+        import socket
+
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        async with Bench(tmp_path, port) as bench:
+            return [await run_case(bench, c) for c in CASES if c.task in ("media-01", "msg-01")]
+
+    search, message = asyncio.run(go())
+    assert search["ok"] and search["replay_calls"] == 0 and search["learn_calls"] > 0
+    assert search["replay_confirmations"] >= 1  # the submit still asks
+    assert not search["refused_unauthorized"]
+    assert message["ok"] and not message["offered"]

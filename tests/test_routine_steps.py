@@ -48,6 +48,39 @@ def test_record_only_the_request_and_portable_references():
     assert all(cmd.args["table"] == "table2" for cmd in commands)
 
 
+def test_windows_roles_record_and_resolve_like_their_ax_roles():
+    """The Windows client names roles in lower case (uia.rs). Before: every
+    step was "plan" and no Windows task could be saved."""
+    field = dict(FIELD, role="field")
+    button = dict(BUTTON, role="button")
+    recording = Recording("search for Jev", "FixtureApp")
+    recording.acknowledge(command('type #1 "Jev"', field))
+    recording.acknowledge(command("press #2", button))
+    plan = recording.candidate("done")
+    assert plan is not None
+    doc = plan.payload()
+    assert doc["steps"] == [
+        dict(action="type", role="field", label="Search", word=3),
+        dict(action="press", role="button", label="Search"),
+    ]
+    restored = Routine.read(json.loads(json.dumps(doc)))
+    live = table(dict(field, n=5), dict(button, n=6), seq=2)
+    assert [s.resolve(live, restored.request).raw for s in restored.steps] == ['type #5 "Jev"', "press #6"]
+
+
+@pytest.mark.parametrize("role", ["document", "text", "group", "window", "image"])
+def test_windows_roles_that_name_no_control_stay_plan(role):
+    recording = Recording("search for Jev", "FixtureApp")
+    recording.acknowledge(command("press #2", dict(BUTTON, role=role)))
+    assert recording.steps[-1].action == "plan"
+
+
+def test_a_windows_field_named_like_a_credential_is_never_recorded():
+    recording = Recording("search for Jev", "FixtureApp")
+    recording.acknowledge(command('type #1 "Jev"', dict(FIELD, role="field", placeholder="Search password")))
+    assert recording.candidate("done") is None
+
+
 @pytest.mark.parametrize("status", ["asked", "stopped", "error", "timeout", "unverified", "max_turns"])
 def test_only_successful_nonempty_tasks_are_candidates(status):
     assert search().candidate(status) is None
@@ -140,3 +173,69 @@ def test_even_an_element_type_tagged_as_dictation_cannot_enter_history():
     cmd.args["dictation_id"] = "fixture"
     rec.acknowledge(cmd)
     assert rec.candidate("done") is None
+
+
+def test_a_multi_word_search_and_its_return_replay_as_the_users_words_into_the_same_field():
+    field = dict(FIELD, role="field")
+    recording = Recording("search youtube for tame impala", "Microsoft Edge")
+    recording.acknowledge(command('type #1 "tame impala"', field))
+    recording.acknowledge(command("press return", field))
+    doc = recording.candidate("done").payload()
+    assert doc["steps"] == [
+        dict(action="type", role="field", label="Search", word=4, words=2),
+        dict(action="submit", role="field", label="Search"),
+    ]
+    restored = Routine.read(json.loads(json.dumps(doc)))
+    live = table(dict(field, n=3), seq=2)
+    assert [s.resolve(live, restored.request).raw for s in restored.steps] == ['type #3 "tame impala"', "press return"]
+
+
+@pytest.mark.parametrize("typed", ["tame  impala", "impala tame", "tame impala band", "Tame impala"])
+def test_typed_text_that_is_not_the_users_consecutive_words_is_never_saved(typed):
+    recording = Recording("search youtube for tame impala", "Microsoft Edge")
+    recording.acknowledge(command(f'type #1 "{typed}"', dict(FIELD, role="field")))
+    assert recording.candidate("done") is None
+
+
+def test_return_without_typing_first_stays_plan():
+    recording = Recording("search for Jev", "FixtureApp")
+    recording.acknowledge(command("press #2", BUTTON))
+    recording.acknowledge(command("press return", BUTTON))
+    assert recording.steps[-1].action == "plan"
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        [dict(action="submit", role="field", label="Search")],
+        [dict(action="press", role="button", label="Search"), dict(action="submit", role="field", label="Search")],
+        [
+            dict(action="type", role="field", label="Search", word=3),
+            dict(action="submit", role="field", label="Find"),
+        ],
+        [dict(action="type", role="field", label="Search", word=3, words=7)],
+        [dict(action="type", role="field", label="Search", word=3, words=2)],
+        [dict(action="press", role="button", label="Search", words=2)],
+    ],
+)
+def test_a_submit_must_follow_typing_into_its_field_and_spans_stay_in_the_request(steps):
+    with pytest.raises(ValueError):
+        Routine.read(dict(request="search for Jev", target="FixtureApp", steps=steps))
+
+
+def test_a_recorded_submit_presses_return_only_into_its_focused_field():
+    from types import SimpleNamespace
+
+    from glidepath.server.routines import submit_focus
+    from glidepath.tasks.routines import Step
+
+    step = Step("submit", "field", "Search")
+    fresh = dict(after_cmd="c_000000000001", settled_ms=500)
+
+    def session(focus):
+        return SimpleNamespace(state=dict(ax_focus=focus), serial=1, state_t=10.0, focus_moved_t=0.0)
+
+    assert submit_focus(session(dict(role="field", title="Search", **fresh)), step)
+    assert not submit_focus(session(dict(role="field", title="Message", **fresh)), step)
+    assert not submit_focus(session(dict(role="document", title="Search", **fresh)), step)
+    assert not submit_focus(session(None), step)

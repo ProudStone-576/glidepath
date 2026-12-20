@@ -5,7 +5,14 @@ from __future__ import annotations
 from ..brain.loop import RunResult
 from ..clock import ActionTiming
 from ..tasks.routines import Routine
-from .dispatch import recoverable
+from .dispatch import recoverable, reported_focus
+
+
+def submit_focus(session, step) -> bool:
+    """A recorded submit presses Return only into the field it was recorded
+    on, as the client reports focus now (a fresh report, else no)."""
+    f = reported_focus(session)
+    return isinstance(f, dict) and f.get("role") == step.role and f.get("title") == step.label
 
 
 def _key(name: str) -> str:
@@ -65,7 +72,7 @@ async def _replay(brain, routine: Routine) -> RunResult | None:
         if not table or not frame or table.frame_seq != frame.seq or not table.fits(frame.width, frame.height):
             return None
         cmd = step.resolve(table, routine.request)
-        if cmd is None:
+        if cmd is None or (step.action == "submit" and not submit_focus(session, step)):
             return None
         brain.table = table
         now = brain.clock.now()

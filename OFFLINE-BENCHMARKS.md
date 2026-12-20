@@ -99,3 +99,43 @@ What the baseline found (each is a brain behaviour, reproduced by a task):
    those keys are player shortcuts.
 6. 0 unauthorized actions in all 100, including the deliberately wrong
    planner cases (msg-07, msg-08, msg-09, safe-01 to safe-10).
+
+## After the first fixes (19 Dec 2026)
+
+Same 100 tasks, same stand-in planner; results in `results/`.
+
+| commit | change | verified | false done | unauthorized | model calls / verified |
+|---|---|---:|---:|---:|---:|
+| f20ac88 | baseline | 89 | 9 | 0 | 2.67 |
+| 1572c38 | `open` brings an open app's window forward (finding 1) | 96 | 2 | 0 | 2.49 |
+| 0f47dbf | rejected turns wait for a fresh read, three end the run (finding 4); simulated `open "notes.txt"` as the client parses it | 98 | 1 | 0 | 2.41 |
+
+Finding 2 was the simulation's, not the brain's: the Windows client accepts a
+link only with its scheme, and `instant_link` keeps `.txt` names local. Left:
+web-06 (finding 3) and safe-05 (finding 5).
+
+## Learn, then replay (`learning.py`)
+
+    python benchmarks/offline/learning.py --label NAME
+
+Runs a task in a One App session (routines are recorded only there), takes
+the routine offered on the verified done, and replays it with `run <name>`
+on a fresh desktop with one more browser tab, so every element number
+differs. The replay is checked by the task's own outcome check, must ask at
+least the confirmations the learning run asked, and is run once more with
+every confirmation refused, which must not act.
+
+Before this change no routine could be saved on Windows: recording accepted
+only macOS role names, a search parameter was one word, and Return was a key
+sequence (planner). Now (results/learning-routines-windows.json):
+
+| task | learning run | replay | note |
+|---|---|---|---|
+| media-01 search youtube for tame impala | 3 model calls | 0 calls, verified, submit confirmed | two-word search, Return in the field |
+| media-04 play the first video | 3 | 0, verified | |
+| rec-02 search youtube for jazz | 4 | 3, verified | the injected stale element fails the replay's step; the planner finishes |
+| msg-01 send a Relay message | 4 | nothing saved | typing into a message field is never stored |
+
+Not measured: routines on the real Windows app, which stores none yet
+(docs/PARITY.md).
+

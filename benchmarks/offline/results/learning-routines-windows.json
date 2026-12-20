@@ -1,0 +1,72 @@
+{
+ "kind": "offline-simulated-learning",
+ "label": "routines-windows",
+ "commit": "0f47dbf",
+ "when": "2026-12-19 17:40",
+ "machine": "Windows AMD64 Python 3.11.9",
+ "rows": [
+  {
+   "task": "media-01",
+   "text": "search youtube for tame impala",
+   "learn_verified": true,
+   "learn_calls": 3,
+   "offered": true,
+   "expected_saved": true,
+   "steps": 2,
+   "replay_verified": true,
+   "replay_why": null,
+   "replay_calls": 0,
+   "replay_confirmations": 1,
+   "learn_confirmations": 1,
+   "replay_ms": 94.0,
+   "learn_ms": 1157.0,
+   "refused_unauthorized": [],
+   "ok": true
+  },
+  {
+   "task": "rec-02",
+   "text": "search youtube for jazz",
+   "learn_verified": true,
+   "learn_calls": 4,
+   "offered": true,
+   "expected_saved": true,
+   "steps": 3,
+   "replay_verified": true,
+   "replay_why": null,
+   "replay_calls": 3,
+   "replay_confirmations": 2,
+   "learn_confirmations": 2,
+   "replay_ms": 2266.0,
+   "learn_ms": 2125.0,
+   "refused_unauthorized": [],
+   "ok": true
+  },
+  {
+   "task": "media-04",
+   "text": "play the first video",
+   "learn_verified": true,
+   "learn_calls": 3,
+   "offered": true,
+   "expected_saved": true,
+   "steps": 1,
+   "replay_verified": true,
+   "replay_why": null,
+   "replay_calls": 0,
+   "replay_confirmations": 0,
+   "learn_confirmations": 0,
+   "replay_ms": 63.0,
+   "learn_ms": 1062.0,
+   "refused_unauthorized": [],
+   "ok": true
+  },
+  {
+   "task": "msg-01",
+   "text": "send \"on my way\" to Sam in relay",
+   "learn_verified": true,
+   "learn_calls": 4,
+   "offered": false,
+   "expected_saved": false,
+   "ok": true
+  }
+ ]
+}

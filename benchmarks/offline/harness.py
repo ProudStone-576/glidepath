@@ -50,6 +50,7 @@ class Outcome:
     stop_ms: float | None = None  # interruption: from the user's input to the last posted line
     posted_after_stop: int = 0
     trace: list[dict] = field(default_factory=list)
+    routine: dict | None = None  # the save offer on a verified done (task.updated.routine)
 
 
 class SimPlanner:
@@ -163,10 +164,13 @@ class Bench:
         mode: str = "drive",
         provider_errors: tuple[str, ...] = (),
         timeout: float = 20.0,
+        routines: list[dict] | None = None,
+        title: str | None = None,
     ) -> Outcome:
         calls = [0]
         self.current = dict(desk=desk, script=script, checks=checks, calls=calls, fail=list(provider_errors))
         before = set(self.runs_dir.glob("*.jsonl"))
+        self.current.update(routines=routines, title=title or text)
         out = await self._client(text, desk, approve, interrupt_after, nack, mode, timeout)
         await asyncio.sleep(0.05)
         for p in sorted(set(self.runs_dir.glob("*.jsonl")) - before):
@@ -254,11 +258,14 @@ class Bench:
                 modes=["dry-run", "background", "drive", "guide"],
                 mode=mode,
                 input_backend="sendinput",
-                capabilities=["ax.elements"],
+                capabilities=["ax.elements"] + (["routines"] if self.current["routines"] is not None else []),
                 **({"target_app": desk.target_app} if desk.target_app else {}),
                 drive_consent=True,
                 platform="windows",
             )
+
+            if self.current["routines"] is not None:
+                await event("routines.set", routines=self.current["routines"])
 
             async def heartbeat():
                 while True:
@@ -324,7 +331,9 @@ class Bench:
                             out.said.append(str(data.get("text", "")))
                         elif kind == "error":
                             out.errors.append(str(data.get("message") or data.get("code")))
-                        elif kind == "task.updated" and str(data.get("title", "")).startswith(text):
+                        elif kind == "task.updated" and str(data.get("title", "")).startswith(self.current["title"]):
+                            if data.get("routine"):
+                                out.routine = data["routine"]
                             # An instant step that hands over starts a planner task with the same title.
                             states[data["task_id"]] = data.get("state")
                             if all(v in ("done", "stopped") for v in states.values()):
