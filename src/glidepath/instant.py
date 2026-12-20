@@ -89,6 +89,21 @@ _SHORTCUT_PHRASES = {
     ),
     "new_tab": r"(?:open\s+)?(?:a\s+)?new\s+tab|(?:abr[ea]\s+)?(?:una\s+)?nueva\s+pesta[nñ]a",
     "undo": r"undo(?:\s+(?:that|it|this))?|deshac(?:er|e)(?:\s+eso)?",
+    "redo": r"redo(?:\s+(?:that|it|this))?|rehac(?:er|e)(?:\s+eso)?",
+    "select_all": r"select\s+(?:all|everything)(?:\s+(?:the\s+)?text)?|selecciona(?:r)?\s+todo",
+    "copy": r"copy(?:\s+(?:that|it|this|the\s+selection|the\s+selected\s+text|selection))?|copia(?:r)?(?:\s+eso)?",
+    "cut": r"cut(?:\s+(?:that|it|this|the\s+selection|the\s+selected\s+text|selection))?|corta(?:r)?(?:\s+eso)?",
+    "paste": r"paste(?:\s+(?:that|it|this|here|it\s+here))?|pega(?:r)?(?:\s+eso)?",
+    "minimize": r"minimi[sz]e(?:\s+(?:this|the|that)(?:\s+window)?|\s+it)?",
+    "maximize": r"maximi[sz]e(?:\s+(?:this|the|that)(?:\s+window)?|\s+it)?",
+    "previous_window": r"(?:(?:go|switch)\s+(?:back\s+)?to\s+)?(?:the\s+)?(?:previous|last)\s+window|switch\s+windows",
+    "reset_zoom": r"reset\s+(?:the\s+)?zoom|(?:zoom\s+to\s+)?actual\s+size|zoom\s+(?:to\s+)?100\s*%?",
+    "zoom_in": r"make\s+(?:the\s+)?(?:text|font|it|everything)\s+(?:bigger|larger)|(?:bigger|larger)\s+text",
+    "zoom_out": r"make\s+(?:the\s+)?(?:text|font|it|everything)\s+smaller|smaller\s+text",
+    "volume_up": r"turn\s+(?:the\s+)?volume\s+up|turn\s+up\s+the\s+volume|(?:raise\s+the\s+)?volume\s+up|louder"
+    r"|raise\s+the\s+volume|sube\s+el\s+volumen",
+    "volume_down": r"turn\s+(?:the\s+)?volume\s+down|turn\s+down\s+the\s+volume|volume\s+down|quieter"
+    r"|lower\s+the\s+volume|baja\s+el\s+volumen",
 }
 _SHORTCUT = re.compile("^(?:" + "|".join(f"(?P<{name}>{rx})" for name, rx in _SHORTCUT_PHRASES.items()) + ")$", re.I)
 # These keys mean something else outside a browser: cmd+r is Run in Xcode and
@@ -150,14 +165,61 @@ def is_browser(app: str | None) -> bool:
     return name in _BROWSER_NAMES or bool(_BROWSER_FAMILY.match(name))
 
 
-def _shortcut_keys(name: str, platform: str | None) -> tuple[str, ...]:
-    mac = resolve_platform(platform) == "macos"
+# Window keys by platform; a platform without one leaves the phrase to the model.
+_WINDOW_KEYS = {
+    "minimize": {"windows": ("win", "down"), "macos": ("cmd", "m")},
+    "maximize": {"windows": ("win", "up")},
+    "previous_window": {"windows": ("alt", "tab"), "macos": ("cmd", "tab"), "linux": ("alt", "tab")},
+}
+# System volume keys: one press is a small step (2 of 100 on Windows).
+VOLUME_PRESSES = 5
+
+
+def _shortcut_keys(name: str, platform: str | None) -> tuple[str, ...] | None:
+    os_name = resolve_platform(platform)
+    mac = os_name == "macos"
+    if name in _WINDOW_KEYS:
+        return _WINDOW_KEYS[name].get(os_name)
+    if name in ("volume_up", "volume_down"):
+        return ("volumeup",) if name == "volume_up" else ("volumedown",)
     if name == "back":
         return ("cmd", "[") if mac else ("alt", "left")
     if name == "forward":
         return ("cmd", "]") if mac else ("alt", "right")
-    key = {"find": "f", "reload": "r", "new_tab": "t", "undo": "z"}[name]
+    if name == "redo":
+        return ("cmd", "shift", "z") if mac else ("control", "y")
+    key = {
+        "find": "f",
+        "reload": "r",
+        "new_tab": "t",
+        "undo": "z",
+        "select_all": "a",
+        "copy": "c",
+        "cut": "x",
+        "paste": "v",
+        "reset_zoom": "0",
+        "zoom_in": "=",
+        "zoom_out": "-",
+    }[name]
     return ("cmd" if mac else "control", key)
+
+
+# "the second tab", "tab 3": the browser's tab by position (ctrl+1..8, ctrl+9 the last).
+_ORDINAL = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth": 6, "seventh": 7, "eighth": 8}
+_TAB_N = re.compile(
+    r"^(?:(?:go|switch)\s+(?:back\s+)?to\s+)?(?:the\s+)?(?:(first|second|third|fourth|fifth|sixth|seventh|eighth|last)"
+    r"|([1-8])(?:st|nd|rd|th))\s+tab$|^(?:(?:go|switch)\s+to\s+)?tab\s+([1-8])$",
+    re.I,
+)
+# An app or window by name: open brings its window forward (or starts it).
+_SWITCH = re.compile(r"^(?:switch\s+(?:back\s+)?to|bring\s+up|launch)\s+(.+)$", re.I)
+_WINDOW_OF = re.compile(r"^(?:go|switch)\s+(?:back\s+)?to\s+(?:the\s+)?(.+?)\s+window$", re.I)
+# Things people switch to that are not apps: these stay with the model.
+_NOT_AN_APP = re.compile(
+    r"\b(?:tab|tabs|window|windows|mode|view|theme|page|account|profile|settings?|language|channel|user|"
+    r"screen|desktop|next|previous|last|first|second|dark|light|full\s*screen)\b",
+    re.I,
+)
 
 
 _REPEAT = re.compile(
@@ -319,7 +381,27 @@ def match_one(
                 # Not here, and not as anything else either: "open the find
                 # bar" must not become `open "find bar"`.
                 return None
-            return Intent("press", keys=_shortcut_keys(m.lastgroup, platform))
+            keys = _shortcut_keys(m.lastgroup, platform)
+            if keys is None:
+                return None
+            if m.lastgroup in ("volume_up", "volume_down"):
+                return Intent("sequence", steps=(Intent("press", keys=keys),) * VOLUME_PRESSES)
+            return Intent("press", keys=keys)
+        m = _TAB_N.match(low)
+        if m:
+            if not is_browser(app):
+                return None  # ctrl+2 means something else in other apps
+            word, digit, bare = m.groups()
+            n = 9 if word == "last" else _ORDINAL.get(word or "") or int(digit or bare)
+            return Intent("press", keys=("cmd" if resolve_platform(platform) == "macos" else "control", str(n)))
+        named = _WINDOW_OF.match(low) or _SWITCH.match(low)
+        if named:
+            name = re.sub(r"\s+(?:window|app|application)$", "", named[1].strip(), flags=re.I)
+            name = re.sub(r"^the\s+", "", name, flags=re.I)
+            if name and not _NOT_AN_APP.search(name):
+                found = match_one(f"open {name}", platform=platform, app=app)
+                if found is not None and found.kind == "open":
+                    return found
 
     if verb == "type" and rest:
         q = _quoted(rest)

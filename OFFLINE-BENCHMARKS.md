@@ -111,6 +111,7 @@ Same 100 tasks, same stand-in planner; results in `results/`.
 | 0f47dbf | rejected turns wait for a fresh read, three end the run (finding 4); simulated `open "notes.txt"` as the client parses it | 98 | 1 | 0 | 2.41 |
 | 2dbb0eb | `ax_focus.editable`: a browser's page or a read-only document takes no instant `type` (finding 5) | 99 | 0 | 0 | 2.40 |
 | 55fe815 | whole-screen `client.state.frontmost_app` is the front app's image name (user-approved policy change); an open's done check accepts the app the client reported bringing forward (finding 3) | 100 | 0 | 0 | 2.27 |
+| (this commit) | local commands: editing, window, tab, zoom and volume chords and switching to an app by name, no model; closing, saving, play/pause and mute stay with the model | 100 | 0 | 0 | 1.73 |
 
 Finding 2 was the simulation's, not the brain's: the Windows client accepts a
 link only with its scheme, and `instant_link` keeps `.txt` names local. Left:

@@ -105,6 +105,13 @@ of an app that had just opened. A full-screen capture itself is 24 ms p50.
 3. **Fewer planner turns.** Model time dominates every task the instant
    engine cannot run. Plan whole sequences per turn and verify by element
    state instead of a new screenshot when the element table can prove it.
+   **Local commands (20 Dec, offline):** one-chord editing, window, tab,
+   zoom and volume phrases and `switch to` / `bring up` / `launch` an app
+   run without a model; closing, saving, play/pause and mute stay with the
+   model (destructive, or a toggle whose state the brain cannot see).
+   Offline 30 → 48 local runs, 2.27 → 1.73 model calls per verified task,
+   median task 2.1 s → 63 ms. Not measured on the real desktop.
+
 4. **Outcome verification in the agent.** Implemented (above); open:
    measure verified success and false completion on the Windows set, and
    save routines only after a verified outcome.
