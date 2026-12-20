@@ -2,7 +2,8 @@
 
 One file per session under `runs/`. Each line is a JSON object with `t`
 (session seconds), `type` and fields. Frames are not stored, only their
-sizes and timestamps. Typed text is stored, so treat runs/ as private.
+sizes and timestamps. Typed text is stored, so treat runs/ as private;
+trace_export.py writes a copy without it that can be shared.
 """
 
 from __future__ import annotations

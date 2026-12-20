@@ -1,4 +1,4 @@
-"""glidepath run | doctor | replay | bench | serve | mcp | update | browser"""
+"""glidepath run | doctor | replay | trace-export | bench | serve | mcp | update | browser"""
 
 from __future__ import annotations
 
@@ -1156,6 +1156,22 @@ def cmd_replay(args) -> int:
     return 1 if incomplete else 0
 
 
+def cmd_trace_export(args) -> int:
+    from .telemetry import RunRecordError
+    from .trace_export import export
+
+    if Path(args.out).resolve() == Path(args.run).resolve():
+        print("trace-export: the copy must not replace the run log", file=sys.stderr)
+        return 2
+    try:
+        n = export(args.run, args.out)
+    except (OSError, RunRecordError) as exc:
+        print(f"cannot export {args.run}: {exc}", file=sys.stderr)
+        return 1
+    print(f"{n} events -> {args.out} (strings outside a fixed allowlist are replaced by <text>; check before sharing)")
+    return 0
+
+
 # ----------------------------------------------------------------------- bench
 def cmd_bench(args) -> int:
     if args.target == "live" and sys.platform == "win32":
@@ -1318,6 +1334,13 @@ def build_parser() -> argparse.ArgumentParser:
     rp = sub.add_parser("replay", help="print a recorded run (JSONL) with its timing table")
     rp.add_argument("run", nargs="?", default="runs", help="run file or runs/ directory (latest)")
     rp.set_defaults(func=cmd_replay)
+    te = sub.add_parser(
+        "trace-export",
+        help="write a shareable copy of a run log: timings and command shapes, no typed text, prompts or page text",
+    )
+    te.add_argument("run", help="a run log (runs/*.jsonl)")
+    te.add_argument("out", help="where to write the sanitized copy")
+    te.set_defaults(func=cmd_trace_export)
 
     b = sub.add_parser("bench", help="measure capture and provider latency, or Live mode vs the planner (bench live)")
     common(b)

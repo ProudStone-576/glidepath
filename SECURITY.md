@@ -23,6 +23,6 @@ Report privately through a [GitHub security advisory](https://github.com/ProudSt
 
 - Screenshots of the chosen scope go to the model provider you pick. Use a local server (`ollama:`, `lmstudio:`, `vllm:`) if that is not acceptable.
 - Live voice with OpenAI transcription sends your audio to OpenAI. Windows Speech and local Whisper stay on your PC.
-- Run logs contain prompts, typed text and model output. Keep them private.
+- Run logs contain prompts, typed text and model output. Keep them private. To share one, `glidepath trace-export RUN OUT` writes a copy with only timings, event kinds and command shapes (`type #3 "<text>"`); read it before you send it.
 - `glidepath browser` starts Edge or Chrome on Glidepath's own profile (`~/.glidepath/browser-profile`) with a debugging port on 127.0.0.1, so outcome checks can read the page in front of it: its address, title, whether media plays, the selected text and which fields are filled, never field values. Only that profile's port is read: a browser you started yourself is never touched. Nothing goes over that port except one fixed read-only query. Any program on your PC can reach a local debugging port while that browser runs, so sign in to nothing there that you would not want another local program to see, and close it when you are done.
 - Windows releases are not code-signed yet, so SmartScreen warns on first launch. Check the download against the release's `SHA256SUMS`.
