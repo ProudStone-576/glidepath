@@ -165,6 +165,7 @@ fn client_payloads_fit_the_spec() {
                 context: Some("Find".into()),
                 after_cmd: Some("c_000000000001".into()),
                 settled_ms: Some(240),
+                editable: None,
             }),
         },
     );

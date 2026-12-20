@@ -109,6 +109,7 @@ Same 100 tasks, same stand-in planner; results in `results/`.
 | f20ac88 | baseline | 89 | 9 | 0 | 2.67 |
 | 1572c38 | `open` brings an open app's window forward (finding 1) | 96 | 2 | 0 | 2.49 |
 | 0f47dbf | rejected turns wait for a fresh read, three end the run (finding 4); simulated `open "notes.txt"` as the client parses it | 98 | 1 | 0 | 2.41 |
+| (this commit) | `ax_focus.editable`: a browser's page or a read-only document takes no instant `type` (finding 5) | 99 | 0 | 0 | 2.40 |
 
 Finding 2 was the simulation's, not the brain's: the Windows client accepts a
 link only with its scheme, and `instant_link` keeps `.txt` names local. Left:

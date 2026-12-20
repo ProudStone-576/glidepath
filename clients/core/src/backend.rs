@@ -67,6 +67,9 @@ pub struct Focused {
     pub role: String,
     /// Its name (else help text, else the nearest named ancestor's), never its value.
     pub title: String,
+    /// false: known to take no typing (a read-only document, a web page
+    /// itself); true: an editable value; None: the backend cannot tell.
+    pub editable: Option<bool>,
 }
 
 pub trait Accessibility {

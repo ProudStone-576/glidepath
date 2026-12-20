@@ -140,6 +140,7 @@ class Desktop:
         self.report_front_app = False  # the real client sends no app name in a whole-screen session
         self.fail_next: dict[str, str] = {}  # verb -> error the client returns once (failure injection)
         self.launch_opens_dialog = ""  # an app whose launch shows a first-run dialog
+        self.report_editable = True  # False: the client before ax_focus.editable
         self.reuse_windows = True  # False: the client before window reuse (every open starts an instance)
         self.target_app = ""  # One App sessions: input and opens go to this app only
         self.reloads = 0
@@ -225,7 +226,9 @@ class Desktop:
             return {"role": "field", "title": "Password"}
         # UI Automation always names some focused element: the page, the list, the window.
         if w.browser and w.tab is not None:
-            return {"role": "document", "title": site_title(w.tab.url)}
+            page = {"role": "document", "title": site_title(w.tab.url)}
+            # glidepath-windows: a browser's page document reports editable false (uia::document_editable).
+            return {**page, "editable": False} if self.report_editable else page
         if w.app == "File Explorer":
             return {"role": "row", "title": w.selected} if w.selected else {"role": "group", "title": "Items View"}
         return {"role": "window", "title": w.title}

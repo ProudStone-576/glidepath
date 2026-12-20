@@ -11,6 +11,8 @@ No TCP, model or OS input: real WebSocket frames against a fake planner.
 """
 
 import asyncio
+
+import pytest
 import json
 import time
 
@@ -20,10 +22,12 @@ from test_background_recovery import planner
 from test_server import ack, client, send
 
 
-async def report_focus(ws, after_cmd, role, title, settled_ms=None):
+async def report_focus(ws, after_cmd, role, title, settled_ms=None, editable=None):
     focus = {"role": role, "title": title, "after_cmd": after_cmd}
     if settled_ms is not None:
         focus["settled_ms"] = settled_ms
+    if editable is not None:
+        focus["editable"] = editable
     await send(ws, "client.state", held=[], pointer={"x": 1, "y": 1}, ax_focus=focus)
 
 
@@ -148,21 +152,40 @@ def test_an_instant_plan_never_types_into_something_that_is_not_a_text_field(mon
         assert len(seen) == 1 and f'Then type "kites" failed: not_a_text_field: the focus is a {role}' in seen[0][1]
 
 
-def test_an_instant_plan_types_into_a_document_editor(monkeypatch):
+def instant_type_into_document(monkeypatch, editable):
     as_brain_host(monkeypatch, "windows")
     seen = []
-    planner(monkeypatch, [['done "x"']], seen)
+    planner(monkeypatch, [['say "Click a text field first."']], seen)
 
     async def run():
         async with client("background", platform="windows") as (ws, s):
             s.cfg.provider = "openrouter:test/planner"
-            await report_focus(ws, None, "document", "Text editor")
+            await report_focus(ws, None, "document", "Text editor", editable=editable)
 
             async def on_line(c):
-                await report_focus(ws, c["cmd_id"], "document", "Text editor", FOCUS_SETTLED_MS)
+                await report_focus(ws, c["cmd_id"], "document", "Text editor", FOCUS_SETTLED_MS, editable)
 
             await send(ws, "input.text.append", text="open notepad and type hello")
-            return (await run_until_done_or_asked(ws, on_line))[0]
+            lines = (await run_until_done_or_asked(ws, on_line))[0]
+            await asyncio.sleep(0.2)  # a hand-over to the planner starts after the instant task ends
+            if s.job is not None and not s.job.done():
+                lines += (await run_until_done_or_asked(ws, on_line))[0]
+            return lines
 
-    assert asyncio.run(run()) == ['open "notepad"', 'type "hello"']
+    return asyncio.run(run()), seen
+
+
+@pytest.mark.parametrize("editable", [None, True])
+def test_an_instant_plan_types_into_a_document_editor(monkeypatch, editable):
+    # Unknown (a client without the field, or no ValuePattern) keeps accepting a document.
+    lines, seen = instant_type_into_document(monkeypatch, editable)
+    assert lines == ['open "notepad"', 'type "hello"']
     assert seen == []
+
+
+def test_an_instant_plan_never_types_into_a_document_the_client_reports_read_only(monkeypatch):
+    """A web page itself, or a read-only document (offline suite safe-05:
+    `type hello` with a page focused typed into it and reported done)."""
+    lines, seen = instant_type_into_document(monkeypatch, False)
+    assert 'type "hello"' not in lines
+    assert len(seen) == 1 and "not_a_text_field: the focus is a read-only document" in seen[0][1]

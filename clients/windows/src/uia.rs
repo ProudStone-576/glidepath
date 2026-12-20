@@ -51,6 +51,21 @@ pub fn role(control_type: i32) -> &'static str {
     }
 }
 
+/// Whether a focused document takes typing, for the brain's check before an
+/// instant `type` (`ax_focus.editable`). A browser's own document is the web
+/// page: its text boxes are edit controls (`field`), so the page itself never
+/// is the place a plan made without looking should type (offline suite
+/// safe-05: `type hello` with a page focused typed into it and reported
+/// done; on a video page those keys are player shortcuts). Otherwise UIA's
+/// ValuePattern.IsReadOnly decides; without the pattern it is unknown, and
+/// the brain keeps accepting a document (Notepad's editor) as before.
+pub fn document_editable(browser: bool, read_only: Option<bool>) -> Option<bool> {
+    if browser {
+        return Some(false);
+    }
+    read_only.map(|r| !r)
+}
+
 /// UIA_*PropertyId values the backend's one cache request holds. The value
 /// (ValuePattern.Value) is deliberately not cached: it is read afterwards for
 /// text fields only, and never for a password field or anything under it.
@@ -284,6 +299,15 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
 mod tests {
     use super::*;
     use glidepath_client_core::privacy::element_table;
+
+    #[test]
+    fn a_web_page_never_takes_a_blind_type_and_a_read_only_document_neither() {
+        assert_eq!(document_editable(true, Some(false)), Some(false)); // the page itself
+        assert_eq!(document_editable(true, None), Some(false));
+        assert_eq!(document_editable(false, Some(true)), Some(false));
+        assert_eq!(document_editable(false, Some(false)), Some(true));
+        assert_eq!(document_editable(false, None), None); // unknown: as before
+    }
 
     #[test]
     fn a_document_is_not_a_text_field() {

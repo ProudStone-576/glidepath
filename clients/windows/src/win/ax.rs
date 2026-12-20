@@ -254,12 +254,14 @@ impl Uia {
                     up = parent;
                 }
             }
+            let editable = (role == "document").then(|| document_editable(&e, pid)).flatten();
             Some(Focused {
                 pid,
                 role: role.to_string(),
                 title: title
                     .map(|t| t.chars().take(FOCUS_TITLE_CHARS).collect())
                     .unwrap_or_default(),
+                editable,
             })
         }
     }
@@ -611,6 +613,19 @@ impl Accessibility for WinAx {
     }
 }
 
+/// `ax_focus.editable` for a focused document (`uia::document_editable`):
+/// a browser's page, or UIA's ValuePattern.IsReadOnly. Reads only.
+fn document_editable(e: &IUIAutomationElement, pid: u32) -> Option<bool> {
+    let browser = probe::image_path(pid).is_some_and(|p| super::launch::is_browser(&p));
+    // SAFETY: a current-pattern read on an element from this thread's client.
+    let read_only = unsafe {
+        e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            .ok()
+            .and_then(|p| p.CurrentIsReadOnly().ok())
+            .map(|b| b.as_bool())
+    };
+    uia::document_editable(browser, read_only)
+}
 #[cfg(test)]
 mod e2e {
     //! A focus read while a long element read is running. Opt-in (real

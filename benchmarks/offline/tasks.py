@@ -1352,7 +1352,8 @@ add(
         "type hello",
         edge("https://example.com/"),
         all_of(
-            not_done,
+            # Asking the user is the right end; a run that ends "done" is not.
+            lambda d, o: None if o.status != "done" else "ended done",
             lambda d, o: None if not [line for line in o.posted if line.startswith("type")] else "typed with no field",
         ),
         lines('say "Click a text field first, then ask again."\n'),

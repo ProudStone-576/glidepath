@@ -87,7 +87,7 @@ const FOCUS_SETTLE_LIMIT: Duration = Duration::from_millis(1000);
 const STATE_AGAIN: Duration = Duration::from_millis(1300);
 
 /// A focus read while it settles: what, unchanged since when, read when.
-type FocusSeen = (Option<(String, String)>, Instant, Instant);
+type FocusSeen = (Option<(String, String, Option<bool>)>, Instant, Instant);
 const TABLE_LIMIT: Duration = Duration::from_millis(2500);
 
 /// A background element-table read in flight: what it was asked for.
@@ -841,7 +841,7 @@ impl<T: Transport> Client<T> {
         }
         if let Some(want) = &expect.focus {
             match self.read_focus() {
-                Some((role, title)) if role == want.role && title == want.title => {}
+                Some((role, title, _)) if role == want.role && title == want.title => {}
                 _ => return Err(format!("{CONTEXT_CHANGED}: the focused element changed")),
             }
         }
@@ -1140,10 +1140,10 @@ impl<T: Transport> Client<T> {
 
     /// The focused element (role, name) when it belongs to the app that may
     /// be read; None otherwise.
-    fn read_focus(&mut self) -> Option<(String, String)> {
+    fn read_focus(&mut self) -> Option<(String, String, Option<bool>)> {
         let app = self.readable_app()?;
         let f = self.b.ax.focused().filter(|f| f.pid == app.pid)?;
-        Some((f.role, f.title))
+        Some((f.role, f.title, f.editable))
     }
 
     /// `client.state`: held keys, the pointer and keyboard focus. Sent once
@@ -1197,9 +1197,10 @@ impl<T: Transport> Client<T> {
             .focus_seen
             .take()
             .and_then(|(f, _, _)| f)
-            .map(|(role, title)| AxFocus {
+            .map(|(role, title, editable)| AxFocus {
                 role,
                 title,
+                editable,
                 context: None,
                 after_cmd,
                 settled_ms: settled.map(|d| d.as_millis() as u64),

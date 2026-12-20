@@ -89,6 +89,13 @@ fn browsers() -> Vec<String> {
 /// The browser in front, when the front window belongs to one: a web link
 /// then opens there, in the browser the user is working in, not in the
 /// default one.
+/// Is this executable (full path, any case) a registered browser? The list
+/// is read once per process: focus reads ask often.
+pub(crate) fn is_browser(image: &str) -> bool {
+    static BROWSERS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    BROWSERS.get_or_init(browsers).contains(&image.to_lowercase())
+}
+
 fn front_browser() -> Option<String> {
     let pid = super::probe::pid_of(foreground());
     let image = super::probe::image_path(pid)?;

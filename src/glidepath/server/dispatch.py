@@ -484,6 +484,15 @@ def typing_roles(previous: Command | None) -> frozenset[str]:
     return frozenset(TEXT_ROLES) if after_location else TYPING_ROLES
 
 
+def takes_typing(focus: dict, previous: Command | None) -> bool:
+    """A direct `type` line may go to this focus. A document the client
+    reports not editable (`ax_focus.editable` false: a web page itself, a
+    read-only document) takes none; unknown keeps the role rule."""
+    if focus.get("role") not in typing_roles(previous):
+        return False
+    return not (focus.get("role") == "document" and focus.get("editable") is False)
+
+
 class NotATextField(Exception):
     """A direct `type` line was not sent: the client reports the focus on
     something that takes no text."""
@@ -491,7 +500,8 @@ class NotATextField(Exception):
     def __init__(self, line: str, focus: dict):
         self.line, self.focus = line, focus
         title = str(focus.get("title") or "")[:60]
-        super().__init__(f'not_a_text_field: the focus is a {focus.get("role")} "{title}", not a text field')
+        what = "read-only document" if focus.get("editable") is False else focus.get("role")
+        super().__init__(f'not_a_text_field: the focus is a {what} "{title}", not a text field')
 
 
 async def wait_for_focus(s) -> dict | None:
@@ -539,6 +549,8 @@ def reported_focus(s):
         el["title"] = title
     if context:
         el["dialog"] = context
+    if f.get("editable") is False:
+        el["editable"] = False  # only a strict boolean false narrows anything
     return el
 
 
@@ -1024,9 +1036,7 @@ class SessionBrain(Brain):
                         focus = await wait_for_focus(s)
                         # The role only: a focused element's name can be private.
                         self._log("typing_focus", line=i, role=focus.get("role") if focus else None)
-                        if focus is not None and focus.get("role") not in typing_roles(
-                            commands[i - 2] if i > 1 else None
-                        ):
+                        if focus is not None and not takes_typing(focus, commands[i - 2] if i > 1 else None):
                             raise NotATextField(cmd.raw, focus)
                     t = self.clock.now()
                     await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame)

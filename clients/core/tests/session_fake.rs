@@ -881,6 +881,7 @@ fn focus(pid: u32, role: &str, title: &str) -> Option<Focused> {
         pid,
         role: role.into(),
         title: title.into(),
+        editable: None,
     })
 }
 
@@ -923,6 +924,10 @@ fn client_state_reports_the_focus_once_it_settles_after_commands() {
     assert_eq!(first["ax_focus"]["title"], json!("Untitled - Notepad"));
     assert!(first["ax_focus"].get("settled_ms").is_none(), "{first}");
     assert!(first["ax_focus"].get("after_cmd").is_none(), "{first}");
+    assert!(
+        first["ax_focus"].get("editable").is_none(),
+        "unknown is left out: {first}"
+    );
     // The pointer at (300, 200) global, in pixels of the frame of the
     // target's region (92, 92, 816 x 516).
     let px = (300.0 - 92.0) * fakes::FIXTURE_SIZE[0] as f64 / 816.0;
@@ -935,10 +940,14 @@ fn client_state_reports_the_focus_once_it_settles_after_commands() {
         &mut c,
         json!([{"cmd_id": "c_000000000001", "line": "click 640 360", "frame_seq": 1, "mode": "dry-run"}]),
     );
-    *h.focus.borrow_mut() = focus(APP.pid, "field", "Search");
+    *h.focus.borrow_mut() = focus(APP.pid, "field", "Search").map(|f| Focused {
+        editable: Some(true),
+        ..f
+    });
     let t = Instant::now();
     pump_for(&mut c, 320);
     let after = brain.state();
+    assert_eq!(after["ax_focus"]["editable"], json!(true));
     assert_eq!(after["ax_focus"]["title"], json!("Search"));
     assert_eq!(after["ax_focus"]["after_cmd"], json!("c_000000000001"));
     assert!(after["ax_focus"]["settled_ms"].as_u64().unwrap() >= 200, "{after}");

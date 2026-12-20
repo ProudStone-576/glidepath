@@ -151,6 +151,10 @@ pub struct AxFocus {
     /// last command (polled; the brain trusts a settled read at once).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settled_ms: Option<u64>,
+    /// false: the element is known to take no typing (a read-only document,
+    /// a web page itself); true: it reports an editable value; None: unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editable: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
