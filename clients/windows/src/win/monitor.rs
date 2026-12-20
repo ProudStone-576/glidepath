@@ -2,6 +2,12 @@
 //! own with a message loop. Every event is passed on (CallNextHookEx); a copy
 //! goes to the session through a channel, via [`crate::hooks`]. Esc twice
 //! stops everything; other user input while the agent works takes over.
+//!
+//! The same thread holds out-of-context WinEvent hooks for focus: each event
+//! that may move keyboard focus bumps a counter the session reads, so after
+//! commands it reads focus through UI Automation only when something changed
+//! instead of every 40 ms. Without the hooks the count is None and the
+//! session polls as before.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -9,12 +15,14 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use glidepath_client_core::safety::UserEvent;
-use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PostThreadMessageW,
-    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT,
+    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, HC_ACTION,
+    KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
+    WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_QUIT,
 };
 
 use crate::hooks::{self, Pumped};
@@ -33,6 +41,47 @@ fn now() -> f64 {
 /// typed characters to stop a long line at once (`keys::TypingWatch`); the
 /// events still go to the session, which decides Esc twice or a takeover.
 static USER_INPUT: AtomicU64 = AtomicU64::new(0);
+
+/// WinEvents that may have moved keyboard focus, and whether their hooks
+/// are installed.
+static FOCUS_EVENTS: AtomicU64 = AtomicU64::new(0);
+static FOCUS_WATCHED: AtomicBool = AtomicBool::new(false);
+
+/// The focus-event count; None when the WinEvent hooks are not installed
+/// or the hook thread is gone (the session then polls focus).
+pub fn focus_event_count() -> Option<u64> {
+    (FOCUS_WATCHED.load(Ordering::SeqCst) && !LOST.load(Ordering::SeqCst)).then(|| FOCUS_EVENTS.load(Ordering::SeqCst))
+}
+
+fn pid_of(hwnd: HWND) -> u32 {
+    let mut pid = 0u32;
+    // SAFETY: reads the owner of a window handle; 0 when it is gone.
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    pid
+}
+
+unsafe extern "system" fn winevent(
+    _hook: HWINEVENTHOOK,
+    event: u32,
+    hwnd: HWND,
+    _object: i32,
+    _child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    let in_front = || {
+        // SAFETY: plain reads of the foreground window and an owner pid.
+        let front = unsafe { GetForegroundWindow() };
+        !hwnd.is_invalid() && pid_of(hwnd) != 0 && pid_of(hwnd) == pid_of(front)
+    };
+    let counts = match event {
+        hooks::EVENT_OBJECT_STATECHANGE | hooks::EVENT_OBJECT_NAMECHANGE => hooks::focus_may_move(event, in_front()),
+        _ => hooks::focus_may_move(event, false),
+    };
+    if counts {
+        FOCUS_EVENTS.fetch_add(1, Ordering::SeqCst);
+    }
+}
 
 /// The user-input count; `u64::MAX` once the hooks are lost (Esc twice can
 /// no longer be seen, so typing stops).
@@ -112,6 +161,19 @@ impl Monitor {
                             return;
                         }
                     };
+                    // Focus WinEvents, one hook per event (a range would take
+                    // in the constant location changes). All or none.
+                    let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+                    let mut focus_hooks: Vec<HWINEVENTHOOK> = hooks::FOCUS_WINEVENTS
+                        .iter()
+                        .map(|&e| SetWinEventHook(e, e, None, Some(winevent), 0, 0, flags))
+                        .collect();
+                    if focus_hooks.iter().any(|h| h.is_invalid()) {
+                        for h in focus_hooks.drain(..).filter(|h| !h.is_invalid()) {
+                            let _ = UnhookWinEvent(h);
+                        }
+                    }
+                    FOCUS_WATCHED.store(!focus_hooks.is_empty(), Ordering::SeqCst);
                     let _ = ready_tx.send(Ok(GetCurrentThreadId()));
                     let mut msg = MSG::default();
                     loop {
@@ -127,6 +189,10 @@ impl Monitor {
                                 break;
                             }
                         }
+                    }
+                    FOCUS_WATCHED.store(false, Ordering::SeqCst);
+                    for h in focus_hooks {
+                        let _ = UnhookWinEvent(h);
                     }
                     let _ = UnhookWindowsHookEx(kb);
                     let _ = UnhookWindowsHookEx(ms);

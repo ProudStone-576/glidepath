@@ -229,6 +229,7 @@ fn xvfb_end_to_end() {
         let hooks = RunHooks {
             target: real.target.unwrap_or(FAKE_TARGET),
             user_events: glidepath_linux::user_monitor(monitor),
+            focus_events: None,
         };
         let out = runner::run_with(glidepath_linux::CLIENT_NAME, &args, real.backends, hooks).unwrap();
         drop(brain.stdin.take());

@@ -137,6 +137,11 @@ mod host {
         } else {
             Some(win::monitor::Monitor::start()?)
         };
+        if monitor.is_some() {
+            // Focus WinEvents from the monitor's thread: after commands,
+            // focus is read when it may have moved, not every 40 ms.
+            client.set_focus_events(Box::new(win::monitor::focus_event_count));
+        }
         client.set_user_monitor(Box::new(move || {
             if stop.load(Ordering::Acquire) {
                 return vec![

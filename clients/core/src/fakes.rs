@@ -114,6 +114,8 @@ pub struct FakeAccessibility {
     pub finished: Rc<RefCell<Vec<u32>>>,
     /// What has keyboard focus, in any app.
     pub focus: Rc<RefCell<Option<crate::backend::Focused>>>,
+    /// How many times `focused` was read (a UI Automation call on Windows).
+    pub focus_reads: Rc<RefCell<u32>>,
 }
 
 impl Accessibility for FakeAccessibility {
@@ -135,6 +137,7 @@ impl Accessibility for FakeAccessibility {
         })
     }
     fn focused(&mut self) -> Option<crate::backend::Focused> {
+        *self.focus_reads.borrow_mut() += 1;
         self.focus.borrow().clone()
     }
     fn begin_tree(&mut self, tag: u32, target: TargetBinding, _region: [f64; 4], _frame: [u32; 2]) -> bool {
@@ -268,6 +271,7 @@ pub struct FakeHandles {
     pub ax_asked: Rc<RefCell<Vec<u32>>>,
     pub ax_finished: Rc<RefCell<Vec<u32>>>,
     pub focus: Rc<RefCell<Option<crate::backend::Focused>>>,
+    pub focus_reads: Rc<RefCell<u32>>,
     pub foreground: Rc<RefCell<Option<TargetBinding>>>,
     pub posted: Rc<RefCell<Vec<(Mode, PlannedEvent)>>>,
     pub held: Rc<RefCell<Held>>,
@@ -302,6 +306,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         ax_asked: ax.asked.clone(),
         ax_finished: ax.finished.clone(),
         focus: ax.focus.clone(),
+        focus_reads: ax.focus_reads.clone(),
         foreground: capture.foreground.clone(),
         posted: input.posted.clone(),
         held: input.held.clone(),

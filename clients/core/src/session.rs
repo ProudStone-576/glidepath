@@ -60,6 +60,11 @@ impl ClientConfig {
 
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
+/// How many OS events so far said keyboard focus may have moved (foreground,
+/// focus, name or state changes; WinEvents on Windows), or None when the
+/// watch is off or lost. While the count stands still the focus read is
+/// skipped; any event, or None, reads it again as before.
+pub type FocusEvents = Box<dyn FnMut() -> Option<u64>>;
 pub type Confirmation = Box<dyn FnMut(&ConfirmRequest) -> bool>;
 pub type StepObserver = Box<dyn FnMut(&str, Option<(f64, f64)>)>;
 /// Live mode's agent voice: PCM16, 24 kHz, mono, as it streams in.
@@ -171,6 +176,9 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    focus_events: Option<FocusEvents>,
+    /// The focus-event count taken just before the last focus read.
+    focus_mark: Option<u64>,
     pub confirmation: Option<Confirmation>,
     pub observer: Option<StepObserver>,
     /// Plays Live mode's agent voice; without one the audio is dropped.
@@ -214,6 +222,8 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             monitor: None,
+            focus_events: None,
+            focus_mark: None,
             confirmation: None,
             observer: None,
             voice: None,
@@ -907,6 +917,12 @@ impl<T: Transport> Client<T> {
         self.monitor = Some(monitor);
     }
 
+    /// The OS focus-event count, so settling focus after commands reads it
+    /// only when something may have changed.
+    pub fn set_focus_events(&mut self, events: FocusEvents) {
+        self.focus_events = Some(events);
+    }
+
     /// Feed everything the user did since the last poll to the session.
     /// Returns the strongest decision (KillAll over Interrupt over Ignore).
     pub fn poll_user(&mut self) -> Result<Decision, String> {
@@ -1205,6 +1221,21 @@ impl<T: Transport> Client<T> {
                 return Ok(());
             }
             let now = Instant::now();
+            // Taken before the read, so an event during it counts as a change.
+            let count = self.focus_events.as_mut().and_then(|f| f());
+            if count.is_some()
+                && count == self.focus_mark
+                && at.elapsed() < FOCUS_SETTLE_LIMIT
+                && self
+                    .focus_seen
+                    .as_ref()
+                    .is_some_and(|(_, since, _)| now - *since < FOCUS_SETTLED)
+            {
+                // No OS event since the last read: the focus is as it was.
+                // The read that concludes it settled is still a real one.
+                return Ok(());
+            }
+            self.focus_mark = count;
             let focus = self.read_focus();
             let since = match &self.focus_seen {
                 Some((seen, since, _)) if *seen == focus => *since,

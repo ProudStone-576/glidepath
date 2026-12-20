@@ -986,6 +986,79 @@ fn a_focus_that_keeps_changing_is_reported_unsettled_then_again_later() {
     assert!(again["ax_focus"].get("settled_ms").is_none(), "{again}");
 }
 
+/// After a click, focus settles with UI Automation reads counted: polled
+/// every 40 ms without focus events; with a WinEvent count that stands still,
+/// one read after the command and the one that concludes it settled.
+fn focus_reads_while_settling(events: Option<std::rc::Rc<std::cell::Cell<Option<u64>>>>) -> (u32, Value) {
+    let (mut c, mut brain, h) = session(Mode::DryRun, true);
+    if let Some(count) = &events {
+        let count = count.clone();
+        c.set_focus_events(Box::new(move || count.get()));
+    }
+    *h.foreground.borrow_mut() = Some(APP);
+    *h.focus.borrow_mut() = focus(APP.pid, "document", "Untitled - Notepad");
+    assert!(c.capture_once().unwrap());
+    pump_for(&mut c, 50);
+    brain.state();
+    command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c_000000000001", "line": "click 640 360", "frame_seq": 1, "mode": "dry-run"}]),
+    );
+    let before = *h.focus_reads.borrow();
+    pump_for(&mut c, 320);
+    (*h.focus_reads.borrow() - before, brain.state())
+}
+
+#[test]
+fn focus_events_skip_reads_while_nothing_changes() {
+    let (polled, report) = focus_reads_while_settling(None);
+    assert!(polled >= 4, "polled every 40 ms: {polled}");
+    assert!(report["ax_focus"]["settled_ms"].as_u64().unwrap() >= 200, "{report}");
+    let quiet = std::rc::Rc::new(std::cell::Cell::new(Some(7)));
+    let (reads, report) = focus_reads_while_settling(Some(quiet));
+    assert_eq!(reads, 2, "the first read and the concluding one");
+    assert!(report["ax_focus"]["settled_ms"].as_u64().unwrap() >= 200, "{report}");
+    assert_eq!(report["ax_focus"]["title"], json!("Untitled - Notepad"));
+}
+
+#[test]
+fn a_focus_event_reads_the_new_focus_and_restarts_settling() {
+    let (mut c, mut brain, h) = session(Mode::DryRun, true);
+    let count = std::rc::Rc::new(std::cell::Cell::new(Some(0u64)));
+    let shared = count.clone();
+    c.set_focus_events(Box::new(move || shared.get()));
+    *h.foreground.borrow_mut() = Some(APP);
+    *h.focus.borrow_mut() = focus(APP.pid, "document", "Untitled - Notepad");
+    assert!(c.capture_once().unwrap());
+    pump_for(&mut c, 50);
+    brain.state();
+    command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c_000000000001", "line": "press tab", "frame_seq": 1, "mode": "dry-run"}]),
+    );
+    pump_for(&mut c, 120);
+    *h.focus.borrow_mut() = focus(APP.pid, "field", "Search");
+    count.set(Some(1)); // the OS said focus moved
+    let t = Instant::now();
+    pump_for(&mut c, 60);
+    assert!(!sent_state(&mut brain), "the new focus has not settled yet");
+    pump_for(&mut c, 260);
+    let report = brain.state();
+    assert_eq!(report["ax_focus"]["title"], json!("Search"));
+    assert!(report["ax_focus"]["settled_ms"].as_u64().unwrap() >= 200, "{report}");
+    assert!(t.elapsed() >= Duration::from_millis(200));
+}
+
+#[test]
+fn losing_the_focus_events_falls_back_to_polling() {
+    let gone = std::rc::Rc::new(std::cell::Cell::new(None));
+    let (reads, report) = focus_reads_while_settling(Some(gone));
+    assert!(reads >= 4, "polled: {reads}");
+    assert!(report["ax_focus"]["settled_ms"].as_u64().unwrap() >= 200, "{report}");
+}
+
 fn is_state(text: &str) -> bool {
     serde_json::from_str::<Value>(text).unwrap()["type"] == "client.state"
 }

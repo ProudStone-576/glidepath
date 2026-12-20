@@ -27,6 +27,31 @@ pub const WM_XBUTTONDOWN: u32 = 0x020B;
 pub const WM_XBUTTONUP: u32 = 0x020C;
 pub const WM_MOUSEHWHEEL: u32 = 0x020E;
 pub const VK_ESCAPE: u32 = 0x1B;
+pub const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
+pub const EVENT_OBJECT_FOCUS: u32 = 0x8005;
+pub const EVENT_OBJECT_STATECHANGE: u32 = 0x800A;
+pub const EVENT_OBJECT_NAMECHANGE: u32 = 0x800C;
+
+/// The WinEvents the monitor listens to for keyboard focus. Location and
+/// value changes are left out: they fire constantly and never move focus.
+pub const FOCUS_WINEVENTS: [u32; 4] = [
+    EVENT_SYSTEM_FOREGROUND,
+    EVENT_OBJECT_FOCUS,
+    EVENT_OBJECT_STATECHANGE,
+    EVENT_OBJECT_NAMECHANGE,
+];
+
+/// Whether a WinEvent may have changed what the session reports as focus
+/// (role, title, editable). A new foreground window or focused object
+/// always may; a name or state change only in the foreground app, since
+/// focus is read there (a clock or download elsewhere never counts).
+pub fn focus_may_move(event: u32, in_foreground_app: bool) -> bool {
+    match event {
+        EVENT_SYSTEM_FOREGROUND | EVENT_OBJECT_FOCUS => true,
+        EVENT_OBJECT_STATECHANGE | EVENT_OBJECT_NAMECHANGE => in_foreground_app,
+        _ => false,
+    }
+}
 
 /// What a GetMessageW return value means for a message loop: a message to
 /// dispatch (non-zero), WM_QUIT (0), or an error (-1). Treating -1 as a
@@ -118,6 +143,20 @@ mod tests {
         assert_eq!(a.observe(ours(0.0), true), Decision::Ignore);
         assert_eq!(a.observe(ours(0.1), true), Decision::Ignore);
         assert!(!a.kill.stopped());
+    }
+
+    #[test]
+    fn focus_winevents_count_only_what_can_move_the_reported_focus() {
+        assert!(focus_may_move(EVENT_SYSTEM_FOREGROUND, false));
+        assert!(focus_may_move(EVENT_OBJECT_FOCUS, false));
+        assert!(focus_may_move(EVENT_OBJECT_NAMECHANGE, true));
+        assert!(focus_may_move(EVENT_OBJECT_STATECHANGE, true));
+        assert!(!focus_may_move(EVENT_OBJECT_NAMECHANGE, false), "another app's clock");
+        assert!(!focus_may_move(EVENT_OBJECT_STATECHANGE, false));
+        assert!(!focus_may_move(0x800B, true), "location changes never count");
+        for e in FOCUS_WINEVENTS {
+            assert!(focus_may_move(e, true));
+        }
     }
 
     #[test]

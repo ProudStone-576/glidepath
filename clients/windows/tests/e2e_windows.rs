@@ -330,6 +330,21 @@ fn full_screen_capture_sends_the_primary_display() {
 }
 
 #[test]
+fn a_new_window_taking_focus_moves_the_focus_event_count() {
+    if !enabled() {
+        return;
+    }
+    let _monitor = win::monitor::Monitor::start().unwrap();
+    let before = win::monitor::focus_event_count().expect("the focus WinEvent hooks are installed");
+    let _fx = fixture();
+    let until = Instant::now() + Duration::from_secs(3);
+    while win::monitor::focus_event_count().unwrap() == before {
+        assert!(Instant::now() < until, "no focus WinEvent when the fixture took focus");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
 fn the_hooks_see_the_users_escape_twice_and_ignore_the_agents() {
     if !enabled() {
         return;

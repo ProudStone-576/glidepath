@@ -66,7 +66,7 @@ Glidepath.exe (C# WPF)  ──spawns──▶  brain (Python: planner, instant e
 | Interruption (Esc twice, user input) | Implemented, client NACKs queued lines | `clients/core/src/session.rs` takeover handling |
 | Companion overlay, pointer flight, highlights | Partial: companion window in the redesign (not merged); ink and highlights exist on macOS only | `clients/windows/desktop/Companion.cs` (uncommitted redesign) |
 | Multi-monitor, DPI | Implemented (per-display capture, DPI-aware mapping), not benchmarked | `clients/windows/src/win/capture.rs`, `monitor.rs` |
-| Continuous world state from Windows events | Missing: the client polls windows and focus; no WinEvent hooks | — |
+| Continuous world state from Windows events | Partial: focus WinEvents (foreground, focus, and name/state changes in the front app) gate the focus read after commands; the window list is still polled, and the brain keeps no revisioned model | `win/monitor.rs`, `session.rs: FocusEvents` |
 | Application skills (Excel, Word, Outlook APIs) | Missing | — |
 | MCP execution layer | Verified: tools list over stdio, Claude Desktop connected | 17 Dec |
 | Prompt-injection hardening | Implemented: screen text, element names and app state go to models marked untrusted | `src/glidepath/brain/loop.py`, `src/glidepath/server/session.py` |
@@ -142,8 +142,16 @@ of ticks. Moving it to `perf_counter` touches every timestamp producer,
    **App identity done (20 Dec, user-approved):** whole-screen sessions name
    the front app by its image (`privacy::frontmost_for_wire`), never the
    client's own; Private sessions still never name another app. Offline
-   99 → 100/100, 2.40 → 2.27 model calls per verified task. Open: WinEvent
-   hooks.
+   99 → 100/100, 2.40 → 2.27 model calls per verified task. **Focus
+   WinEvents (20 Dec):** out-of-context hooks on the input monitor's thread
+   count events that may move focus; while the count stands still the
+   session skips the UI Automation focus read it made every 40 ms after
+   commands, and the read that concludes "settled" is still a real one.
+   Fake session: 6 → 2 focus reads per settled batch (5 of 5 runs). Hooks
+   missing or lost: polling as before. Not run on the real desktop yet (the
+   gated e2e test spawns a window that takes focus); the cost of one real
+   UIA focus read is not measured. Open: windows created, moved or closed
+   still polled; a revisioned desktop model in the brain.
 6. **Model routing (investigated 19 Dec, not built).** From the session
    traces of the 19 Dec runs (Gemini 3.5 Flash-Lite): a planner turn's time
    to first command is 1.8 s p50 / 2.2 s p90 (109 turns), 2.7 turns per run;
