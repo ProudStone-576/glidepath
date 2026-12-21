@@ -13,6 +13,8 @@
                whether a screen read saw it
     evidence   the last outcome check's detail, when there was one
     turns, steps
+    local      true for an instant command (src/glidepath/instant.py): it
+               ran from the user's words with no model call
 
 It holds only goals and the short texts the plan named, and check details
 built from them: never text the agent typed or what the screen showed.
@@ -45,6 +47,11 @@ def verdict(result, brain) -> str:
     if p is not None and not blind and p >= threshold:
         return "verified"
     return "unchecked"
+
+
+def instant(steps: int) -> dict:
+    """An instant command that ran every line: nothing on screen was checked."""
+    return {"verdict": "unchecked", "checks": [], "turns": 0, "steps": int(steps), "local": True}
 
 
 def build(result, brain) -> dict:

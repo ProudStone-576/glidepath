@@ -10,6 +10,7 @@ using System.Collections.Generic;
 sealed class Request {
     public string Model, Key, Mode, Target, Text, Transcriber;
     public int ProcessId;
+    public List<object> Routines;
 }
 
 // One request: a desktop host process connected to a running brain. Stop ends
@@ -72,7 +73,8 @@ sealed class Session : IDisposable {
         pipe = process.StandardInput.BaseStream;
         var diagnostics = process.StandardError.ReadToEndAsync();
         var hello = new { mode, model, target, pid = request.ProcessId, demo, live = request.Text == null,
-            url = brain.Url, owner = mode == "drive" ? brain.Owner : null };
+            url = brain.Url, owner = mode == "drive" ? brain.Owner : null,
+            routines = request.Routines ?? new List<object>() };
         await Write(Encoding.UTF8.GetBytes(json.Serialize(hello)));
         await Read(process.StandardOutput, request.Text);
         stop.Token.ThrowIfCancellationRequested();

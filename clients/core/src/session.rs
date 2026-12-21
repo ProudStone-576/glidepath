@@ -41,6 +41,10 @@ pub struct ClientConfig {
     /// Processes whose windows are never read or picked as frontmost (the
     /// client's own panel and overlay).
     pub skip_pids: Vec<u32>,
+    /// Routines the user saved (protocol `routines.set` rows: name and plan).
+    /// Some, even empty, offers the `routines` capability: the brain then
+    /// replays "run <name>" and offers a candidate after a verified task.
+    pub routines: Option<Vec<Value>>,
 }
 
 impl ClientConfig {
@@ -54,6 +58,7 @@ impl ClientConfig {
             platform: platform_of(client_name).map(str::to_string),
             screen_elements: false,
             skip_pids: Vec::new(),
+            routines: None,
         }
     }
 }
@@ -286,6 +291,9 @@ impl<T: Transport> Client<T> {
             // Tables for the bound app, or for the frontmost app on the whole screen.
             capabilities.push(CAPABILITIES[1].to_string());
         }
+        if self.cfg.routines.is_some() {
+            capabilities.push("routines".to_string());
+        }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
         if self.cfg.platform.as_deref() == Some("windows")
@@ -319,6 +327,12 @@ impl<T: Transport> Client<T> {
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
             if let Some(BrainEvent::SessionCreated(c)) = self.pump(deadline - Instant::now())? {
+                if c.routines
+                    && let Some(rows) = self.cfg.routines.clone()
+                {
+                    // Only after the brain says it takes them; never starts a task.
+                    self.send(ev::ROUTINES_SET, &json!({ "routines": rows }))?;
+                }
                 return Ok(c);
             }
         }

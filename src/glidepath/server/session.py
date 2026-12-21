@@ -740,7 +740,12 @@ class Session:
             case "routines.set":
                 if "routines" not in self.capabilities:
                     raise ValueError("routines unavailable")
-                self.routines = routines.catalog(d)
+                try:
+                    self.routines = routines.catalog(d)
+                except ValueError as exc:
+                    # The whole list is refused; the earlier one stays. Its own
+                    # code, so the client keeps the session and says so.
+                    await self.emit("error", code="routines_invalid", message=f"Saved routines not loaded: {exc}")
             case "memory.set":
                 text = d.get("text")
                 if not isinstance(text, str) or len(text) > MAX_MEMORY_CHARS:
@@ -1228,6 +1233,7 @@ class Session:
                     await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
             else:
                 status = "done"
+                self._receipts[t.id] = receipt.instant(len(b.timings))
         except AgentActing as exc:
             self.stopped.add(t.id)
             self.tasks.note(str(exc), t.id)
@@ -1253,7 +1259,7 @@ class Session:
                 self._log_instant(intent.kind, status, b.timings if b else ())
         self.tasks.done(t.id)
         self.current = None
-        await self.publish_tasks()
+        await self.publish_tasks(t.id)
         await self.label("Listening")
 
     async def _planner_after_instant(self, t, note, user):

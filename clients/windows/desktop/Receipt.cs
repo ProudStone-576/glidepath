@@ -16,7 +16,8 @@ static class ReceiptText {
 
     public static List<string> Lines(Dictionary<string,object> receipt) {
         var lines = new List<string>();
-        lines.Add(Header(Text(receipt, "verdict")));
+        bool local = receipt.ContainsKey("local") && receipt["local"] is bool && (bool)receipt["local"];
+        lines.Add(local ? "⚡  Ran locally: no AI call" : Header(Text(receipt, "verdict")));
         var checks = receipt.ContainsKey("checks") ? receipt["checks"] as IList : null;
         if (checks != null) {
             foreach (var item in checks) {
@@ -32,7 +33,7 @@ static class ReceiptText {
         }
         string evidence = Text(receipt, "evidence");
         if (evidence.Length > 0) lines.Add("    " + evidence);
-        lines.Add("    " + Number(receipt, "steps") + " steps, " + Number(receipt, "turns") + " model turns");
+        lines.Add("    " + Number(receipt, "steps") + " steps" + (local ? "" : ", " + Number(receipt, "turns") + " model turns"));
         return lines;
     }
 

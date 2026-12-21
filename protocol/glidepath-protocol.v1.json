@@ -514,6 +514,7 @@
           "type": "object", "required": ["goal", "shows", "seen"], "additionalProperties": false,
           "properties": {"goal": {"type": "string", "maxLength": 120}, "shows": {"type": "array", "items": {"type": "string", "maxLength": 120}}, "seen": {"type": "boolean"}}}},
         "evidence": {"type": "string", "maxLength": 120},
+        "local": {"type": "boolean", "description": "An instant command: it ran from the user's words with no model call."},
         "turns": {"type": "integer", "minimum": 0},
         "steps": {"type": "integer", "minimum": 0}
       },

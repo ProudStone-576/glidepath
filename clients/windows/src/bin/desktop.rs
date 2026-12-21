@@ -87,6 +87,8 @@ mod host {
     fn setup(config: &Value, stop: Arc<AtomicBool>) -> Result<Client<WsTransport>, String> {
         let mut cfg = ClientConfig::new(CLIENT_NAME);
         cfg.mode = config["mode"].as_str().and_then(Mode::parse).ok_or("Invalid mode")?;
+        // The user's saved routines (the panel's settings); the brain checks each.
+        cfg.routines = config["routines"].as_array().cloned();
         let demo = config["demo"] == true;
         let name = config["target"].as_str();
         if demo && cfg.mode != Mode::DryRun {
@@ -187,6 +189,8 @@ mod host {
             BrainEvent::Label(label) => emit(json!({"state":label.label})),
             BrainEvent::Say(s) => emit(json!({"say":s.text})),
             BrainEvent::Error(e) if live && e.code.starts_with("audio") => emit(json!({"warning":e.message})),
+            // A saved routine list the brain refused: none of it is loaded; the task goes on.
+            BrainEvent::Error(e) if e.code == "routines_invalid" => emit(json!({"warning":e.message})),
             // The model said done and the screen did not show it: an honest
             // end of the task, not a failure of this host.
             BrainEvent::Error(e) if e.code == "unverified" => {

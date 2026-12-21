@@ -1204,6 +1204,45 @@ fn the_slow_page_fallback_never_clicks_something_else() {
     assert!(h.posted.borrow().is_empty(), "nothing was clicked");
 }
 
+#[test]
+fn saved_routines_go_to_a_brain_that_takes_them_and_never_otherwise() {
+    let start = |routines: Option<Vec<Value>>, brain_takes: bool| {
+        let (client_end, brain_end) = mem_pair();
+        let mut brain = Brain(brain_end);
+        brain.say(
+            "session.created",
+            json!({"session": "s_1", "brain": "glidepath/0.2", "routines": brain_takes}),
+        );
+        let mut cfg = ClientConfig::new("glidepath-windows/0.1");
+        cfg.routines = routines;
+        let mut c = Client::new(cfg, client_end, fakes::backends(None).0);
+        c.start(Duration::from_secs(1)).unwrap();
+        let create = brain.expect("session.create");
+        let offered = create["capabilities"].as_array().unwrap().contains(&json!("routines"));
+        let mut sent = Vec::new();
+        while let Ok(Some(m)) = brain.0.recv(Duration::from_millis(50)) {
+            if let glidepath_client_core::transport::Incoming::Text(t) = m {
+                sent.push(serde_json::from_str::<Value>(&t).unwrap());
+            }
+        }
+        (offered, sent)
+    };
+    let row = json!({"name": "open mail", "plan": {"request": "open mail", "target": "Mail", "steps": [{"action": "press", "role": "button", "label": "Inbox"}]}});
+    let (offered, sent) = start(Some(vec![row.clone()]), true);
+    assert!(offered);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0]["type"], json!("routines.set"));
+    assert_eq!(sent[0]["data"]["routines"], json!([row]));
+    // An empty list still offers the capability (a candidate can be saved).
+    let (offered, sent) = start(Some(vec![]), true);
+    assert!(offered && sent[0]["data"]["routines"] == json!([]));
+    // A brain that does not take them gets nothing; no list offers nothing.
+    let (offered, sent) = start(Some(vec![row]), false);
+    assert!(offered && sent.is_empty());
+    let (offered, sent) = start(None, true);
+    assert!(!offered && sent.is_empty());
+}
+
 fn is_state(text: &str) -> bool {
     serde_json::from_str::<Value>(text).unwrap()["type"] == "client.state"
 }

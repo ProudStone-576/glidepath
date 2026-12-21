@@ -35,6 +35,28 @@ The installer puts in the app, the Windows clients and a private Python runtime 
 | **Easy for everyone** | A welcome guide on first launch, one-click example requests, plain-language settings with a "Where do I get a key?" link, and a microphone test that tells you exactly what is wrong (muted, too quiet, or not understood). |
 | **Fits Windows** | Light and dark theme that follows Windows, a tray menu with Stop, a notification when a hidden request finishes, one instance. |
 
+## What's different
+
+Three things most screen agents don't do:
+
+**Proof of done.** Agents say "done" when the model thinks it's done. Glidepath plans what the screen should show when each step is finished (a page address, a dialog title, a word in a field), reads the screen to check, and ends every task with a receipt:
+
+```
+✓  Confirmed on screen
+    ✓ open YouTube search  (“search_query” seen)
+    ✓ play the first video  (“youtube.com/watch” seen)
+    all checks hold
+    3 steps, 2 model turns
+```
+
+If the model says done and the screen doesn't show it, the status is **Not confirmed** (amber) with the check that failed, not a green tick. A done sent before any screen read could show the result is sent back to the model once. The receipt holds only the planned check texts, never what you typed or what the screen showed, and stays on your PC.
+
+**Teach once, replay free.** In **One app** mode, a task confirmed on screen can be saved with **Save as routine**. Type `run <its name>` later and Glidepath replays the steps from the app's controls with no model call: no AI cost, and no waiting for a model. A routine stores named buttons and the search words from your request, never typed text, passwords or message contents. Every replayed step still goes through the safety gate and still asks before anything consequential, so a routine is never standing permission. If the app has changed, the replay hands off to the model to finish the request.
+
+**Instant local commands.** Simple requests run right away with no model: `open notepad`, `open chrome`, `dark mode on` (in Take over mode), and `scroll down 2 pages`, `next tab`, `go back`, `zoom in`, `press ctrl+s`, `type hello` in any acting mode. The log says **⚡ Ran locally: no AI call**. They go through the same safety gate as the model's steps. Anything more complex goes to the model as usual.
+
+Status: all three are implemented and covered by unit, protocol and app self-tests. They have not yet been benchmarked against other agents on a real desktop, so no comparison is claimed.
+
 ## Keyboard
 
 | Keys | Action |

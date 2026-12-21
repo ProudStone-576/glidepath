@@ -269,13 +269,15 @@ def test_bad_registration_is_atomic_and_no_client_can_upload_command_lines(tmp_p
         async with app(tmp_path, monkeypatch) as client:
             await client.register()
             good = dict(name="other", plan=send_plan())
-            with pytest.raises(ValueError):
-                await client.receive("routines.set", routines=[good, dict(good, name=" OTHER ")])
+            await client.receive("routines.set", routines=[good, dict(good, name=" OTHER ")])
             bad = dict(name="bad", plan=send_plan())
             bad["plan"]["steps"][0]["line"] = "press #3"
             assert errors(envelope("routines.set", {"routines": [bad]}))
-            with pytest.raises(ValueError):
-                await client.session.receive(json.dumps(envelope("routines.set", {"routines": [bad]})))
+            await client.session.receive(json.dumps(envelope("routines.set", {"routines": [bad]})))
+            # Refused whole, with a code of its own: the client keeps the session.
+            refusals = client.data("error")
+            assert [e["code"] for e in refusals] == ["routines_invalid"] * 2
+            assert "duplicate routine name" in refusals[0]["message"]
             assert list(client.session.routines) == ["weekly report"]
             assert not client.commands
 

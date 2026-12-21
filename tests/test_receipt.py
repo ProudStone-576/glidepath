@@ -64,6 +64,12 @@ def test_a_local_command_has_no_checks_and_is_unchecked():
     assert r == {"verdict": "unchecked", "checks": [], "turns": 3, "steps": 5}
 
 
+def test_an_instant_command_is_local_and_validates():
+    r = receipt.instant(2)
+    RECEIPT.validate(r)
+    assert r["local"] and r["turns"] == 0 and r["verdict"] == "unchecked"
+
+
 def test_long_texts_are_clipped():
     b = brain(last=("failed", "x" * 500))
     b.outcomes.subgoals[0].goal = "g" * 500

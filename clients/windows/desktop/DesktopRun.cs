@@ -11,8 +11,9 @@ using System.Windows.Interop;
 using Forms = System.Windows.Forms;
 
 sealed partial class Desktop {
-    string lastStep;
+    string lastStep, routineRequest;
     bool hasDestination, reportedWait;
+    Dictionary<string,object> routineOffer;
     void Receive(Dictionary<string,object> item) {
         if (item.ContainsKey("ready")) {
             answer = "";
@@ -30,6 +31,8 @@ sealed partial class Desktop {
         } else if (item.ContainsKey("receipt")) {
             var receipt = item["receipt"] as Dictionary<string,object>;
             if (receipt != null) foreach (var line in ReceiptText.Lines(receipt)) Append(line);
+        } else if (item.ContainsKey("routine")) {
+            routineOffer = item["routine"] as Dictionary<string,object>;
         } else if (item.ContainsKey("unconfirmed")) {
             unconfirmed = true;
         } else if (item.ContainsKey("say")) {
@@ -198,7 +201,7 @@ sealed partial class Desktop {
             Label("Status", dark.HasValue ? "Finished" : "Launched");
             Label("TaskName", task);
             Label("Time", watch.ElapsedMilliseconds + " ms");
-            Log.Text = message + " No screen capture or AI request was needed.";
+            Log.Text = "⚡  Ran locally: no AI call" + Environment.NewLine + "    " + message + " No screen capture was needed.";
             return true;
         } catch (Exception e) {
             if (!live) Label("Status", "Failed");
@@ -213,6 +216,8 @@ sealed partial class Desktop {
         live = continuous;
         stopped = false;
         unconfirmed = false;
+        routineOffer = null;
+        Get<FrameworkElement>("SaveRoutine").Visibility = Visibility.Collapsed;
         steps = 0;
         reportedWait = false;
         lastStep = null;
@@ -240,7 +245,8 @@ sealed partial class Desktop {
                 CompactDrive(true);
                 await active.Run(new Request {
                     Model = model, Key = KeyBox.Password, Mode = mode, Target = target,
-                    ProcessId = target == null ? 0 : instances[target], Text = live ? null : task, Transcriber = stt
+                    ProcessId = target == null ? 0 : instances[target], Text = live ? null : task, Transcriber = stt,
+                    Routines = settings.RoutineRows()
                 });
                 Label("Status", stopped ? "Stopped" : unconfirmed ? "Not confirmed" : "Finished");
             } catch (OperationCanceledException) { Label("Status", "Stopped"); }
@@ -250,6 +256,11 @@ sealed partial class Desktop {
                 if (mic != null) { mic.Dispose(); mic = null; }
                 if (speech != null) { speech.Dispose(); speech = null; }
                 string end = Get<TextBlock>("Status").Text;
+                if (end == "Finished" && routineOffer != null && !live) {
+                    routineRequest = task;
+                    Get<FrameworkElement>("SaveRoutine").Visibility = Visibility.Visible;
+                    Append("Confirmed on screen. Save it as a routine to replay it later without the AI.");
+                }
                 buddy.Tell(end, end == "Finished" ? answer : end, true);
                 double seconds = clock.Elapsed.TotalSeconds;
                 CompactDrive(false);

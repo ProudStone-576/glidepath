@@ -350,6 +350,9 @@ pub struct AxResult {
 pub struct SessionCreated {
     pub session: String,
     pub brain: String,
+    /// The brain accepts `routines.set` from this client.
+    #[serde(default)]
+    pub routines: bool,
     #[serde(default)]
     pub provider: Option<String>,
     #[serde(default)]

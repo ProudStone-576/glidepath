@@ -145,7 +145,19 @@ sealed partial class Desktop {
                 { "unknown vendor has no key", back.Key("gemini") == "" },
                 { "vendor parsing", Settings.Vendor("ollama:qwen3-vl:8b") == "ollama" && Settings.Vendor("nothing") == "" },
                 { "receipt lines", ReceiptCheck() },
+                { "routine name", Settings.RoutineName("  open\tmail \n inbox ") == "open mail inbox" &&
+                    Settings.RoutineName(new string('a', 90)).Length == Settings.RoutineNameLimit },
             };
+            var plan = new Dictionary<string,object> { { "request", "search cats" }, { "target", "Chrome" }, { "steps", new object[0] } };
+            for (int i = 0; i < Settings.RoutineLimit + 3; i++) s.SaveRoutine("routine " + i, plan);
+            s.SaveRoutine("ROUTINE 5", plan);
+            s.Save(path);
+            var routines = Settings.Load(path);
+            checks.Add("routines capped, same name replaced", routines.Routines.Count == Settings.RoutineLimit &&
+                routines.Routines[0].Name == "ROUTINE 5" && routines.Routines.Count(r => r.Name.Equals("routine 5", StringComparison.OrdinalIgnoreCase)) == 1);
+            var row = routines.RoutineRows()[0] as Dictionary<string,object>;
+            checks.Add("routine rows for the host", row != null && (string)row["name"] == "ROUTINE 5" &&
+                (string)((Dictionary<string,object>)row["plan"])["target"] == "Chrome");
             File.WriteAllText(path, "{ not json");
             checks.Add("damaged file falls back", Settings.Load(path).Model == "fake:demo");
             back.Keys["openai"] = "AAAA";

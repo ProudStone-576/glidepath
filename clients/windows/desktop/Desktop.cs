@@ -100,6 +100,18 @@ sealed partial class Desktop {
         return spec;
     }
     void Click(string name, Action action) { Get<Button>(name).Click += delegate { action(); }; }
+    void SaveRoutine() {
+        string name = Settings.RoutineName(routineRequest);
+        if (!settings.SaveRoutine(name, routineOffer)) return;
+        Save();
+        Get<FrameworkElement>("SaveRoutine").Visibility = Visibility.Collapsed;
+        object app;
+        string where = routineOffer != null && routineOffer.TryGetValue("target", out app) ? " with One app: " + app : "";
+        routineOffer = null;
+        Append("Saved. Pick" + (where.Length > 0 ? where : " the same app") + " and type \"run " + name +
+            "\" to replay it without the AI. Confirmations still apply.");
+    }
+
     void Label(string name, string text) { Get<TextBlock>(name).Text = text; }
     void Toggle(string name) {
         var item = Get<FrameworkElement>(name);
@@ -146,6 +158,7 @@ sealed partial class Desktop {
         Click("MicTest", TestMicrophone);
         Click("SoundSettings", () => Process.Start(new ProcessStartInfo("ms-settings:sound") { UseShellExecute = true }));
         Click("Copy", () => { if (Log.Text.Length > 0) Clipboard.SetText(Log.Text); });
+        Click("SaveRoutine", SaveRoutine);
         foreach (string next in Modes) {
             Click(ModeButtons[Array.IndexOf(Modes,next)], () => SelectMode(next));
         }

@@ -16,6 +16,15 @@ sealed class HistoryEntry {
     public override string ToString() { return Text; }
 }
 
+// A routine the user saved after a verified run: its name and the brain's plan
+// (named controls and words of the request, never typed text or secrets; the
+// brain checks every plan again). "run <name>" replays it without the model,
+// with the same safety checks and confirmations as any action.
+sealed class SavedRoutine {
+    public string Name { get; set; }
+    public Dictionary<string,object> Plan { get; set; }
+}
+
 // Panel settings in %APPDATA%\Glidepath\settings.json. API keys are encrypted
 // with Windows DPAPI for the current user, so the file alone does not reveal
 // them and another account on the machine cannot decrypt them.
@@ -30,6 +39,9 @@ sealed class Settings {
     public bool Welcomed { get; set; }
     public Dictionary<string,string> Keys { get; set; }
     public List<HistoryEntry> History { get; set; }
+    public List<SavedRoutine> Routines { get; set; }
+    public const int RoutineLimit = 32;  // the brain's routines.set limit
+    public const int RoutineNameLimit = 60;
 
     public Settings() {
         Model = "fake:demo";
@@ -37,6 +49,32 @@ sealed class Settings {
         KeepHistory = true;
         Keys = new Dictionary<string,string>();
         History = new List<HistoryEntry>();
+        Routines = new List<SavedRoutine>();
+    }
+
+    // A name for a request: its words, at most RoutineNameLimit characters.
+    public static string RoutineName(string request) {
+        var name = string.Join(" ", (request ?? "").Split((char[])null, StringSplitOptions.RemoveEmptyEntries));
+        var printable = new StringBuilder();
+        foreach (char c in name) if (!char.IsControl(c)) printable.Append(c);
+        name = printable.ToString();
+        return name.Length <= RoutineNameLimit ? name : name.Substring(0, RoutineNameLimit).TrimEnd();
+    }
+
+    // The same name (any case) replaces the old routine; the newest is first.
+    public bool SaveRoutine(string name, Dictionary<string,object> plan) {
+        if (string.IsNullOrEmpty(name) || plan == null) return false;
+        Routines.RemoveAll(r => string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase));
+        Routines.Insert(0, new SavedRoutine { Name = name, Plan = plan });
+        if (Routines.Count > RoutineLimit) Routines.RemoveRange(RoutineLimit, Routines.Count - RoutineLimit);
+        return true;
+    }
+
+    // Rows for the host's hello, as routines.set takes them.
+    public List<object> RoutineRows() {
+        var rows = new List<object>();
+        foreach (var r in Routines) if (r.Plan != null) rows.Add(new Dictionary<string,object> { { "name", r.Name }, { "plan", r.Plan } });
+        return rows;
     }
 
     public static string DefaultPath {
@@ -52,6 +90,7 @@ sealed class Settings {
             if (loaded == null) return new Settings();
             if (loaded.Keys == null) loaded.Keys = new Dictionary<string,string>();
             if (loaded.History == null) loaded.History = new List<HistoryEntry>();
+            if (loaded.Routines == null) loaded.Routines = new List<SavedRoutine>();
             if (string.IsNullOrEmpty(loaded.Model)) loaded.Model = "fake:demo";
             if (string.IsNullOrEmpty(loaded.Mode)) loaded.Mode = "dry-run";
             return loaded;

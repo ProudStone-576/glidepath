@@ -409,6 +409,8 @@ def test_instant_runs_through_gate_and_mode(monkeypatch):
             await ack(ws, c)
             done = await until(ws, "task.updated", state="done")
             assert done["title"] == "next tab"
+            # Proof of done says it ran locally, with no model call.
+            assert done["receipt"] == {"verdict": "unchecked", "checks": [], "turns": 0, "steps": 1, "local": True}
             await asyncio.wait_for(s.job, 1)
 
             # The gate's rules apply: dangerous text is denied, nothing is sent.
