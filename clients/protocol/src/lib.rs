@@ -482,6 +482,9 @@ pub struct LiveActivity {
 pub struct ErrorEvent {
     pub code: String,
     pub message: String,
+    /// What a task that ended without done rests on (protocol `Receipt`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<Value>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -496,6 +499,12 @@ pub struct TaskUpdated {
     pub task_id: Value,
     pub state: String,
     pub title: String,
+    /// Proof of done on a finished task's final update (protocol `Receipt`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<Value>,
+    /// A routine the user may review and save (protocol `RoutinePlan`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine: Option<Value>,
 }
 
 /// A decoded brain event. Events this skeleton does not act on stay `Other`.

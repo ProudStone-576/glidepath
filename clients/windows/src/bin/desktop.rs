@@ -187,8 +187,29 @@ mod host {
             BrainEvent::Label(label) => emit(json!({"state":label.label})),
             BrainEvent::Say(s) => emit(json!({"say":s.text})),
             BrainEvent::Error(e) if live && e.code.starts_with("audio") => emit(json!({"warning":e.message})),
-            BrainEvent::Error(e) => return Err(e.message),
+            // The model said done and the screen did not show it: an honest
+            // end of the task, not a failure of this host.
+            BrainEvent::Error(e) if e.code == "unverified" => {
+                if let Some(r) = e.receipt {
+                    emit(json!({ "receipt": r }));
+                }
+                emit(json!({"unconfirmed": e.message}));
+                emit(json!({"state": if live { "Listening" } else { "Not confirmed" }}));
+                return Ok(!live);
+            }
+            BrainEvent::Error(e) => {
+                if let Some(r) = e.receipt {
+                    emit(json!({ "receipt": r }));
+                }
+                return Err(e.message);
+            }
             BrainEvent::TaskUpdated(t) if t.state == "done" => {
+                if let Some(r) = t.receipt {
+                    emit(json!({ "receipt": r }));
+                }
+                if let Some(r) = t.routine {
+                    emit(json!({ "routine": r }));
+                }
                 emit(json!({"state": if live { "Listening" } else { "Finished" }}));
                 return Ok(!live);
             }

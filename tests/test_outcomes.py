@@ -237,6 +237,11 @@ def test_a_done_the_screen_shows_is_verified(monkeypatch):
     after = address("https://www.youtube.com/watch?v=abc")
     ran, final, prompts = asyncio.run(replay(monkeypatch, turns, after_first=after))
     assert final["state"] == "done" and len(prompts) == 1
+    # Proof of done goes to the app with the final update.
+    assert final["receipt"]["verdict"] == "verified"
+    assert final["receipt"]["checks"] == [
+        {"goal": "play the first video", "shows": ["youtube.com/watch"], "seen": True}
+    ]
 
 
 def test_turns_without_progress_name_what_was_tried_then_end(monkeypatch):

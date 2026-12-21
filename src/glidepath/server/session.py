@@ -42,6 +42,7 @@ from ..elements import ElementStore
 from ..types import Frame
 from .dispatch import FAILED_STOP, DryRunOnly, NotATextField, MissingKey, SessionBrain, WireGate, WireSink, scripted
 from . import routines
+from .. import receipt
 
 HEADER = struct.Struct(">BdI")
 ACTION_TIMES_KEPT = 200
@@ -332,6 +333,7 @@ class Session:
         self.memory = ""
         self.user_tasks = set()  # task ids the user started in the app (origin "user")
         self.routines = {}  # supplied by this client only, never read from another session
+        self._receipts: dict = {}  # task id -> proof of done, sent with its final update
         self.displays = {}  # display id -> session.create display info (origin, size in points)
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
         self.request_pointer = None  # {x, y} global points sent with the current request
@@ -831,12 +833,15 @@ class Session:
             for t in self.tasks.list():
                 version = (t.status, t.id in self.stopped, t.id in self.user_tasks)
                 routine = t.id == completed and candidate is not None
-                if not routine and self._published_tasks.get(t.id) == version:
+                proof = self._receipts.pop(t.id, None) if t.id == completed else None
+                if not routine and proof is None and self._published_tasks.get(t.id) == version:
                     continue
                 data = self.describe(t)
                 if routine and data["state"] == "done":
                     # Always sent, even when "done" already went out without it.
                     data["routine"] = candidate.payload()
+                if proof is not None and data["state"] == "done":
+                    data["receipt"] = proof
                 await self.emit("task.updated", **data)
                 self._published_tasks[t.id] = version
 
@@ -1085,7 +1090,10 @@ class Session:
                 self.remember(t, outcome)
             # "asked": the model put a question to the user (spoken as a say
             # line); the user answers with a new request. Not a failure.
+            proof = None if b.cfg.guide else receipt.build(result, b)
             if result.status in ("done", "asked"):
+                if proof is not None:
+                    self._receipts[t.id] = proof
                 self.tasks.note(result.summary or result.status, t.id)
                 if getattr(b, "recording", None) is not None and verified_enough(result):
                     candidate = b.recording.candidate(result.status)
@@ -1094,7 +1102,8 @@ class Session:
                 self.tasks.note(failure_note(result, message), t.id)
                 self.stopped.add(t.id)
                 log(f"task {t.id} {result.status}: {message}")
-                await self.emit("error", code=result.status, message=message)
+                extra = {"receipt": proof} if proof is not None else {}
+                await self.emit("error", code=result.status, message=message, **extra)
         except TimeoutError:
             message = "Task exceeded its time limit"
             self.stopped.add(t.id)

@@ -1,0 +1,46 @@
+﻿using System.Collections;
+using System.Collections.Generic;
+
+// Proof of done (src/glidepath/receipt.py) as lines for the panel log: the
+// verdict, each planned check with whether the screen showed it, and the last
+// check's detail. The brain sends only goals and texts its check plan named.
+static class ReceiptText {
+    public static string Header(string verdict) {
+        switch (verdict) {
+            case "verified": return "✓  Confirmed on screen";
+            case "unchecked": return "✓  Done (nothing on screen could confirm it)";
+            case "unconfirmed": return "?  Not confirmed: the screen did not show it";
+            default: return "×  Not finished";
+        }
+    }
+
+    public static List<string> Lines(Dictionary<string,object> receipt) {
+        var lines = new List<string>();
+        lines.Add(Header(Text(receipt, "verdict")));
+        var checks = receipt.ContainsKey("checks") ? receipt["checks"] as IList : null;
+        if (checks != null) {
+            foreach (var item in checks) {
+                var check = item as Dictionary<string,object>;
+                if (check == null) continue;
+                bool seen = check.ContainsKey("seen") && check["seen"] is bool && (bool)check["seen"];
+                var shown = new List<string>();
+                var shows = check.ContainsKey("shows") ? check["shows"] as IList : null;
+                if (shows != null) foreach (var s in shows) shown.Add("“" + s + "”");
+                lines.Add("    " + (seen ? "✓ " : "· ") + Text(check, "goal") +
+                    (shown.Count > 0 ? "  (" + string.Join(", ", shown) + (seen ? " seen)" : " not seen)") : ""));
+            }
+        }
+        string evidence = Text(receipt, "evidence");
+        if (evidence.Length > 0) lines.Add("    " + evidence);
+        lines.Add("    " + Number(receipt, "steps") + " steps, " + Number(receipt, "turns") + " model turns");
+        return lines;
+    }
+
+    static string Text(Dictionary<string,object> d, string key) {
+        return d.ContainsKey(key) && d[key] != null ? d[key].ToString() : "";
+    }
+
+    static int Number(Dictionary<string,object> d, string key) {
+        return d.ContainsKey(key) && d[key] is int ? (int)d[key] : 0;
+    }
+}

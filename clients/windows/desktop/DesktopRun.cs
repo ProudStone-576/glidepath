@@ -27,6 +27,11 @@ sealed partial class Desktop {
             steps++;
             buddy.Tell("Working", step);
             Append("›  " + step);
+        } else if (item.ContainsKey("receipt")) {
+            var receipt = item["receipt"] as Dictionary<string,object>;
+            if (receipt != null) foreach (var line in ReceiptText.Lines(receipt)) Append(line);
+        } else if (item.ContainsKey("unconfirmed")) {
+            unconfirmed = true;
         } else if (item.ContainsKey("say")) {
             answer = (string)item["say"];
             Append(answer);
@@ -207,6 +212,7 @@ sealed partial class Desktop {
         if (speech != null || micTest != null || localVoice != null) { Log.Text = "Finish dictation or the microphone test first."; return; }
         live = continuous;
         stopped = false;
+        unconfirmed = false;
         steps = 0;
         reportedWait = false;
         lastStep = null;
@@ -236,7 +242,7 @@ sealed partial class Desktop {
                     Model = model, Key = KeyBox.Password, Mode = mode, Target = target,
                     ProcessId = target == null ? 0 : instances[target], Text = live ? null : task, Transcriber = stt
                 });
-                Label("Status", stopped ? "Stopped" : "Finished");
+                Label("Status", stopped ? "Stopped" : unconfirmed ? "Not confirmed" : "Finished");
             } catch (OperationCanceledException) { Label("Status", "Stopped"); }
             catch (Exception e) { Label("Status", "Failed"); Append(e.Message); }
             finally {
@@ -259,7 +265,8 @@ sealed partial class Desktop {
                 tray.Text = "Glidepath";
                 if (!panel.IsVisible && end != "Stopped")
                     tray.ShowBalloonTip(4000, "Glidepath · " + end, string.IsNullOrEmpty(answer) ? (live ? "Live voice ended." : task) : answer,
-                        end == "Failed" ? Forms.ToolTipIcon.Error : Forms.ToolTipIcon.Info);
+                        end == "Failed" ? Forms.ToolTipIcon.Error :
+                        end == "Not confirmed" ? Forms.ToolTipIcon.Warning : Forms.ToolTipIcon.Info);
                 if (mode == "drive" && !panel.IsVisible) Show();
             }
         }

@@ -113,6 +113,18 @@ sealed partial class Desktop {
         return app.Run();
     }
 
+    // Proof of done as the brain sends it, deserialized like the host's lines.
+    static bool ReceiptCheck() {
+        var json = new System.Web.Script.Serialization.JavaScriptSerializer();
+        var verified = ReceiptText.Lines(json.Deserialize<Dictionary<string,object>>(
+            "{\"verdict\":\"verified\",\"checks\":[{\"goal\":\"play the first video\",\"shows\":[\"youtube.com/watch\"],\"seen\":true}],\"evidence\":\"all checks hold\",\"turns\":2,\"steps\":3}"));
+        var missing = ReceiptText.Lines(json.Deserialize<Dictionary<string,object>>(
+            "{\"verdict\":\"unconfirmed\",\"checks\":[{\"goal\":\"start it at 3:15\",\"shows\":[\"3:15\"],\"seen\":false}],\"turns\":3,\"steps\":4}"));
+        return verified[0].StartsWith("✓  Confirmed") && verified[1].Contains("✓ play the first video") &&
+            verified[1].Contains("seen)") && verified[2].Contains("all checks hold") && verified[3].Contains("3 steps, 2 model turns") &&
+            missing[0].StartsWith("?  Not confirmed") && missing[1].Contains("· start it at 3:15") && missing[1].Contains("not seen)");
+    }
+
     static int SettingsTest() {
         string path = TestSettingsPath();
         try {
@@ -132,6 +144,7 @@ sealed partial class Desktop {
                 { "duplicate moved to top", back.History[0].Text == "TASK 3" && back.History.Count(h => h.Text.Equals("task 3", StringComparison.OrdinalIgnoreCase)) == 1 },
                 { "unknown vendor has no key", back.Key("gemini") == "" },
                 { "vendor parsing", Settings.Vendor("ollama:qwen3-vl:8b") == "ollama" && Settings.Vendor("nothing") == "" },
+                { "receipt lines", ReceiptCheck() },
             };
             File.WriteAllText(path, "{ not json");
             checks.Add("damaged file falls back", Settings.Load(path).Model == "fake:demo");

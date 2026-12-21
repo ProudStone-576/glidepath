@@ -632,6 +632,7 @@ class SessionBrain(Brain):
         self._quiet = 0
         self._commits = 0  # submits that ran in this task (safety/consequence.py)
         self._unread_done_refused = False  # a done refused once for want of a screen read
+        self.last_check: tuple[str, str] | None = None  # the last outcome check on a done: (verdict, detail)
         self._turn_no = 0
         self._turn_cap = self.cfg.max_turns
         self._budget = failures.Budget()
@@ -1043,6 +1044,7 @@ class SessionBrain(Brain):
         if not o.checkable:
             return await self._unchecked(summary, "no checks")
         v = await self._judge(o, DONE_READ_S)
+        self.last_check = (v.kind, v.detail)
         self._log("outcome_check", verdict=v.kind, detail=v.detail, failures=o.failures)
         if (
             v.kind == "inconclusive"
