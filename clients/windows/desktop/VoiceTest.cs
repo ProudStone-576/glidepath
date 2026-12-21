@@ -7,7 +7,13 @@ using System.Threading.Tasks;
 using System.Collections.Generic;
 
 static class VoiceTest {
-    public static string Recognize() {
+    public static async Task<string> Recognize() {
+        if (LocalVoice.Available) {
+            var result = await LocalVoice.Decode(Utterance());
+            if (!result.TrimEnd('.','!','?').Equals("Search the document",StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Unexpected local transcript: " + result);
+            return result;
+        }
         using (var stream = new MemoryStream())
         using (var synth = new SpeechSynthesizer())
         using (var engine = new SpeechRecognitionEngine()) {

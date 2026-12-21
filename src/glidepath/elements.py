@@ -16,6 +16,7 @@ screenshot does not show reaches a model through the table.
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 import unicodedata
 from collections.abc import Iterator
@@ -82,6 +83,25 @@ def _clean_text(v: Any) -> str | None:
 
 def _int(v: Any) -> int | None:
     return v if type(v) is int and -(2**31) <= v < 2**31 else None
+
+
+_BUTTON_REQUEST = re.compile(r"(?:please )?(?:press|click|tap) (?:the )?(?:([\w -]{1,60}) )?button[.!]?", re.IGNORECASE)
+
+
+def requested_button(task: str, table: ElementTable | None) -> int | None:
+    """Resolve only a single explicit, unambiguous press in a complete private table."""
+    match = _BUTTON_REQUEST.fullmatch(task.strip())
+    if not match or not table or table.truncated:
+        return None
+    name = (match[1] or "").casefold()
+    buttons = [
+        (number, el)
+        for number, el in table.elements.items()
+        if element_role(el) == "button" and (not name or element_name(el).casefold() == name)
+    ]
+    if len(buttons) != 1 or buttons[0][1].get("enabled") is False:
+        return None
+    return buttons[0][0]
 
 
 @dataclass

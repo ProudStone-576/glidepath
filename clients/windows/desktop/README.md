@@ -1,12 +1,13 @@
 # Glidepath for Windows x64
 
-Glidepath.exe is the Windows desktop app. It runs on Windows 10 or 11 x64 with .NET Framework 4.8 (built into Windows). Keep `bin` and `brain` beside the executable: `bin\desktop.exe` hosts the Rust capture and input backends, and `brain` holds the private Python planner.
+Extract the full portable ZIP and start `Glidepath.exe` on Windows 10 or 11 x64 with .NET Framework 4.8. Keep `bin`, `brain` and `speech` beside the executable. These hold the desktop host, private Python planner and offline English recognizer.
 
 ## Files
 
 | File | Role |
 |---|---|
-| `Desktop.cs` | Panel, tray, shortcuts, history, self-tests |
+| `Desktop.cs`, `DesktopRun.cs`, `DesktopMicrophone.cs`, `DesktopTests.cs` | Panel, tray, shortcuts, history, input and self-tests |
+| `AppLaunch.cs`, `LocalVoice.cs` | Fixed app launch list and offline Whisper |
 | `Brain.cs` | The planner process, kept warm between requests |
 | `Session.cs` | One request: a desktop host connected to the brain |
 | `Settings.cs` | `%APPDATA%\Glidepath\settings.json`, DPAPI-encrypted keys, history |
@@ -24,15 +25,21 @@ Open Settings with the gear or Ctrl + comma. Pick a preset or type any vendor:mo
 
 The planner starts in the background when you pick a model and stays running while the model, key and voice source stay the same, so later requests skip Python start-up. It sends nothing to any provider until you run a request. It exits with Glidepath.
 
-Real requests share text and screen content with the chosen model, including in Dry-run. Choose an open app for private capture or use the primary screen. Background requires an app and may change its contents. Guide and Dry-run never click or type. Each real request asks for confirmation first. Stop (in the panel or the tray menu) ends the request and keeps the planner warm. Esc twice also stops while the real client is connected, unless an elevated window intercepts input. Requests time out after 180 seconds.
+Preview and Teach me never click or type. One app requires an open target and can change its contents without moving the pointer. Take over can move the pointer and type. Model requests can share your text and screen content with the selected provider, even in Preview. Choose a single app to limit capture. Use Stop in the panel or tray, or Esc twice during an active session. Elevated windows can intercept input.
 
 ## Drive and voice
 
-Choose a real provider and Drive. For a private task, select a visible app and leave its window unobstructed. Drive asks each session for permission to move the pointer and type. A separate native dialog asks before actions the planner flags as risky. Drive hides the panel. A notification appears when the request ends.
+Select a real provider. For local planning, install Ollama and run `ollama pull qwen3-vl:2b`, then select Local · Qwen3 VL 2B. The model is separate from the ZIP. In Take over with Whole screen, try `open chrome`. Simple launches of Chrome, Edge, Firefox, Calculator, Notepad, Paint and Explorer go straight to Windows without asking the planner. This path accepts no arguments.
+
+In Take over with Whole screen, “Turn on dark mode in Windows” and “Switch Windows to light mode” check both Windows and app preferences locally. If needed Glidepath updates both preferences for the current Windows user and reads them back. Applications with their own theme settings may look different.
+
+For a private task, pick a visible app and leave its window unobstructed. Take over asks permission before a desktop control session. A compact panel keeps Stop visible. With Ollama or ChatGPT, a standalone request like “click the Search button” can use an unambiguous control in the selected window directly through the regular safety checks. One app uses accessibility. Take over clicks its center. Check the action log and green ring for feedback.
 
 The companion follows target coordinates, changes state, reacts to the microphone and shows replies. The overlay is click-through and excluded from capture on supported systems.
 
-The microphone button fills one draft. Live voice (Ctrl + L) keeps listening and submitting requests until stopped. Speech in the room can trigger actions, so start with Dry-run. Windows Speech recognizes locally. Whisper uses a configured local whisper.cpp server, and OpenAI sends utterances to OpenAI using OPENAI_API_KEY. Both stream 24 kHz audio in 50 ms packets to the local planner, which transcribes each utterance after a pause. Demo uses Windows Speech only.
+The microphone button fills a draft. Review it and press Enter. Hands-free voice (Ctrl + L) submits each phrase after a pause until stopped. Speech in the room can trigger actions, so try Preview first. The portable build uses offline English Whisper by default. Windows Speech is the fallback without the speech folder. Optional server modes send 24 kHz audio in 50 ms packets to the planner for transcription through a separately configured Whisper server or OpenAI.
+
+To reproduce the portable speech folder, use whisper.cpp b5907 from `https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip` (SHA-256 `ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b`). Copy whisper-cli.exe, whisper.dll and ggml*.dll into speech. Save `https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en-q5_1.bin` as speech/base.en.bin (SHA-256 `4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f`). Include the whisper.cpp and Whisper MIT licenses. The MSI build does not bundle these optional files.
 
 ## Build from the repository root
 
@@ -58,8 +65,10 @@ Build with Python 3.13, a Windows Rust toolchain supporting edition 2024, the .N
 - `--smoke` renders preview.png and runs two demo requests on one warm planner. smoke.txt reports both timings, the steps, companion flights and that history was saved.
 - `--settings-test` checks the DPAPI key round trip, that keys are never stored in plain text, the history limit and de-duplication, and recovery from a damaged file. Report: settings-test.txt.
 - `--voice-test` sends two synthesized spoken turns through the voice pipeline. Report: voice-test.txt.
-- `--recognition-test` feeds synthesized speech to Windows dictation. Report: recognition.txt.
+- `--recognition-test` checks synthesized speech with the bundled recognizer or Windows dictation. Report in recognition.txt.
 
 None of them open the microphone.
+
+The separate hardware harness uses a temporary button window. From this source folder run `./build-hardware-test.ps1 -Runtime <runtime-folder>`, then from that runtime run `.\MicrophoneTest.exe .\GlidepathButton.exe text` for One app or replace `text` with `drive` for a real mouse click after native consent. Only `mic` opens the microphone and asks you to say “Press the button”. The harness verifies both the host command and the input event. A successful result stays visible for 20 seconds. The optional app test `Glidepath.exe --chrome-test` opens Chrome.
 
 For the optional real-input tests, use a dedicated interactive desktop. Set GLIDEPATH_WINDOWS_E2E to 1 and GLIDEPATH_PYTHON to the absolute path of brain/python/python.exe. Run `cargo test --locked --manifest-path clients/Cargo.toml -p glidepath-windows --test e2e_windows -- --test-threads=1 --skip full_screen --skip the_hooks`. These tests move the pointer, type into a fixture, press and release Shift and capture the fixture window.

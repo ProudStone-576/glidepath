@@ -14,6 +14,8 @@ sealed class Companion : Window {
     readonly Geometry drop = Geometry.Parse("M0,0 L17,4 C30,9 24,28 11,23 Q6,22 4,15 Z");
     readonly Point[] trail = new Point[12];
     Point position, target;
+    Point activation;
+    double activatedAt = double.NegativeInfinity;
     Vector speed;
     double last, changed, dismiss = double.PositiveInfinity;
     string status = "Working", message = "";
@@ -52,6 +54,11 @@ sealed class Companion : Window {
         Flights++;
     }
 
+    public void MarkActivation() {
+        activation = target;
+        activatedAt = time.Elapsed.TotalSeconds;
+    }
+
     public void Tell(string state, string text, bool complete = false) {
         status = state;
         message = text ?? "";
@@ -74,6 +81,14 @@ sealed class Companion : Window {
 
     protected override void OnRender(DrawingContext dc) {
         base.OnRender(dc);
+        double phase = (last - activatedAt) / 1.6;
+        if (phase >= 0 && phase < 1) {
+            double radius = 14 + 26 * phase;
+            dc.PushOpacity(1 - phase);
+            dc.DrawEllipse(null, new Pen(Brushes.Black, 6), activation, radius, radius);
+            dc.DrawEllipse(null, new Pen(Brushes.SpringGreen, 3), activation, radius, radius);
+            dc.Pop();
+        }
         var color = status == "Failed" ? Brushes.Crimson : status == "Waiting" ? Brushes.DarkOrange :
             status == "Finished" ? Brushes.SeaGreen : Accent;
         for (int i = 1; i < trail.Length; i++) {

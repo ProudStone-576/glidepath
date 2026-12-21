@@ -17,7 +17,7 @@ sealed class SpeechGate {
             energy += sample * sample;
         }
         double rms = Math.Sqrt(energy * 2 / data.Length);
-        bool speaking = rms >= 380;
+        bool speaking = rms >= 200;
         if (frames == 0 && !speaking) {
             lead.Enqueue(data);
             if (lead.Count > 5) lead.Dequeue();

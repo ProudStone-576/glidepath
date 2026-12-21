@@ -1,6 +1,8 @@
 import asyncio
 from unittest.mock import patch
 
+from brain_host import as_brain_host
+
 from glidepath.act.ax import AXElement
 from glidepath.act.executor import Executor
 from glidepath.act.quartz import DryRunBackend
@@ -8,6 +10,7 @@ from glidepath.brain import Brain, BrainConfig, timing_table
 from glidepath.capture.ring import FrameRing
 from glidepath.clock import SessionClock
 from glidepath.decide.fake import FakeDecider
+from glidepath.elements import ElementTable
 from glidepath.providers.fake import FakeProvider
 from glidepath.safety.gate import SafetyGate
 from glidepath.safety.killswitch import KillSwitch
@@ -36,6 +39,29 @@ def make(script, decider=None, delay=0.0, **cfg):
         printer=lambda msg: None,
     )
     return brain, provider, backend, decider
+
+
+def test_windows_button_route_preserves_mode_and_uses_frame_pixels(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    brain, provider, _, _ = make("", dry_run=False, platform="windows")
+    brain.task = "Press the button"
+    button = dict(role="AXButton", title="Search", x=100, y=20, w=90, h=30)
+    brain.table = ElementTable("t", 1, 320, 120, {1: button})
+    assert brain._button_action(1) is None
+    provider.name = "ollama:qwen3-vl:2b"
+    assert brain._button_action(1) == "click 145 35"
+    provider.name = "chatgpt:default"
+    assert brain._button_action(1) == "click 145 35"
+    assert brain._button_action(2) is None
+    brain.table.elements[2] = dict(button, role="AXTextField", w=80)
+    assert brain._button_action(1) is None
+    brain.cfg.background = True
+    assert brain._button_action(1) == "press #1"
+    brain.cfg.guide = True
+    assert brain._button_action(1) is None
+    brain.cfg.guide = False
+    brain.cfg.dry_run = True
+    assert brain._button_action(1) is None
 
 
 def test_target_decider_sees_the_newest_frame():

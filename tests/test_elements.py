@@ -14,7 +14,7 @@ import pytest
 from glidepath.brain.prompt import build_context, system_prompt
 from glidepath.commands import Command, LineParser, Rejected, describe_command, parse_line
 from glidepath.config import Config
-from glidepath.elements import ElementStore, ElementTable, parse_table
+from glidepath.elements import ElementStore, ElementTable, parse_table, requested_button
 from glidepath.providers.fake import FakeProvider
 from glidepath.safety.gate import SafetyGate
 from glidepath.server import Hub
@@ -47,6 +47,21 @@ def payload(*els, table="t1", seq=17, size=(W, H)):
 
 def table(*els, **kw):
     return parse_table(payload(*els, **kw))
+
+
+def test_only_resolve_unambiguous_button_requests():
+    assert requested_button("Press the button.", table(FIELD, SEARCH)) == 2
+    assert requested_button("please click the SEARCH button", table(SEND, SEARCH)) == 2
+    assert requested_button("Press the button", None) is None
+    assert requested_button("Press the button", table(FIELD)) is None
+    assert requested_button("Press the button", table(SEARCH, SEND)) is None
+    assert requested_button("Press the button", table(dict(SEARCH, enabled=False))) is None
+    assert requested_button("Tap Search button", table(SEARCH, dict(SEARCH, n=5))) is None
+    partial = table(SEARCH)
+    partial.truncated = True
+    assert requested_button("Press the button", partial) is None
+    for task in ("Press the button twice", "Don't press the button", "Press Sea button", "Click and send"):
+        assert requested_button(task, table(SEARCH)) is None
 
 
 def test_live_and_planner_wait_on_the_same_store():

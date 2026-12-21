@@ -30,6 +30,7 @@ from ..commands import (
     MAX_STROKES_PER_TURN,
     MUTATING,
     NORM1000,
+    PIXELS,
     Command,
     LineParser,
     Rejected,
@@ -51,6 +52,7 @@ from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
+from ..elements import requested_button
 from .prompt import build_context, system_prompt
 from .stream_guard import StreamGuard
 
@@ -669,6 +671,26 @@ class Brain:
         if line not in self.feedback:
             self.feedback.append(line)
 
+    def _button_action(self, turn: int) -> str | None:
+        if turn != 1 or self.cfg.dry_run or self.cfg.guide or self._planned_held:
+            return None
+        if resolve_platform(self.cfg.platform) != "windows" or not self.provider.name.startswith(
+            ("ollama:", "chatgpt:")
+        ):
+            return None
+        table = self.table
+        number = requested_button(self.task, table)
+        if number is None or table is None:
+            return None
+        if self.cfg.background:
+            return f"press #{number}"
+        button = table.elements[number]
+        x = button["x"] + button["w"] // 2
+        y = button["y"] + button["h"] // 2
+        if self._hit(x, y) is not button:
+            return None
+        return f"click {x} {y}"
+
     def _hit(self, x: int, y: int) -> dict | None:
         """The smallest element of this turn's table under a point, or None."""
         table = self.table
@@ -808,15 +830,15 @@ class Brain:
         try:
             async with asyncio.timeout(LET_GO_TIMEOUT_S):
                 await self._let_go_before_exit(why)
-        except BaseException:
-            pass  # best effort; held input is released after this either way
+        except (Exception, asyncio.CancelledError) as exc:
+            self._log("pointer_restore_failed", error=type(exc).__name__)
         if self._moving_back:
             self._moving_back = False
             try:
                 async with asyncio.timeout(1):
                     await self._release_after_stalled_move()
-            except BaseException:
-                pass
+            except (Exception, asyncio.CancelledError) as exc:
+                self._log("pointer_release_failed", error=type(exc).__name__)
 
     async def _release_after_stalled_move(self) -> None:
         """Send `release mouse` without waiting for it to run. Commands run
@@ -1597,7 +1619,18 @@ class Brain:
         replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
         if replan and not self.cfg.guide:
             replan_task = asyncio.create_task(self._replan_watch(request_t))
-        stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
+        action = self._button_action(turn)
+        if action is not None:
+            # The table is already in frame pixels. Keep the normal parser and risk gate.
+            parser.space = PIXELS
+
+            async def direct_press():
+                yield f'{action}\ndone "Button pressed"\n'
+
+            self._log("local_button", action=action)
+            stream = direct_press()
+        else:
+            stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
         line_start: float | None = None
         stopped = False
         text_parts: list[str] = []
@@ -1606,7 +1639,7 @@ class Brain:
 
         def handle(parsed: list, now: float, ls: float | None) -> None:
             nonlocal n_cmds, done_queued
-            pt = getattr(self.provider, "timing", None)
+            pt = getattr(self.provider, "timing", None) if action is None else None
             headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
             for p in parsed:
                 if done_queued:
@@ -1701,9 +1734,9 @@ class Brain:
             if stopped and aclose:
                 try:
                     await aclose()
-                except Exception:
-                    pass
-        pt = getattr(self.provider, "timing", None)
+                except Exception as exc:
+                    self._log("stream_close_failed", error=type(exc).__name__)
+        pt = getattr(self.provider, "timing", None) if action is None else None
         ttft = None
         if pt is not None and pt.first_token_at is not None:
             ttft = (pt.first_token_at - pt.request_start) * 1000

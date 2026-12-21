@@ -104,9 +104,10 @@
    <Button Name="KeyHelp" HorizontalAlignment="Left" Margin="0,4,0,0" Padding="0,2" Background="Transparent" Foreground="{DynamicResource Ink}" FontSize="12.5"><TextBlock TextDecorations="Underline" Text="Where do I get a key?"/></Button>
    <TextBlock Text="Voice: who turns your speech into text?" FontWeight="SemiBold" Margin="0,10,0,0"/>
    <ComboBox Name="SpeechSource" SelectedIndex="0" Margin="0,5,0,0" Padding="6">
-    <ComboBoxItem Content="Windows (free, stays on this PC)"/>
+    <ComboBoxItem Content="Local speech · English (offline)"/>
     <ComboBoxItem Content="Whisper on this PC (needs a Whisper server)"/>
     <ComboBoxItem Content="OpenAI (best accuracy, needs an OpenAI key)"/>
+    <ComboBoxItem Content="Windows Speech · system language"/>
    </ComboBox>
    <TextBlock Text="Microphone" FontWeight="SemiBold" Margin="0,10,0,0"/>
    <DockPanel Margin="0,5,0,0">
@@ -121,7 +122,7 @@
  </Border>
  <Border Background="{DynamicResource Card}" BorderBrush="{DynamicResource Edge}" BorderThickness="1" Padding="6" CornerRadius="12">
   <DockPanel>
-   <Button Name="Mic" Padding="0" Background="Transparent" ToolTip="Dictate a request with Windows Speech">
+    <Button Name="Mic" Padding="0" Background="Transparent" ToolTip="Dictate a request, then press Enter to run">
     <Border CornerRadius="18" BorderBrush="{DynamicResource Ink}" BorderThickness="1.4" Width="34" Height="34"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE720;" HorizontalAlignment="Center" Foreground="{DynamicResource Ink}" FontSize="17"/></Border>
    </Button>
    <Button DockPanel.Dock="Right" Name="Run" Content="Run ↵" Background="{DynamicResource Accent}" Foreground="{DynamicResource OnAccent}" FontWeight="SemiBold"/>
@@ -138,6 +139,7 @@
   <UniformGrid Rows="1"><Button Name="Dry" Content="Preview" ToolTip="Shows the plan, clicks nothing (Ctrl+1)"/><Button Name="BackgroundMode" Content="One app" Padding="1,5" ToolTip="Works inside one app you pick (Ctrl+2)"/><Button Name="Drive" Content="Take over" ToolTip="Uses your mouse and keyboard (Ctrl+3)"/><Button Name="Guide" Content="Teach me" ToolTip="Points the way, you click (Ctrl+4)"/></UniformGrid>
  </Border>
  <TextBlock Name="Description" Foreground="{DynamicResource Muted}" TextWrapping="Wrap"/>
+ <Button Name="UseLocal" Content="Use local Qwen3 VL 2B" Margin="0,8,0,0" Background="{DynamicResource Accent}" Foreground="{DynamicResource OnAccent}" Padding="8,7"/>
  <ComboBox Name="Target" Margin="0,10,0,0" ToolTip="Where Glidepath may look: your whole screen, or just one app"/>
  <Button Name="Live" Background="{DynamicResource AccentSoft}" Foreground="{DynamicResource AccentInk}" Content="●   Talk to Glidepath (hands-free)" FontWeight="SemiBold" Margin="0,10,0,0" Padding="10,7" ToolTip="Ctrl+L"/>
  </StackPanel>
