@@ -35,7 +35,7 @@ sealed partial class Desktop {
         new ModelChoice { Name = "Claude by Anthropic", Spec = "anthropic:claude-sonnet-5-5", About = "Very good at using apps. Needs an Anthropic key." },
         new ModelChoice { Name = "Claude, fast and cheap (Haiku)", Spec = "anthropic:claude-haiku-5-5", About = "Quicker and cheaper Claude. Needs an Anthropic key." },
         new ModelChoice { Name = "OpenAI", Spec = "openai:gpt-6-luna", About = "Needs an OpenAI key." },
-        new ModelChoice { Name = "Google Gemini", Spec = "gemini:gemini-2.5-flash", About = "Needs a Google AI Studio key (it has a free tier)." },
+        new ModelChoice { Name = "Google Gemini", Spec = "gemini:gemini-3.5-flash-lite", About = "Needs a Google AI Studio key (it has a free tier)." },
         new ModelChoice { Name = "OpenRouter (many AIs, one key)", Spec = "openrouter:anthropic/claude-haiku-5.5", About = "One key for models from many companies." },
         new ModelChoice { Name = "Local · Qwen3 VL 2B", Spec = "ollama:qwen3-vl:2b", About = "Runs on this PC through Ollama. Suitable for laptops." },
         new ModelChoice { Name = "Local · Qwen3 VL 8B", Spec = "ollama:qwen3-vl:8b", About = "Requires the larger 8B model in Ollama." },

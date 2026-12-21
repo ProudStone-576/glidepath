@@ -597,7 +597,15 @@ class CodexClient:
             timeout=30,
         )
         await self.t.send({"method": "initialized"})
-        acct = await self.request("account/read", {}, timeout=30)
+        try:
+            acct = await self.request("account/read", {}, timeout=30)
+        except ProviderError:
+            if self.closed:
+                raise
+            # Codex's own sign-in lookup can fail for a moment on its servers
+            # ("workspace routing discovery failed"). Once more; no model call.
+            await asyncio.sleep(1.0)
+            acct = await self.request("account/read", {}, timeout=30)
         self.account = acct.get("account") if isinstance(acct, dict) else None
 
     async def _read_loop(self) -> None:

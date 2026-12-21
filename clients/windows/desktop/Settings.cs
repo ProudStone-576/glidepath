@@ -92,6 +92,7 @@ sealed class Settings {
             if (loaded.History == null) loaded.History = new List<HistoryEntry>();
             if (loaded.Routines == null) loaded.Routines = new List<SavedRoutine>();
             if (string.IsNullOrEmpty(loaded.Model)) loaded.Model = "fake:demo";
+            loaded.Model = Current(loaded.Model);
             if (string.IsNullOrEmpty(loaded.Mode)) loaded.Mode = "dry-run";
             return loaded;
         } catch (ArgumentException) {
@@ -108,6 +109,16 @@ sealed class Settings {
         File.WriteAllText(temp, new JavaScriptSerializer().Serialize(this), new UTF8Encoding(false));
         if (File.Exists(path)) File.Replace(temp, path, null);
         else File.Move(temp, path);
+    }
+
+    // Models the provider has retired, and the one its error names instead.
+    static readonly Dictionary<string,string> Retired = new Dictionary<string,string> {
+        { "gemini:gemini-2.5-flash", "gemini:gemini-3.5-flash-lite" },
+    };
+
+    public static string Current(string model) {
+        string next;
+        return model != null && Retired.TryGetValue(model, out next) ? next : model;
     }
 
     public static string Vendor(string model) {

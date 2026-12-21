@@ -833,3 +833,42 @@ def test_open_a_new_safari_tab_reaches_a_dry_run_action_on_fixture_app(codex):
         f"\nDONE CHECK: {len(cmds)} dry-run command(s) {[c['line'] for c in cmds]}, "
         f"{len(safety)} safety check(s) allow, final state {final['state']}"
     )
+
+
+def test_a_passing_account_read_failure_is_tried_once_more_then_reported(monkeypatch):
+    # Codex's sign-in lookup failed for a moment on its servers in a real run.
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(chatgpt.asyncio, "sleep", lambda _s: real_sleep(0))
+
+    async def run(failures):
+        t = MemoryTransport()
+        reads = []
+
+        async def codex():
+            while True:
+                msg = await t.to_codex.get()
+                m, rid = msg.get("method"), msg.get("id")
+                if m == "initialize":
+                    await t.from_codex.put({"id": rid, "result": {}})
+                elif m == "account/read":
+                    reads.append(rid)
+                    if len(reads) <= failures:
+                        err = {"code": -32000, "message": "workspace routing discovery failed"}
+                        await t.from_codex.put({"id": rid, "error": err})
+                    else:
+                        await t.from_codex.put({"id": rid, "result": {"account": {"type": "chatgpt"}}})
+
+        server = asyncio.create_task(codex())
+        client = chatgpt.CodexClient(t)
+        try:
+            await client.start()
+            return len(reads), client.account
+        except chatgpt.ProviderError as exc:
+            return len(reads), str(exc)
+        finally:
+            server.cancel()
+            await client.close()
+
+    assert asyncio.run(run(1)) == (2, {"type": "chatgpt"})
+    reads, error = asyncio.run(run(2))
+    assert reads == 2 and "workspace routing discovery failed" in error
