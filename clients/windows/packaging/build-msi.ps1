@@ -50,7 +50,11 @@ $Root = (Resolve-Path -LiteralPath (Join-Path $Here "..\..\..")).Path
 $Out = Join-Path $Here "out"
 $Stage = Join-Path $Out "stage"
 
-if (Test-Path -LiteralPath $Stage) { Remove-Item -LiteralPath $Stage -Recurse -Force }
+# Empty the folder rather than delete it: a shell or editor sitting in it
+# keeps the folder itself from being deleted, never its contents.
+if (Test-Path -LiteralPath $Stage) {
+  Get-ChildItem -LiteralPath $Stage -Force | Remove-Item -Recurse -Force
+}
 New-Item -ItemType Directory -Force -Path (Join-Path $Stage "bin"), (Join-Path $Stage "brain") | Out-Null
 
 Write-Host "1/5 client (release)"
