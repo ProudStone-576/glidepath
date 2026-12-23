@@ -133,6 +133,15 @@ def sends_keys(cmd: Command) -> bool:
     return cmd.verb == "hold" and cmd.args.get("key") != "mouse"
 
 
+def _action(cmd: Command) -> str:
+    """An action as the repeated-step guard compares it. A number names a
+    control of its own turn's table: `press #20` on a page that now has another
+    button there is another action. The control's name is app text: it is only
+    compared, never shown to the model."""
+    el = cmd.args.get("element")
+    return f"{cmd.as_written}\n{el.get('role')} {element_name(el)}" if isinstance(el, dict) else cmd.as_written
+
+
 @dataclass
 class BrainConfig:
     max_turns: int = 6
@@ -401,8 +410,8 @@ class Brain:
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
         self.draw_budget = draw.DrawBudget()
-        # Repeated-step guard: the action lines of this turn and of the last
-        # turn that acted, and how many turns in a row repeated them.
+        # Repeated-step guard: the actions (_action) of this turn and of the
+        # last turn that acted, and how many turns in a row repeated them.
         self._turn_actions: list[str] = []
         self._prev_actions: list[str] = []
         self._repeat_streak = 0
@@ -940,7 +949,7 @@ class Brain:
             # finalize counted a hold (or a release) that never reached the OS.
             self.gate.held.clear()
             self.gate.held.update(held)
-        if cmd.verb in MUTATING and self._turn_actions and self._turn_actions[-1] == cmd.as_written:
+        if cmd.verb in MUTATING and self._turn_actions and self._turn_actions[-1] == _action(cmd):
             self._turn_actions.pop()  # _repeats recorded a line that never ran
         if cmd.verb in draw.ALL_DRAW_VERBS:
             self.draw_budget.release(cmd)
@@ -1796,7 +1805,7 @@ class Brain:
         """Record an action line; True when it should not run: the last two
         turns ran these same actions and this turn is starting a third copy."""
         i = len(self._turn_actions)
-        self._turn_actions.append(cmd.as_written)
+        self._turn_actions.append(_action(cmd))
         return self._repeat_streak >= 1 and self._turn_actions == self._prev_actions[: i + 1]
 
     def _after_repeat(self, changes0: int | None, result: RunResult) -> bool:
@@ -1823,7 +1832,9 @@ class Brain:
             return True
         if self._repeat_streak == 1:
             self.feedback.append(
-                "You wrote exactly the same actions as last turn: " + "; ".join(acts) + ". They did not finish "
+                "You wrote exactly the same actions as last turn: "
+                + "; ".join(a.split("\n")[0] for a in acts)
+                + ". They did not finish "
                 "the task. Do something different, or say what is blocking you. The same actions again will be "
                 "skipped."
             )

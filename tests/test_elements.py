@@ -419,6 +419,34 @@ def test_stale_element_result_replans_on_a_newer_frame(monkeypatch):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("third", ["Next", "Continue to step 2"])
+def test_the_same_number_on_another_button_is_not_a_repeat(monkeypatch, third):
+    # A real page did this: Next became "Continue to step 2" under the same
+    # number, and the press was skipped as the third of the same action.
+    planner = FakeProvider(script=["press #2\n"] * 3 + ['done "went on"'])
+    monkeypatch.setattr("glidepath.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        async with client(decider="fake") as (ws, s):
+            await send(ws, "ax.elements", **payload(FIELD, dict(SEARCH, title="Next")))
+            await asyncio.sleep(0.05)
+            s.cfg.app_response_timeout_s = 0.05  # the picture stays the same: no need to wait long for it
+            await send(ws, "input.text.append", text="go on to the next step")
+            for turn, title in enumerate(["Next", third], 1):
+                c = (await until(ws, "computer.commands"))["cmds"][0]
+                assert c["line"] == "press #2"
+                await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+                await ws.send(frame(17 + turn))
+                now = payload(FIELD, dict(SEARCH, title=title), table=f"t{turn + 1}", seq=17 + turn)
+                await send(ws, "ax.elements", **now)
+            if third == "Next":
+                assert "kept repeating" in (await until(ws, "task.updated", state="stopped"))["notes"][0]
+            else:
+                assert (await until(ws, "computer.commands"))["cmds"][0]["line"] == "press #2"
+
+    asyncio.run(run())
+
+
 def test_local_executor_refuses_element_commands():
     from glidepath.act.executor import Executor
     from glidepath.act.quartz import DryRunBackend

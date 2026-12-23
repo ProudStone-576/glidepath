@@ -1844,6 +1844,31 @@ fn elements_that_come_without_a_new_picture_are_found_soon() {
     assert!(read(&mut c, &mut brain).0);
 }
 
+/// A press refused because its control is gone: the next frame's table is new
+/// at once, though the picture did not change and the last read was just now.
+#[test]
+fn a_stale_press_makes_the_next_frame_read_the_controls_again() {
+    let (mut c, mut brain, h) = drive_with_table(vec![button("Next", [10, 10, 80, 30], true)]);
+    while !brain.idle() {}
+    *h.ax_background.borrow_mut() = true;
+    assert!(c.capture_once().unwrap());
+    h.ax_finished.borrow_mut().push(*h.ax_asked.borrow().last().unwrap());
+    c.pump(Duration::ZERO).unwrap();
+    while !brain.idle() {}
+    let asked = h.ax_asked.borrow().len();
+    assert!(c.capture_once().unwrap());
+    assert_eq!(h.ax_asked.borrow().len(), asked, "nothing changed: not read again");
+    while !brain.idle() {}
+
+    h.tree.borrow_mut()[0].title = Some("Continue to step 2".into());
+    let mut press = cmd("c1", "press #1");
+    press["element"] = json!({"table": "t1", "n": 1});
+    let r = command(&mut brain, &mut c, json!([press]));
+    assert_eq!(r[0]["error"], json!("stale_target"));
+    assert!(c.capture_once().unwrap());
+    assert_eq!(h.ax_asked.borrow().len(), asked + 1);
+}
+
 /// The brain's stop is already here when a batch comes up: none of it runs,
 /// and the next task's commands do.
 #[test]

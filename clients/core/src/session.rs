@@ -945,6 +945,12 @@ impl<T: Transport> Client<T> {
                 self.wake = None;
             }
             let result = self.execute(&c);
+            if c.element.is_some() && result.error.as_deref() == Some("stale_target") {
+                // The table the brain chose from is out of date, whatever the
+                // picture says: the next frame reads the controls again.
+                self.table_basis = None;
+                self.table_idle = TABLE_SETTLE;
+            }
             // `open` already waited for the app: a fixed wait after it only
             // costs time. A web link is different: its page may still load.
             self.opened_ready = matches!(&line, Ok(Line::Open { target }) if !is_link(target))

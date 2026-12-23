@@ -95,6 +95,13 @@ class World:
             self.site + path,
             shows=shows,
         )
+        # Looked at here, from the pixels: on a shared machine Edge may have a
+        # window and a title and never paint the page (its page process does
+        # not start). That is not Glidepath's failure, nor a page to test on.
+        if not wait_for(win.painted, 5):
+            win.user_key(0x74)  # F5
+            if not wait_for(win.painted, 10):
+                raise RuntimeError(f"setup: Edge never painted {path}")
 
 
 Script = Callable[[int, Prompt, World], list[str]]

@@ -91,6 +91,16 @@ def front() -> Window:
     return window(user.GetForegroundWindow())
 
 
+def painted() -> bool:
+    """Whether the browser window in front shows any text at the top left of its page."""
+    from PIL import ImageGrab
+
+    box = w.RECT()
+    user.GetWindowRect(user.GetForegroundWindow(), ctypes.byref(box))
+    top_left = ImageGrab.grab((box.left + 14, box.top + 88, box.left + 300, box.top + 170))
+    return sum(top_left.convert("L").histogram()[:100]) >= 20
+
+
 def close_new(before: set[int]) -> None:
     """Close every window that is not in `before`: a File Explorer window is
     asked to (the desktop is Explorer too), any other app is ended."""
