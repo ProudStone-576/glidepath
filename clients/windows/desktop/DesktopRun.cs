@@ -12,7 +12,7 @@ using Forms = System.Windows.Forms;
 
 sealed partial class Desktop {
     string lastStep, routineRequest;
-    bool hasDestination, reportedWait;
+    bool hasDestination, reportedWait, hotkey;
     Dictionary<string,object> routineOffer;
     void Receive(Dictionary<string,object> item) {
         if (ReceiveLive(item)) return;
@@ -159,6 +159,7 @@ sealed partial class Desktop {
         Get<Button>("Stop").Visibility = running ? Visibility.Visible : Visibility.Collapsed;
         Get<Button>("History").IsEnabled = !running && settings.History.Count > 0;
         Get<Button>("Options").IsEnabled = !running;
+        if (hotkey) Label("Shortcut", running ? "Ctrl + Space or Esc twice to stop" : "Ctrl + Space to show Glidepath");
         Get<System.Windows.Shapes.Ellipse>("Dot").SetResourceReference(System.Windows.Shapes.Shape.FillProperty, running ? "Accent" : "Success");
         if (running) {
             clock.Restart();
@@ -350,6 +351,7 @@ sealed partial class Desktop {
                 Label("Shortcut", "Open from the system tray");
                 return;
             }
+            hotkey = true;
             HwndSource.FromHwnd(handle).AddHook(Hotkey);
             panel.Closed += delegate { UnregisterHotKey(handle, 1); };
         };
@@ -397,9 +399,17 @@ sealed partial class Desktop {
         tray.ShowBalloonTip(6000, title, text, Forms.ToolTipIcon.Info);
     }
 
+    // The one shortcut that works from every app. While Glidepath acts it
+    // stops, like Esc twice; the tray icon shows the panel without stopping.
+    void ToggleOrStop() {
+        if (active != null) { StopActive(); Show(); }
+        else if (panel.IsVisible && panel.IsActive) panel.Hide();
+        else Show();
+    }
+
     IntPtr Hotkey(IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled) {
         if (msg == 0x312 && w.ToInt32() == 1) {
-            if (panel.IsVisible && panel.IsActive && active == null) panel.Hide(); else Show();
+            ToggleOrStop();
             handled = true;
         }
         return IntPtr.Zero;

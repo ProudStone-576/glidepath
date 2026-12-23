@@ -28,7 +28,10 @@ The installer puts in the app, the Windows clients and a private Python runtime 
 | **Four modes** | **Preview** shows the plan on your real screen and clicks nothing. **One app** works inside an app you pick while your mouse stays yours. **Take over** moves your mouse and types. **Teach me** points at each step while you click. |
 | **Any model** | One `vendor:model` string. Keys are saved encrypted with Windows DPAPI for your account. Local models need no key and send nothing off your PC. |
 | **Warm planner** | The planner starts as soon as you pick a model and stays warm, so a request on a warm planner runs in about 0.4 s from Run to the last step of the offline demo. |
-| **Live voice** | Keeps listening and starts a task for each phrase. Windows Speech or local Whisper keep audio on your PC. OpenAI transcription is optional. |
+| **Live voice** | Two ways, chosen in Settings. **Phrase by phrase** starts a task for each sentence; Windows Speech or local Whisper keep audio on your PC. **A real conversation** with Gemini Live or OpenAI Realtime (your own key) hears you while you speak, watches the screen, can start on a step before you finish, and answers aloud. |
+| **Type or talk** | While Glidepath listens you can also type: it is the same conversation. |
+| **Draws on your screen** | Circles, arrows, numbered steps, ink, labels and written answer cards appear on a click-through layer over your apps, on the thing they are about. They fade by themselves; `Esc` clears them. |
+| **Looks how you like** | Say or type “make your text yellow”, “bigger text for your answers” or “slow down your cursor”. It changes at once, without the AI. Also in Settings. |
 | **On-screen companion** | A click-through marker flies to where Glidepath is about to act and shows its replies. |
 | **Safety** | Asks before sending, deleting, paying or entering credentials. Esc twice stops everything. Touching the mouse or keyboard pauses Drive. |
 | **History** | The last 50 requests with result and duration. Turn it off and it is cleared. |
@@ -55,24 +58,25 @@ If the model says done and the screen doesn't show it, the status is **Not confi
 
 **Instant local commands.** Simple requests run right away with no model: `open notepad`, `open chrome`, `dark mode on` (in Take over mode), and `scroll down 2 pages`, `next tab`, `go back`, `zoom in`, `press ctrl+s`, `type hello` in any acting mode. The log says **⚡ Ran locally: no AI call**. They go through the same safety gate as the model's steps. Anything more complex goes to the model as usual.
 
-Status: all three are implemented and covered by unit, protocol and app self-tests. They have not yet been benchmarked against other agents on a real desktop, so no comparison is claimed.
+Status: all three are implemented and covered by unit, protocol and app self-tests. They have not yet been benchmarked against other agents on a real desktop, so no comparison is claimed. The same goes for drawing, typing while talking and look changes. Conversations with Gemini Live and OpenAI Realtime are tested with a simulated provider; they have not yet been measured on Windows with the real services.
 
 ## Keyboard
 
 | Keys | Action |
 |---|---|
-| `Ctrl + Space` | Show or hide Glidepath from anywhere |
+| `Ctrl + Space` | Show or hide Glidepath from anywhere; while it is acting, stop it |
 | `Enter` | Run the request |
 | `Up` (empty box) | Recall the last request |
 | `Ctrl + 1` … `Ctrl + 4` | Preview, One app, Take over, Teach me |
 | `Ctrl + L` | Start live voice |
 | `Ctrl + ,` | Settings |
 | `Esc` | Hide to the tray (when idle) |
+| `Esc` | Clear Glidepath's drawings |
 | `Esc` twice | Stop everything while Glidepath is acting |
 
 ## What leaves your PC
 
-Nothing until you run a request. Then your request text and screenshots of the scope you chose (the primary screen or one app's windows) go to the model you picked. Glidepath asks first and names both. The offline **Demo** sends nothing anywhere, and neither does a local model. See [SECURITY.md](SECURITY.md).
+Nothing until you run a request. Then your request text and screenshots of the scope you chose (the primary screen or one app's windows) go to the model you picked. Glidepath asks first and names both. In a real conversation (Gemini Live or OpenAI Realtime) your voice and pictures of that scope also go to Google or OpenAI until you stop; it is off until you choose it. The offline **Demo** sends nothing anywhere, and neither does a local model. See [SECURITY.md](SECURITY.md).
 
 ## Build from source
 

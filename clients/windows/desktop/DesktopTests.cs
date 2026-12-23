@@ -147,6 +147,11 @@ sealed partial class Desktop {
             Says("user", "Stop.", true);
             checks.Add("saying stop stops", active.Stopped);
         }
+        using (active = new Session(delegate { })) {
+            ToggleOrStop();
+            checks.Add("the shortcut stops and shows the panel", active.Stopped && panel.IsVisible);
+            panel.Hide();
+        }
         active = null;
         realtime = null;
         live = false;

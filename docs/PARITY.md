@@ -30,7 +30,7 @@ it, with the gap named), **Missing**.
 | Open an app, Store app, folder or link in the browser in front | `win/launch.rs`, e2e `store_apps_open_by_their_start_menu_name`; 05d3607 | Upstream opens links in the default browser | Unknown |
 | `open` brings forward an open window when no app has that name | aba2591, e2e with fixture windows | **Not upstream** | Unknown |
 | Recorded routines replayed without a model | `tasks/routines.py`, `server/routines.py`; offered only after a verified `done` (84ba6a9) | Routines without the verified-only rule | Unknown |
-| Native realtime voice (Gemini Live, OpenAI Realtime) | `live/`, `providers/gemini_live.py`; **not verified on Windows** | Same plus a full-duplex Gemini option and `live/interactions.py` | Realtime voice (public demos) |
+| Native realtime voice (Gemini Live, OpenAI Realtime) | `live/`, chosen in the Windows app since 23 Dec; tested with a fake provider, **not verified with a real one on Windows** | Same plus a full-duplex Gemini option and `live/interactions.py` | Realtime voice (public demos) |
 | Local speech (Windows Speech, local Whisper) | `audio/local_speech.py`, desktop `LocalVoice.cs` (uncommitted) | Whisper local; Parakeet and Canary on Mac | Unknown |
 | MCP server | `mcp/`; verified with Claude Desktop 17 Dec | Same | n/a |
 | Six-clock timing logs, offline speed benchmark | `clock.py`, `telemetry.py`, `scripts/bench_speed.py`, BENCHMARKS.md | Same | Unknown |
@@ -46,8 +46,8 @@ it, with the gap named), **Missing**.
 | Recovery | Failed instant step → planner; slow element read retried; `open_not_found` and other unposted refusals send the planner back up to twice; reopen guarded; stale element tables refused on the client | No named recovery for a covered window, a wrong browser, an unexpected dialog or a changed layout; recovery is whatever the planner does next | `server/dispatch.py` `RECOVERY_HINTS`, `tests/test_background_recovery.py`, `tests/test_reopen.py` |
 | Procedural memory | Element-semantic steps (role + label), one parameter (a word from the request typed into a search field), replay through the gate, handoff to the planner on a mismatch, verified-only offers | Typed parameters beyond one search word, preconditions beyond "the element exists once", postconditions, reliability counts, quarantine, version history, matching beyond `run <name>`. The Windows app does not store routines at all (no `routines` capability in the C# app or Rust client) | `tasks/routines.py`, `server/routines.py`, `grep -ri routine clients/windows` |
 | Performance reporting | Per-action six clocks in JSONL, per-run summaries for the Windows bench (`benchmarks/sim/summarize_runs.py`), p50/p95 for the offline speed bench | One report over all local traces with p50/p90/p95 per stage, tokens, cost, model calls per verified task, local share, routine reuse, recovery and intervention rates | `telemetry.py`, `scripts/bench_report.py` |
-| Visual overlay | Companion window in the uncommitted desktop redesign (`Companion.cs`) | Ink, highlights and pointer flight exist on macOS only | ROADMAP gap matrix |
-| Live voice on Windows | Providers and agent exist and are tested | No Live control in the Windows app; never measured on Windows | ROADMAP gap matrix |
+| Visual overlay | Since 23 Dec: pointer flight, shapes, ink, numbered steps, labels and answer cards (`clients/core/src/draw.rs`, `Drawings.cs`) | Icons; closing a drawing with a click (the layer is click-through, Esc clears it) | App self-tests `--settings-test` and `--smoke` |
+| Live voice on Windows | Providers, agent and, since 23 Dec, the control in the Windows app | Never measured on Windows with a real provider | ROADMAP gap matrix |
 
 ## Missing
 
@@ -62,6 +62,26 @@ it, with the gap named), **Missing**.
 | A run whose every line is refused stops early | Upstream 2a563a4 (#1226) stops after three such turns; Glidepath still spends its turn budget |
 | Consent screen before the first frame in the headless clients | Upstream `clients/core/src/consent.rs`; Glidepath's desktop app asks in C#, the headless Rust client prints a disclosure |
 | Shell obfuscation in the Windows deny check | Upstream 7b05b12 (#607, #460); not ported |
+
+## OpenAI's Skydive announcement, feature by feature
+
+Added 23 December 2026 from https://openai.com/index/meet-skydive/ (14 Dec
+2026, updated 18 Dec). It compares what each product says it does, not how
+well: Glidepath has not been measured against Skydive, and no number of
+OpenAI's is claimed or matched here.
+
+| Skydive, as announced | Glidepath on Windows | Status |
+|---|---|---|
+| Turns speech or text into actions on the computer | Voice or typing, in Take over, One app, Teach me and Preview | Exists |
+| Watches the screen live | Frames when something changes; the realtime model gets them while you talk | Exists |
+| Starts the first step while you are still talking | The realtime model may act before you finish; phrase by phrase waits for a pause | Partial: not measured with a real provider on Windows |
+| Switch between voice and text in one session | Type while it listens | Exists |
+| Drawings, annotations and text over the apps | Shapes, ink, steps, labels, answer cards | Exists |
+| Text and background colours change by asking | Also text size, and also without the AI | Exists |
+| Adjustable cursor speed | Instant, fast, normal, slow; by asking or in Settings | Exists |
+| Stop with a button, Esc twice or the start shortcut | Button, tray, Esc twice, the shortcut (Ctrl + Space), saying or typing “stop” | Exists |
+| Moving the mouse gives control back | Mouse or keyboard pauses Take over | Exists |
+| Pauses before sending messages and deleting for good | By consequence, bound to the window and focus it was asked for | Exists |
 
 ## Architectural differences
 

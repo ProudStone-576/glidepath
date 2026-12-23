@@ -9,7 +9,7 @@ internals; Skydive is compared only by what its demos show.
 
 Measured numbers live in [WINDOWS-BENCHMARKS.md](WINDOWS-BENCHMARKS.md)
 (real Windows desktop) and [BENCHMARKS.md](BENCHMARKS.md) (the brain's
-simulated pipeline). Last updated 18 December 2026.
+simulated pipeline). Last updated 23 December 2026.
 
 ## Architecture as it is
 
@@ -60,18 +60,20 @@ Glidepath.exe (C# WPF)  ──spawns──▶  brain (Python: planner, instant e
 | Bounded adaptive turn budget, no-progress detection | Implemented with tests, not benchmarked | `server/dispatch.py`, `tests/test_outcomes.py` |
 | Element grounding (numbered UI Automation elements) | Verified | Element tables in every frame; `#N` commands |
 | Visual grounding model | Implemented (Dexter pointer lane), not verified on Windows | `src/glidepath/point/` |
-| Native real-time voice (Gemini Live, OpenAI Realtime) | Implemented, not verified on Windows | Needs a Live session from the app; the Windows app has no Live control yet |
+| Native real-time voice (Gemini Live, OpenAI Realtime) | Implemented in the app with tests, not verified with a real provider on Windows | Settings › Hands-free voice; `clients/windows/src/bin/desktop.rs`, `clients/core/tests/brain_e2e.rs` (fake live provider), app self-test `--smoke` |
+| Typing into a running voice conversation | Implemented with tests | `input.text.append` `live: true`, `tests/test_live.py`, app self-test `--smoke` |
+| Changing Glidepath's text, colours and cursor speed by asking | Implemented with tests | `clients/windows/desktop/Look.cs`, app self-test `--settings-test` |
 | Continuous listening, a task per phrase | Verified (README "Live voice") | Windows Speech and local Whisper |
 | No action from speech that ends mid-thought | Implemented with tests (push to talk, continuous partials and finals); 0 of 114 complete requests flagged, 29% of all truncations of the 100 task texts caught (the rest end on a content word). Speech-to-text confidence is not used: the STT interface returns text only | `audio/utterance.py: cut_off`, `tests/test_speech_cut_off.py` |
 | Interruption (Esc twice, user input) | Implemented, client NACKs queued lines | `clients/core/src/session.rs` takeover handling |
-| Companion overlay, pointer flight, highlights | Partial: companion window in the redesign (not merged); ink and highlights exist on macOS only | `clients/windows/desktop/Companion.cs` (uncommitted redesign) |
+| Companion overlay, pointer flight, drawings (shapes, ink, steps, labels, answer cards) | Implemented with tests. Not on Windows: icons, and a click on a drawing to close it (the layer is click-through) | `clients/core/src/draw.rs`, `clients/windows/desktop/Drawings.cs`; `--settings-test` checks the pixels, `--smoke` draws from the planner to the screen |
 | Multi-monitor, DPI | Implemented (per-display capture, DPI-aware mapping), not benchmarked | `clients/windows/src/win/capture.rs`, `monitor.rs` |
 | Continuous world state from Windows events | Partial: focus WinEvents gate the focus read after commands; window WinEvents (shown, hidden, closed, moved, minimized, cloaked, brought forward) make a frame due at once. The window list is still read for every frame (events arrive after the change), and the brain keeps no revisioned model | `win/monitor.rs`, `session.rs: FocusEvents, WindowEvents` |
 | Application skills (Excel, Word, Outlook APIs) | Missing | — |
 | MCP execution layer | Verified: tools list over stdio, Claude Desktop connected | 17 Dec |
 | Prompt-injection hardening | Implemented: screen text, element names and app state go to models marked untrusted | `src/glidepath/brain/loop.py`, `src/glidepath/server/session.py` |
 | 100-task evaluation suite | Implemented: 100 simulated tasks, 21 held out (OFFLINE-BENCHMARKS.md); real-desktop set is 10 tasks | `benchmarks/offline/`, `clients/windows/tests/bench_windows.rs` |
-| Saved routines on Windows | Implemented and tested offline (lowercase roles, multi-word search, focus-bound submit); the Windows app stores none yet | `benchmarks/offline/learning.py`, `tests/test_routine_steps.py` |
+| Saved routines on Windows | Implemented and tested offline (lowercase roles, multi-word search, focus-bound submit); the Windows app saves and replays them | `benchmarks/offline/learning.py`, `tests/test_routine_steps.py` |
 
 ## Where the time goes (measured)
 
@@ -176,8 +178,8 @@ of ticks. Moving it to `perf_counter` touches every timestamp producer,
 7. **Fewer confirmations without weaker checks.** 16 confirmations in 12
    approved messaging runs; some come from the older keyword layer (any
    click in a task that says "send"), not from a submit.
-8. **Live on Windows**: a Live control in the app and a measured Gemini Live
-   session.
+8. **Live on Windows**: the control is in the app (23 Dec). Still to do: a
+   measured Gemini Live and OpenAI Realtime session on a real desktop.
 9. **Evaluation suite to 100 tasks**, each with a Windows-side outcome check.
 10. **Re-run the end-to-end benchmark** on 344b450, then the model path
    with a working model quota.
