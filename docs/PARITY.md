@@ -74,7 +74,7 @@ OpenAI's is claimed or matched here.
 |---|---|---|
 | Turns speech or text into actions on the computer | Voice or typing, in Take over, One app, Teach me and Preview | Exists |
 | Watches the screen live | Frames when something changes; the realtime model gets them while you talk | Exists |
-| Starts the first step while you are still talking | The realtime model may act before you finish; phrase by phrase waits for a pause | Partial: not measured with a real provider on Windows |
+| Starts the first step while you are still talking | The realtime model may act before you finish. Phrase by phrase, opening an app and “stop” begin in the pause; everything else waits for the whole phrase, so that half a sentence never sends or deletes ([SPEECH.md](SPEECH.md)) | Partial: not measured with a real provider on Windows |
 | Switch between voice and text in one session | Type while it listens | Exists |
 | Drawings, annotations and text over the apps | Shapes, ink, steps, labels, answer cards | Exists |
 | Text and background colours change by asking | Also text size, and also without the AI | Exists |
