@@ -31,6 +31,8 @@ sealed partial class Desktop {
         checks.Add("a routine from before versions loads and runs", s.Routines.Count == 1 && old != null && old.Version == 1 && !old.Off && old.Previous == null &&
             row.Count == 2 && (string)row["name"] == "open mail" && ((Dictionary<string,object>)row["plan"]).Count == 3);
         checks.Add("run <name> finds it", s.Asked("run open mail") == old && s.Asked(" RUN  open   Mail. ") == old && s.Asked("open mail") == null && s.Asked("run open") == null && s.Asked(null) == null);
+        checks.Add("run <name> with other words finds it too", s.Asked("run open mail with blue mugs") == old && s.Asked("run open mail with a with b.") == old &&
+            s.Asked("run open with mail") == null && s.Asked("run with mail") == null && s.Asked("run open mail with") == null);
 
         s.Replayed("open mail", true, true, null);
         s.Replayed("open mail", true, false, null);

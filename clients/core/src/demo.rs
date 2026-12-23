@@ -201,6 +201,8 @@ pub struct Demonstration {
     own: Vec<u32>,
     region: [f64; 4],
     start: Option<Screen>,
+    /// The user did nothing yet: a read still shows what they start from.
+    untouched: bool,
     now: Screen,
     steps: Vec<RoutineStep>,
     field: Option<Field>,
@@ -273,13 +275,16 @@ impl Demonstration {
             // Every screen, one pixel to a point: tables and clicks agree.
             region: [x, y, right - x, bottom - y],
             start: None,
+            untouched: true,
             now: Screen::default(),
             steps: Vec::new(),
             field: None,
             typed_at: None,
             click: None,
             scrolled: false,
-            acted: None,
+            // A browser lists the controls of its page only some time after
+            // it was first asked: read it again before the first click.
+            acted: Some((Instant::now(), 0)),
             reading: None,
             reads: 0,
             kept_out: Vec::new(),
@@ -347,6 +352,7 @@ impl Demonstration {
         if self.over() {
             return;
         }
+        self.untouched = false;
         match seen.input {
             Input::Click { x, y } => self.clicked(b, x, y, seen.t, now),
             Input::OtherClick { x, y } => {
@@ -533,7 +539,7 @@ impl Demonstration {
             if self.reading == Some(tag) {
                 self.reading = None;
                 if let Ok(tree) = tree {
-                    self.now = self.screen(&tree);
+                    self.shows(self.screen(&tree));
                 }
             }
         }
@@ -547,8 +553,15 @@ impl Demonstration {
             if b.ax.begin_tree(self.reads, self.target, self.region, self.frame()) {
                 self.reading = Some(self.reads);
             } else if let Some(screen) = self.read(b) {
-                self.now = screen;
+                self.shows(screen);
             }
+        }
+    }
+
+    fn shows(&mut self, screen: Screen) {
+        self.now = screen;
+        if self.untouched {
+            self.start = Some(self.now.clone());
         }
     }
 

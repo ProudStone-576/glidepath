@@ -481,3 +481,16 @@ def test_only_live_hands_a_routine_to_a_task(tmp_path, monkeypatch):
             assert len(planner.calls) == 1 and "press #3" not in client.lines
 
     asyncio.run(run())
+
+
+def test_a_spoken_name_takes_new_words_too():
+    rows = [dict(name=n, plan=plan()) for n in ("weekly report", "tea with milk")]
+    saved = routines.catalog(dict(routines=rows))
+    for said, name, words in [
+        ("Run my Weekly Report routine with red lamps.", "weekly report", "red lamps"),
+        ("run weekly report with red with blue", "weekly report", "red with blue"),
+        ("run tea with milk with sugar", "tea with milk", "sugar"),
+    ]:
+        got = routines.match(saved, said)
+        assert got.name == name and words in got.request, (said, got and got.request)
+    assert routines.match(saved, "run tea with milk").request == saved["tea with milk"].request

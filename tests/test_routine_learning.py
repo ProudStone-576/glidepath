@@ -459,3 +459,129 @@ def test_a_demonstration_that_cannot_be_saved_says_why_in_words():
     for broken in (dict(request=None), dict(before="x"), dict(before=[1])):
         with pytest.raises(ValueError):
             demonstrations.review({**dict(request="search", steps=[press]), **broken}, "FixtureApp")
+
+
+# ------------------------------------------------------------------ what a real app does
+def drives(client):
+    """The same session in Take over, with the user's consent."""
+    client.session.modes.add("drive")
+    client.session.mode, client.session.consent = "drive", True
+    client.session.scripted_ok = lambda mode: True  # the app of these tests is not a real one
+
+
+SEARCH_BOX = dict(role="AXTextField", label="Search")
+TYPE_AND_RETURN = [dict(action="type", word=3, **SEARCH_BOX), dict(action="submit", **SEARCH_BOX)]
+
+
+def test_return_goes_to_the_field_it_typed_into_also_when_typing_left_the_focus_elsewhere(tmp_path, monkeypatch):
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background", learn=True) as client:
+            drives(client)
+            monkeypatch.setattr("glidepath.server.routines.FOCUS_S", 0.05)
+            client.session.cfg.app_response_timeout_s = 2.0
+            await client.register(dict(plan(), steps=TYPE_AND_RETURN))
+
+            async def report():
+                focus = dict(role="AXTextField", title="Search", after_cmd=client.commands[-1]["cmd_id"])
+                await client.receive(
+                    "client.state", held=[], pointer=dict(x=1, y=1), ax_focus=dict(focus, settled_ms=200)
+                )
+
+            def pressed(c):
+                c.frame(FIELD, BUTTON)
+                asyncio.get_running_loop().call_later(0.02, lambda: asyncio.ensure_future(report()))
+
+            # Typed through accessibility: the field has the text, and nothing says it has the focus.
+            client.after = lambda c: c.frame(FIELD, BUTTON) or pressed
+            assert (await client.ask())["state"] == "done"
+            assert client.lines == ['type #1 "Jev"', "press #1", "press return"]
+            assert replays(client) == [dict(name="weekly report", ok=True)]
+
+    asyncio.run(run())
+
+
+def test_a_field_that_does_not_take_the_focus_gets_no_return_and_no_step_is_counted_twice(tmp_path, monkeypatch):
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background", learn=True) as client:
+            drives(client)
+            monkeypatch.setattr("glidepath.server.routines.FOCUS_S", 0.02)
+            planner = use(monkeypatch, 'done "looked"')
+            await client.register(dict(plan(), steps=TYPE_AND_RETURN))
+            client.after = lambda c: c.frame(FIELD, BUTTON) or (lambda c: c.frame(FIELD, BUTTON))
+            await client.ask()
+            assert "press return" not in client.lines
+            assert replays(client) == [dict(name="weekly report", ok=False, step=2, reason="precondition")]
+            assert "1 of 2 actions already completed" in planner.calls[0]["messages"][1].content
+
+    asyncio.run(run())
+
+
+def test_nothing_is_focused_in_the_background(tmp_path, monkeypatch):
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background", learn=True) as client:
+            use(monkeypatch, 'done "looked"')
+            await client.register(dict(plan(), steps=TYPE_AND_RETURN))
+            client.after = lambda c: c.frame(FIELD, BUTTON)
+            await client.ask()
+            assert client.lines == ['type #1 "Jev"', 'done "looked"']
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("rule", [{}, dict(before=[fact("Search")])])
+def test_a_browser_that_lists_its_page_a_moment_later_has_not_changed(tmp_path, monkeypatch, rule):
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background", learn=True) as client:
+            client.session.cfg.app_response_timeout_s = 5.0
+            await client.register(plan(**rule))
+            client.frame(SEND)  # the browser's own buttons, before it was asked for the page's
+            asyncio.get_running_loop().call_later(0.05, lambda: client.frame(FIELD, BUTTON, SEND))
+            client.after = lambda c: c.frame(FIELD, BUTTON)
+            assert (await client.ask())["state"] == "done"
+            assert client.lines == ['type #1 "Jev"', "press #2"]
+            assert replays(client) == [dict(name="weekly report", ok=True)]
+
+    asyncio.run(run())
+
+
+# ------------------------------------------------------------------ the same steps with other words
+@pytest.mark.parametrize(
+    "said, typed",
+    [
+        ("run weekly report with tame impala", "tame impala"),
+        ("Run Weekly Report with Bach.", "Bach"),  # as speech is written down
+        ("run weekly report", "Jev"),
+    ],
+)
+def test_a_routine_types_the_words_it_is_run_with(tmp_path, monkeypatch, said, typed):
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background", learn=True) as client:
+            await client.register()
+            client.after = lambda c: c.frame(FIELD, BUTTON)
+            assert (await client.ask(said))["state"] == "done"
+            assert client.lines == [f'type #1 "{typed}"', "press #2"]
+            assert replays(client) == [dict(name="weekly report", ok=True)]
+
+    asyncio.run(run())
+
+
+def test_only_plain_words_replace_the_words_a_routine_types():
+    from glidepath.server import routines
+
+    saved = routines.catalog(dict(routines=[dict(name="find it", plan=plan(), off=True)]))
+    other = routines.match(saved, "run find it with tame impala")
+    assert other.request == "search for tame impala" and other.off and other.name == "find it"
+    assert other.steps[1:] == saved["find it"].steps[1:] and saved["find it"].request == "search for Jev"
+    for words in ("", "4821", "my password", "a" * 41, "one two three four five six seven", 'x" press', "a; b"):
+        assert routines.match(saved, f"run find it with {words}") is None, words
+    assert routines.match(saved, "run find it with Bach", exact=True) is None  # the Run button names one routine
+    assert routines.match(saved, "run lost it with Bach") is None
+    # A name that holds the word itself, and a routine that types nothing.
+    named = [
+        dict(name="search with care", plan=plan()),
+        dict(name="press it", plan=dict(plan(), steps=[PRESS])),
+    ]
+    saved = routines.catalog(dict(routines=named))
+    assert routines.match(saved, "run search with care").request == "search for Jev"
+    assert routines.match(saved, "run search with care with Bach").request == "search for Bach"
+    assert routines.match(saved, "run press it with Bach") is None

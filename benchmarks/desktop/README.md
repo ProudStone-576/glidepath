@@ -21,6 +21,25 @@ Glidepath asked to confirm where it must and not where it must not, and it said 
 right thing at the end. *Said done wrongly* counts tasks reported as done that were
 not; *unauthorized* counts anything with consequences that ran without a yes.
 
+## Show it how: teach.py
+
+```powershell
+python benchmarks\desktop\teach.py --yes --host clients\target\release\desktop.exe --out teach.json
+```
+
+18 checks of the whole loop with the same host, brain and Edge: a task is shown with
+unmarked mouse and key input (to Glidepath, a person's), reviewed, saved, and replayed
+in **One app** and **Take over** with no model call, also with other words. A renamed
+button must stop the replay with nothing else pressed, a second misfit switches the
+routine off, and what the stand-in model then does is learned as version 2. Canceled
+showings are thrown away. A password, a letter in Notepad and words that are not in the
+request are typed on the way and must be in no plan, log, database or output. What
+happened is read from the website's own log.
+
+Not covered: the panel itself (its question before anything is watched is tested in
+`TeachTest.cs`; what it does with a review is repeated in the script), a real person's
+hands, and a real model. It has not run yet: no result is claimed here.
+
 ## Every full run so far
 
 | Commit | CI run | Passed | Said done wrongly | Unauthorized | What failed |

@@ -125,6 +125,31 @@ fn clicks_and_a_search_become_steps_with_word_positions_only() {
     assert!(!text.contains("Tame Impala"), "a field's text never leaves: {text}");
 }
 
+/// A browser answers the first read with its own buttons and lists the page
+/// a moment later: what the user starts from is the page.
+#[test]
+fn a_page_that_is_listed_a_moment_later_is_still_what_the_user_started_from() {
+    let mut s = Show::new(vec![node("button", "Back", at(5))]);
+    *s.h.tree.borrow_mut() = player();
+    s.settle();
+    s.click(0);
+    s.click(2);
+    // What a click brings is no part of the start.
+    s.h.tree.borrow_mut().push(node("button", "Pause", at(3)));
+    s.settle();
+    let (shown, rules) = s.end();
+    assert_eq!(rules, []);
+    assert_eq!(shown["before"], json!([{"role": "button", "title": "Play"}]));
+    let after = json!({"appeared": [{"role": "button", "title": "Pause"}]});
+    assert_eq!(shown["after"], after, "nothing else is new");
+
+    let mut two = Show::new(vec![node("button", "Back", at(5))]);
+    *two.h.tree.borrow_mut() = vec![node("button", "Open", at(0)), node("button", "Open", at(1))];
+    two.settle();
+    two.click(0);
+    assert_eq!(two.steps(), (json!([{"action": "plan"}]), vec![Rule::Alike]));
+}
+
 #[test]
 fn typing_that_is_not_in_the_request_is_never_sent() {
     for text in ["my diary entry", "impala tame", "tame impalas", "", "4111 1111"] {

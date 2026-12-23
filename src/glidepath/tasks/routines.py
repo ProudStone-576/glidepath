@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import takewhile
 from typing import Any
 
@@ -196,6 +196,24 @@ class Routine:
             ):
                 raise ValueError("a submit follows typing into the same field")
         return cls(request, target, parsed, Conditions.read(data))
+
+    def filled(self, text: str) -> Routine | None:
+        """This routine typing `text` instead of its own request's words, or
+        None: it types no words, or two different ones, or `text` is not
+        plain words by the same rules (`_word`). The request says so too, for
+        the planner that may have to finish it."""
+        spans = {(s.word, s.words) for s in self.steps if s.action == "type"}
+        words = text.split()
+        if len(spans) != 1 or not words:
+            return None
+        (word, count), request = spans.pop(), self.request.split()
+        request[word - 1 : word - 1 + count] = words
+        steps = tuple(replace(s, words=len(words)) if s.action == "type" else s for s in self.steps)
+        try:
+            read = Routine.read(replace(self, request=" ".join(request), steps=steps).payload())
+        except ValueError:
+            return None
+        return replace(read, name=self.name, off=self.off)
 
 
 @dataclass

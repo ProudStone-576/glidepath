@@ -83,12 +83,17 @@ original request and, optionally, `words` (2 to 6): that many consecutive
 plain words of it, as typed. A `submit` step (role and label of the search
 field just typed into) is Return in that field: replay presses it only while
 the client reports that field focused, and the submit asks as any other does.
+In Drive, when the field does not have the focus after typing, the replay first
+presses it by number. In Background it never does: the planner takes over.
 No element numbers, coordinates, field values or raw typing commands belong
 in a routine. A single left click can become a press on the named element
 under it. For other gestures the element, when known, is only a hint for the
 planner.
 
-The user can type or say `run <name>` in the same target app. Case,
+The user can type or say `run <name>` in the same target app, or `run <name>
+with <words>`: one to six plain words that take the place of the request's own
+in every `type` step and in the request (a plan that types nothing, or words
+it could not hold, is no match, and the planner gets the sentence). Case,
 punctuation, "please", "my" and "routine" around the name do not matter; the
 name itself must be whole. A name that fits two routines, a routine saved for
 another app, and Guide are refused with `error` code `routine` and a message for

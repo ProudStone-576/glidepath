@@ -171,7 +171,11 @@ sealed class Settings {
         string name = string.Join(" ", (text ?? "").Split((char[])null, StringSplitOptions.RemoveEmptyEntries));
         if (!name.StartsWith("run ", StringComparison.OrdinalIgnoreCase)) return null;
         name = name.Substring(4);
-        return Find(name) ?? (name.EndsWith(".", StringComparison.Ordinal) ? Find(name.Substring(0, name.Length - 1)) : null);
+        var found = Find(name) ?? (name.EndsWith(".", StringComparison.Ordinal) ? Find(name.Substring(0, name.Length - 1)) : null);
+        // "run <name> with <other words>" is still that routine.
+        for (int at = name.Length; found == null && at > 0 && (at = name.LastIndexOf(" with ", at - 1, StringComparison.OrdinalIgnoreCase)) > 0; )
+            found = Find(name.Substring(0, at));
+        return found;
     }
 
     // Counts one replay; null when there is no such routine (any more).
