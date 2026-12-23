@@ -39,6 +39,7 @@ import providers  # noqa: E402
 import report  # noqa: E402
 import win  # noqa: E402
 from run import Brain, Host, Model, Quiet, edge, picture, serve  # noqa: E402  (benchmarks/desktop/run.py)
+import scenes  # noqa: E402, F401
 from scenes import TASKS, Eval, Hit, Plan, Scene, Values  # noqa: E402
 
 PRODUCT_SECONDS = 120  # how long Glidepath itself lets one task run (config.py max_seconds)

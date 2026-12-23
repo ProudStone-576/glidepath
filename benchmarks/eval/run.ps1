@@ -57,7 +57,7 @@ if ($Install) {
 }
 
 $run = @((Join-Path $PSScriptRoot 'run.py'), '--host', $exe, '--out', $Out, '--seed', $Seed)
-foreach ($m in $Model) { $run += @('--model', $m) }
+foreach ($m in ($Model -split ',')) { if ($m) { $run += @('--model', $m) } }  # -File hands a list over as one string
 if ($Quick) { $run += '--quick' }
 $commit = & { $ErrorActionPreference = 'Continue'; git.exe -C $root rev-parse --short=12 HEAD 2>$null }
 if ($commit) { $run += @('--commit', $commit) }
