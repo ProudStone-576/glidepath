@@ -1758,7 +1758,9 @@ fn an_approved_line_runs_only_in_the_window_it_was_approved_in() {
     // client.state with each approved line; the client checks it last.
     let (client_end, brain_end) = mem_pair();
     let (backends, h) = fakes::backends(None);
-    *h.foreground.borrow_mut() = Some(TargetBinding { pid: 10, start_time: 1 });
+    // A long pid: the token is random hex, and two digits turn up in it by chance.
+    let pid = 31_415_926;
+    *h.foreground.borrow_mut() = Some(TargetBinding { pid, start_time: 1 });
     let mut cfg = ClientConfig::new("glidepath-test/0.1");
     cfg.mode = Mode::Drive;
     cfg.drive_consent = true;
@@ -1772,7 +1774,7 @@ fn an_approved_line_runs_only_in_the_window_it_was_approved_in() {
     while !brain.idle() {}
     let front = state["front"].as_str().expect("a front token").to_string();
     assert_eq!(front.len(), 16, "opaque: {front}");
-    assert!(!front.contains("10"), "no pid in the token: {front}");
+    assert!(!front.contains(&pid.to_string()), "no pid in the token: {front}");
 
     let send = |c: &mut Client<MemTransport>, brain: &mut Brain, id: &str, expect: Value| {
         let mut one = cmd(id, "press return");

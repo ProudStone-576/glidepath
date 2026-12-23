@@ -783,14 +783,26 @@ fn whole_screen_take_over_types_and_presses_by_number() {
 }
 
 /// Live mode's audio on this machine's default devices: one second of the
-/// microphone arrives as 50 ms frames, and a short tone plays to the end.
+/// microphone arrives as 50 ms frames, and a short tone plays to the end. On a
+/// machine without one of the two, opening it says so in words.
 #[test]
 fn live_audio_records_the_microphone_and_plays_speech() {
     if !enabled() {
         return;
     }
-    use win::audio::{FRAME_BYTES, Player, Recorder};
-    let mut mic = Recorder::start().expect("a microphone");
+    use win::audio::{NO_MICROPHONE, NO_SPEAKERS, Player, Recorder};
+    match win::audio::microphones() {
+        0 => assert_eq!(Recorder::start().err().as_deref(), Some(NO_MICROPHONE)),
+        _ => records(Recorder::start().expect("a microphone")),
+    }
+    match win::audio::speakers() {
+        0 => assert_eq!(Player::open().err().as_deref(), Some(NO_SPEAKERS)),
+        _ => plays(Player::open().expect("speakers")),
+    }
+}
+
+fn records(mut mic: win::audio::Recorder) {
+    use win::audio::FRAME_BYTES;
     let t = Instant::now();
     let mut frames = Vec::new();
     while t.elapsed() < Duration::from_millis(1000) {
@@ -809,8 +821,9 @@ fn live_audio_records_the_microphone_and_plays_speech() {
         "{} frames",
         frames.len()
     );
+}
 
-    let mut speaker = Player::open().expect("speakers");
+fn plays(mut speaker: win::audio::Player) {
     let tone: Vec<u8> = (0..7200)
         .flat_map(|i| ((((i as f32) * 440.0 * std::f32::consts::TAU / 24_000.0).sin() * 1500.0) as i16).to_le_bytes())
         .collect();
