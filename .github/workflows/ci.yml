@@ -170,6 +170,25 @@ jobs:
             e2e --exact "$t" --test-threads=1 --nocapture || failed="$failed $t"
           done
           [ -z "$failed" ] || { echo "failed:$failed"; exit 1; }
+      # Times on a shared runner: compared only with other runs of this same
+      # step, never a pass mark.
+      - name: How fast the host reacts (stop, takeover, element tables, idle CPU)
+        if: ${{ !cancelled() }}
+        env:
+          GLIDEPATH_WINDOWS_E2E: "1"
+        run: |
+          mkdir -p .scratch
+          GLIDEPATH_RT_OUT="$(cygpath -w "$PWD/.scratch/realtime.json")"
+          export GLIDEPATH_RT_OUT
+          rustup run "$RUST_TOOLCHAIN" cargo test --release --locked --manifest-path clients/Cargo.toml -p glidepath-windows --test realtime_windows -- --nocapture
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: windows-desktop-times
+          path: .scratch/*.json
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 30
 
   # The Linux client's real backends against a virtual display, and the
   # AppImage build (never uploaded). Linux only, so no make target.

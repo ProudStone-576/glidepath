@@ -60,3 +60,8 @@ features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ]
+
+# The stand-in brain of tests/realtime_windows.rs: the server end of the
+# same WebSocket library the client uses.
+[dev-dependencies]
+tungstenite.workspace = true
