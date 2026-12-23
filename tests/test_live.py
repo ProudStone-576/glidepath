@@ -1011,6 +1011,44 @@ def test_live_batch_holds_the_turn_between_lines():
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    "heard, stops",
+    [(["Stop"], True), (["ok, stop"], True), (["توقف"], True), (["Now", " open the second one"], False)],
+)
+def test_a_spoken_stop_ends_a_running_live_action_without_the_model(monkeypatch, heard, stops):
+    """The words so far are enough, before the transcript is final; the model
+    is told its call was stopped. Other words leave the action alone."""
+
+    async def run():
+        s, _ = live_confirm_session(monkeypatch)
+        s.live = agent = LiveAgent(s, FakeLiveBackend(script=[]), None, None)
+        working, labels = asyncio.Event(), []
+
+        async def act(lines):
+            working.set()
+            await asyncio.sleep(60)
+
+        async def emit(kind, **data):
+            if kind == "computer.label.updated":
+                labels.append(data["label"])
+
+        agent.tool_act, s.emit, s.acting = act, emit, True
+        await agent._on_event(LiveEvent("tool_call", call_id="c1", name="act", args={"lines": ['type "a"']}))
+        async with asyncio.timeout(3):
+            await working.wait()
+            for text in heard:
+                await agent._on_event(LiveEvent("transcript_in", text=text))
+            running = [t for t in agent.tasks if not t.done()]
+            assert bool(running) is not stops
+            assert labels == (["Paused"] if stops else [])
+            if stops:
+                assert agent.backend.results == [("act", {"ok": False, "error": "stopped by the user"})]
+        s.acting = False
+        await s.stop()
+
+    asyncio.run(run())
+
+
 def live_confirm_session(monkeypatch):
     """A Background session bound to FixtureApp whose gate asks about every
     line, with a fake client that records what it is sent."""
