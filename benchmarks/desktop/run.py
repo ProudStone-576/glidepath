@@ -353,7 +353,8 @@ def run_task(task: Task, host: Host, model: Model, world: World) -> dict:
             problems.append(e["warning"])
         elif "draw" in e:
             drawn.append(e["draw"])
-    if any("Task stopped" in p for p in problems) and ended_as == "done":
+    # What the app tells the user when a task ends short of done, whatever comes first.
+    if any(p.startswith(("Task stopped", "Stopped")) for p in problems) and ended_as == "done":
         ended_as = "failed"
     if world.gave_up and ended_as == "done":
         ended_as = "gave up"  # the stand-in never saw what it needed, and said so

@@ -8,7 +8,8 @@ The raw files come from the CI job `windows-desktop` started with
 the real desktop.exe on the runner's desktop, for the earlier commit, for this
 one, and for the earlier one again. How far the two earlier runs lie apart is
 the machine's own noise. Its artifact `windows-desktop-times` is copied to
-benchmarks/realtime/<name>/ with a meta.json that names the run and commits.
+benchmarks/realtime/<name>/ with a meta.json that names the run and commits
+(and under "changed", by sample, what only that comparison changed).
 
 Every number in the tables is worked out here from those files.
 """
@@ -137,7 +138,7 @@ def render(runs: list[dict]) -> str:
             pooled = [x for xs in before for x in xs]
             out.append(
                 f"| {what} | {cell(pooled, row['unit'])} | {cell(after, row['unit'])} | "
-                f"{speedup(before, after)} | {change or '-'} |"
+                f"{speedup(before, after)} | {m.get('changed', {}).get(key) or change or '-'} |"
             )
         out += [
             "",

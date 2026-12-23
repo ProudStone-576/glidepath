@@ -103,6 +103,10 @@ cd clients\windows\packaging\out\stage
 .\Glidepath.exe --recognition-test  # Windows dictation on synthesized speech -> recognition.txt
 ```
 
+How fast it reacts on a real Windows desktop, before and after: [docs/SPEED.md](docs/SPEED.md).
+Whole tasks on a real desktop, with a stand-in model: [benchmarks/desktop](benchmarks/desktop/README.md).
+100 simulated tasks: [benchmarks/suite100](benchmarks/suite100/README.md).
+
 ## Use it from Claude Code, Codex, Cursor and other agents
 
 Glidepath is an MCP server, so any agent that speaks MCP can see your Windows screen and act through Glidepath's safety gate (`glidepath_observe`, `glidepath_run_task`, `glidepath_act`, `glidepath_point`, `glidepath_stop` and more). After installing the MSI:
