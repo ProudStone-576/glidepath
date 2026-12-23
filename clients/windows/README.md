@@ -45,6 +45,7 @@ $env:CARGO_TARGET_DIR = "C:\ft"
 | Act, drive | `SendInput`, every record tagged `EVENT_TAG` in `dwExtraInfo`; typed text goes one character per call with a 15 ms pause (one burst lost and repeated characters in Windows 11 Notepad, public #939), shorter for lines over 801 characters so all pauses of a line stay within 12 s (6 ms at the 2,000-character cap); before each character after the first, a user key or button press, a scroll, lost hooks, a held modifier or another window in front stops the line and lets go of held keys; refused while the user holds left or right Shift, Ctrl, Alt or Win (keys the agent holds itself are left out); in Private mode every point and press must be on the target's window and keys go out only while it is in front; punctuation through `VkKeyScanExW` on the foreground layout | `keys.rs` (`drive`, `pace_typing`, `modifier_guard`, `require_on_target`) |
 | Held keys and buttons | what the agent holds (`hold control`, `hold mouse`) is tracked and let go of on Esc twice, takeover, `release all`, a `SendInput` that Windows cuts short (including a character left half typed) and exit; `computer.input.nack` lists what was released | core `plan::Held`, `Input::release_all`; `keys.rs` |
 | Esc twice, takeover | `WH_KEYBOARD_LL` and `WH_MOUSE_LL` on their own thread, never swallowing input; the session polls them between brain messages and before every command; if the hook loop fails (`GetMessageW` returns -1) the session stops as if Esc was pressed twice | `hooks.rs`, core `safety.rs`, `session.rs` (`poll_user`) |
+| A task the user shows | the same hooks, with the click's point and the kind of a key, only while a demonstration runs; `ElementFromPoint` and a walk up the control view, `IsDialog`, `IsModal`; `ValuePattern` of the one search field typed in | `hooks.rs` (`shown_key`, `shown_mouse`), core `demo.rs`, `names.rs` |
 
 Esc twice stops the session in every mode. Takeover (user input interrupting
 the agent) applies while commands run or the agent holds a key or button,
@@ -90,7 +91,9 @@ fixture in Private mode, types into the field and presses the button through
 UI Automation, and checks that the fixture saw the press, the secret never
 appeared in any tree, every read and frame was the fixture's, a full-screen
 frame is a JPEG of the primary display, and the hooks turn the user's Esc
-twice into a stop while ignoring the agent's own tagged Esc.
+twice into a stop while ignoring the agent's own tagged Esc. One test shows a
+task with real clicks: the button becomes a step, the password field ends the
+recording, and the secret never comes out.
 
 ## What has never run on real Windows
 

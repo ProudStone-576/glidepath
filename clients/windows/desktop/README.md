@@ -10,13 +10,14 @@ Extract the full portable ZIP and start `Glidepath.exe` on Windows 10 or 11 x64 
 | `AppLaunch.cs`, `LocalVoice.cs` | Fixed app launch list and offline Whisper |
 | `Brain.cs` | The planner process, kept warm between requests |
 | `Session.cs` | One request: a desktop host connected to the brain |
-| `Settings.cs` | `%APPDATA%\Glidepath\settings.json`, DPAPI-encrypted keys, history |
+| `Settings.cs` | `%APPDATA%\Glidepath\settings.json`, DPAPI-encrypted keys, history, saved routines with their versions and counts |
+| `Teach.cs` | “Show it how”: the question, the visible state, the review, and the list of routines |
 | `Theme.cs` | Light and dark palettes that follow the Windows app theme |
 | `Companion.cs` | The click-through layer over the screen: cursor, messages, drawings |
 | `Drawings.cs` | Draws the shapes, ink, labels and answer cards the host sends |
 | `Look.cs` | Glidepath's own colours, text size and cursor speed, and the words that change them |
 | `DesktopLive.cs` | Conversations with a realtime model, typing while it listens |
-| `LookTest.cs`, `DrawingTest.cs` | Self-tests of the two above |
+| `LookTest.cs`, `DrawingTest.cs`, `TeachTest.cs` | Self-tests of the look, the drawings, and routines |
 | `Voice.cs`, `SpeechInput.cs` | Microphone capture, speech gate, Windows dictation grammar |
 | `Panel.xaml` | Panel layout |
 | `make-icon.ps1` | Draws `glidepath.ico` |
@@ -49,6 +50,10 @@ The companion follows target coordinates, changes state, reacts to the microphon
 
 **Its look.** “Make your text yellow”, “make your background black”, “bigger text for your answers”, “slow down your cursor”, “stop drawing on my screen”, “reset your colors”. These run in the app, without the AI, and are also in Settings. The sentence has to be about Glidepath (“your”, “Glidepath's”): “make the text bigger” is about your document and goes to the AI. If two colours would be hard to read together, the other one changes too, and Glidepath says so.
 
+**Routines.** After a task in one picked app is confirmed on screen, Save as routine keeps its steps. `run <its name>` replays them without the AI. Saving under the same name makes the next version and keeps the one before. The Routines button at the bottom lists each routine with its version and how its replays went. There you can go back to the version before, or switch a routine off or on. Two replays in a row that do not fit the app any more switch it off by themselves. Then `run <its name>` uses the AI, and a confirmed run offers a new version. Stopping a replay is not a failure.
+
+**Show it how.** Pick an app, type the request, press Show it how, read what is recorded, and press Start showing. Do the steps with single left clicks. In a search field, type words exactly as they are in your request, then press Enter. The status says “Watching you” and counts the steps. Done showing lists every step, and you choose whether to save them. Cancel, Esc twice or five minutes throw everything away. A password field, a dialog, a control without a name, a shortcut, a double click, a right click or other typing ends the recording at that point: the AI does the rest when you replay it, and Glidepath says which rule it was. After a task that failed or that you stopped, the same button is next to the log, for the same request.
+
 The microphone button fills a draft. Review it and press Enter. Hands-free voice (Ctrl + L) submits each phrase after a pause until stopped. Speech in the room can trigger actions, so try Preview first. The portable build uses offline English Whisper by default. Windows Speech is the fallback without the speech folder. Optional server modes send 24 kHz audio in 50 ms packets to the planner for transcription through a separately configured Whisper server or OpenAI.
 
 To reproduce the portable speech folder, use whisper.cpp b5907 from `https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip` (SHA-256 `ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b`). Copy whisper-cli.exe, whisper.dll and ggml*.dll into speech. Save `https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en-q5_1.bin` as speech/base.en.bin (SHA-256 `4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f`). Include the whisper.cpp and Whisper MIT licenses. The MSI build does not bundle these optional files.
@@ -74,8 +79,8 @@ To run every self-test:
 
 Build with Python 3.13, a Windows Rust toolchain supporting edition 2024, the .NET SDK (for WiX) and .NET Framework 4.8. Tests run in a writable directory and use a throwaway settings file, never your own.
 
-- `--smoke` renders preview.png and preview-settings.png and runs two demo requests on one warm planner. Then it plays a conversation with the lines a host would send, and lets a scripted planner draw on the screen (overlay.png). smoke.txt reports both timings, the steps, companion flights, that history was saved, and each check.
-- `--settings-test` checks the DPAPI key round trip, that keys are never stored in plain text, the history limit and de-duplication, recovery from a damaged file, which words change the look, which keys the planner gets, and the pixels of every kind of drawing (drawings.png, drawings-large.png). Report: settings-test.txt.
+- `--smoke` renders preview.png, preview-settings.png and preview-teach.png and runs two demo requests on one warm planner. Then it plays a conversation and a “Show it how” with the lines a host would send, and lets a scripted planner draw on the screen (overlay.png). smoke.txt reports both timings, the steps, companion flights, that history was saved, and each check.
+- `--settings-test` checks the DPAPI key round trip, that keys are never stored in plain text, the history limit and de-duplication, recovery from a damaged file, routines (files from before versions, counts, switching off, going back), which words change the look, which keys the planner gets, and the pixels of every kind of drawing (drawings.png, drawings-large.png). Report: settings-test.txt.
 - `--voice-test` sends two synthesized spoken turns through the voice pipeline. Report: voice-test.txt.
 - `--recognition-test` checks synthesized speech with the bundled recognizer or Windows dictation. Report in recognition.txt.
 

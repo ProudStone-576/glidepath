@@ -73,7 +73,8 @@ Glidepath.exe (C# WPF)  ──spawns──▶  brain (Python: planner, instant e
 | MCP execution layer | Verified: tools list over stdio, Claude Desktop connected | 17 Dec |
 | Prompt-injection hardening | Implemented: screen text, element names and app state go to models marked untrusted | `src/glidepath/brain/loop.py`, `src/glidepath/server/session.py` |
 | 100-task evaluation suite | Implemented: 100 simulated tasks, 21 held out (OFFLINE-BENCHMARKS.md); real-desktop set is 10 tasks | `benchmarks/offline/`, `clients/windows/tests/bench_windows.rs` |
-| Saved routines on Windows | Implemented and tested offline (lowercase roles, multi-word search, focus-bound submit); the Windows app saves and replays them | `benchmarks/offline/learning.py`, `tests/test_routine_steps.py` |
+| Saved routines on Windows | Implemented and tested offline (lowercase roles, multi-word search, focus-bound submit, conditions, versions, switching off); the Windows app saves and replays them | `benchmarks/offline/learning.py`, `tests/test_routine_steps.py`, `tests/test_routine_learning.py` |
+| Learning from the user's own clicks | Implemented for the Windows app; tested on fake windows and type-checked for Windows, not yet used on a real desktop | `clients/core/tests/demo.rs`, `clients/windows/tests/e2e_windows.rs` |
 
 ## Where the time goes (measured)
 

@@ -96,3 +96,47 @@ confirmation and client acknowledgment. An unresolved step passes the
 original request and progress to the configured planner. A denial, a stop
 or an uncertain acknowledgment ends the run. Guide never acts. Clients
 without this capability keep the ordinary task flow.
+
+### Conditions, outcomes and demonstrations
+
+A client that stores conditions with a plan and counts replays also sends the
+capability `routines.learn`, in a session with a target app. The brain confirms
+it with `session.created.routines_learn == true`. Without it, none of the
+messages below are sent, and a plan has neither `before` nor `after`.
+
+A plan's `before` lists up to four controls that must be there before the
+first step. Its `after` lists up to four that must have `appeared`, and up to
+four that must be `gone`, after the last one. Each is a role and a title of a
+named control, never a value. Titles with numbers, times or dates and private
+names are left out. A missing `before` hands over to the planner before
+anything is pressed. When `after` does not hold, the brain hands over too and
+never reports the replay as done.
+
+`routine.replayed` says how a replay ended, before the task's own end:
+`{name, ok}`, with `checked: true` when `after` was seen, or with the 1-based
+`step` and a `reason`:
+
+| Reason | Meaning |
+|---|---|
+| `interface_changed` | No single enabled control has that role and name |
+| `precondition`, `postcondition` | `before` or `after` did not hold |
+| `refused` | The safety gate or the user said no to a step |
+| `stopped` | The user stopped it. Not a failure |
+| `planned` | The plan leaves the rest to the planner. Not a failure |
+| `failed` | Anything else, such as a missing acknowledgment |
+| `off` | The row said `off: true`, so the planner does the saved request |
+
+A dry run changes nothing on the screen, so only `off` is reported for one.
+When the client stops the session itself, no report may arrive. A row with
+`off: true` keeps its name reserved. A verified planner run of it carries the
+new plan in `task.updated.routine`, for the client to save as the next version.
+
+`routine.demonstrated` carries what the user showed once, after agreeing to it:
+the `request`, `steps` in the plan's own format, and the controls seen at the
+start and the end. A client sends it only when the user ends the demonstration.
+It never contains keys, field values, coordinates, or anything about another
+app. Typing is word positions in the request, or a `plan` step. The brain
+reads it with the rules for a saved plan and answers with one
+`routine.review`: a `routine` the user may save, or a `reason` in words. It
+starts no task and calls no model. A demonstration is data, never permission:
+replayed steps pass the same gate and confirmations.
