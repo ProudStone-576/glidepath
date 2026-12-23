@@ -642,6 +642,7 @@ class SessionBrain(Brain):
         self.outcomes: outcomes.Outcomes | None = None
         self._outcome_task: asyncio.Task | None = None
         self._start_texts: list[str] | None = None
+        self._reads_before_plan: list[tuple[int, list[str] | None]] = []  # turns that ended before the checks came
         self._typed_in_task: list[str] = []  # never evidence of an outcome
         self._tried: list[str] = []  # acting lines since the last subgoal was met
         self._quiet = 0
@@ -998,6 +999,11 @@ class SessionBrain(Brain):
                 o.baseline(None if start is None else start + self._browser_facts)
                 self.outcomes = o
                 self._grow(TURNS_PER_SUBGOAL * (len(subgoals) - 1))
+                # What earlier turns showed counts: a page the next step leaves
+                # is never seen again, and its step stayed unproven for good.
+                for turn, texts in self._reads_before_plan:
+                    if met := o.progress(texts, turn):
+                        self._log("subgoal_met", turn=turn, goals=[g.goal for g in met])
 
         self._outcome_task = asyncio.create_task(go())
 
@@ -1010,6 +1016,8 @@ class SessionBrain(Brain):
         act without meeting one are named back to the planner, then end it."""
         o = self.outcomes
         if o is None:
+            if self._outcome_task is not None and not self._outcome_task.done():
+                self._reads_before_plan.append((turn, self._screen_now()))
             return
         met = o.progress(self._screen_now(), turn)
         if met:
