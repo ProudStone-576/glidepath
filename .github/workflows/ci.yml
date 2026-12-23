@@ -130,10 +130,13 @@ jobs:
           e2e() { rustup run "$RUST_TOOLCHAIN" cargo test --locked --manifest-path clients/Cargo.toml -p glidepath-windows --test e2e_windows -- "$@"; }
           tests=$(e2e --list --format terse | sed -n 's/: test$//p')
           [ -n "$tests" ] || { echo "no e2e tests listed"; exit 1; }
+          # Every test runs, also after one failed: the job then fails with all their names.
+          failed=""
           for t in $tests; do
             echo "== $t"
-            e2e --exact "$t" --test-threads=1 --nocapture
+            e2e --exact "$t" --test-threads=1 --nocapture || failed="$failed $t"
           done
+          [ -z "$failed" ] || { echo "failed:$failed"; exit 1; }
 
   # The Linux client's real backends against a virtual display, and the
   # AppImage build (never uploaded). Linux only, so no make target.

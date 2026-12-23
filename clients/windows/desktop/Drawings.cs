@@ -19,8 +19,10 @@ sealed class Drawing {
     public double? Width, Speed, Life;  // Life in seconds
     public bool Straight;
     public double Born;
-    internal FormattedText Laid;  // the text as laid out for LaidFor
-    internal object LaidFor;
+    internal FormattedText Laid;  // the text as laid out for LaidFor, in LaidIn
+    internal Ink LaidFor;
+    internal Size LaidIn;
+    internal double FirstSize, LaidSize;  // text size when it appeared, and now
 
     public static Drawing From(IDictionary<string,object> mark, double now) {
         var d = new Drawing { Key = Convert.ToInt64(mark["key"]), Shape = (string)mark["shape"], Born = now };
@@ -248,29 +250,44 @@ sealed class DrawingBoard {
 
     static void Write(DrawingContext dc, Drawing d, Rect area, Point[] p, Ink ink, double dip) {
         bool answer = d.Shape == "answer", card = answer || d.Shape == "card" || d.Shape == "text";
-        double across = (answer ? 18 : card ? 14 : 10) * ink.Size, down = (answer ? 16 : card ? 11 : 5) * ink.Size;
-        // The colour bar of a card, a label or a shape's text ties it to its drawing.
-        double bar = d.Color.HasValue && !answer ? 4 * ink.Size : 0;
-        if (area.Width <= 2 * across + bar + 8 || area.Height <= 2 * down + 8) return;
-        if (d.Laid == null || d.LaidFor != ink) {
-            d.Laid = answer ? Markdown.Lay(d.Text, ink, 14.5 * ink.Size, dip) : Plain(d.Text, ink.Text, (card ? 14 : 13.5) * ink.Size, dip);
+        // At size 1: the space beside and above the text, its size, and a colour
+        // bar that ties a card, a label or a shape's text to its drawing.
+        double across = answer ? 18 : card ? 14 : 10, down = answer ? 16 : card ? 11 : 5, letters = answer ? 14.5 : card ? 14 : 13.5;
+        double bar = d.Color.HasValue && !answer ? 4 : 0;
+        if (d.Laid == null || d.LaidFor != ink || d.LaidIn != area.Size) {
+            if (d.FirstSize == 0) d.FirstSize = ink.Size;
+            // The area was made for the size the text had when it appeared. Made
+            // bigger since then, it grows if it still fits; one line always has to.
+            double line = area.Height / (letters * 1.4 + 2 * down);
+            foreach (double size in new[] { ink.Size, Math.Min(ink.Size, d.FirstSize), Math.Min(Math.Min(ink.Size, d.FirstSize), line) }) {
+                double wide = area.Width - (2 * across + bar) * size, high = area.Height - 2 * down * size;
+                if (wide < 8 || high < 4) continue;
+                var laid = answer ? Markdown.Lay(d.Text, ink, letters * size, dip) : Plain(d.Text, ink.Text, letters * size, dip);
+                laid.MaxTextWidth = wide;
+                bool fits = laid.Height <= high;
+                laid.MaxTextHeight = high;
+                laid.Trimming = TextTrimming.WordEllipsis;
+                d.Laid = laid;
+                d.LaidSize = size;
+                if (fits) break;
+            }
             d.LaidFor = ink;
+            d.LaidIn = area.Size;
         }
+        if (d.Laid == null) return;  // no room for a single letter
         var text = d.Laid;
-        // Setting these lays the text out again: only when they changed.
-        double wide = area.Width - 2 * across - bar, high = area.Height - 2 * down;
-        if (text.MaxTextWidth != wide) text.MaxTextWidth = wide;
-        if (text.MaxTextHeight != high) text.MaxTextHeight = high;
-        if (text.Trimming != TextTrimming.WordEllipsis) text.Trimming = TextTrimming.WordEllipsis;
+        across *= d.LaidSize;
+        down *= d.LaidSize;
+        bar *= d.LaidSize;
         double w = Math.Min(area.Width, text.Width + 2 * across + bar + 1), h = Math.Min(area.Height, text.Height + 2 * down);
         // Text above its shape sits on it; an arrow's text is centred on the tail.
         double x = d.Shape == "arrow" ? area.X + (area.Width - w) / 2 : area.X;
         bool above = !card && d.Shape != "label" && d.Shape != "step" && area.Bottom <= p.Min(q => q.Y) + 1;
         double y = above ? area.Bottom - h : d.Shape == "step" ? area.Y + (area.Height - h) / 2 : area.Y;
-        double round = (card ? 12 : 8) * ink.Size;
+        double round = (card ? 12 : 8) * d.LaidSize;
         var box = new Rect(x, y, w, h);
         dc.DrawRoundedRectangle(ink.Back, new Pen(Ink.Frozen(Color.FromArgb(70, 128, 128, 128)), 1), box, round, round);
-        if (bar > 0) dc.DrawRoundedRectangle(Ink.Frozen(d.Color.Value), null, new Rect(x + 5 * ink.Size, y + down, bar, Math.Max(1, h - 2 * down)), bar / 2, bar / 2);
+        if (bar > 0) dc.DrawRoundedRectangle(Ink.Frozen(d.Color.Value), null, new Rect(x + 5 * d.LaidSize, y + down, bar, Math.Max(1, h - 2 * down)), bar / 2, bar / 2);
         dc.DrawText(text, new Point(x + across + bar, y + down));
     }
 }

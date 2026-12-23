@@ -34,6 +34,8 @@ sealed partial class Desktop {
         return vendor == "gemini-live" ? "gemini" : vendor == "openai-realtime" ? "openai" : vendor;
     }
 
+    internal static string VoiceName(int index) { return LiveChoices[index].ToString(); }
+
     static string LiveName(string spec) {
         var choice = LiveChoices.FirstOrDefault(c => c.Spec == spec);
         return choice == null || spec.Length == 0 ? spec : choice.Name;

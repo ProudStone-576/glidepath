@@ -26,6 +26,7 @@ sealed partial class Desktop {
         public string Name { get; set; }
         public string Spec { get; set; }
         public string About { get; set; }
+        public override string ToString() { return Name; }  // for screen readers too
     }
 
     const string Custom = "custom";

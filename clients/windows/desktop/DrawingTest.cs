@@ -42,6 +42,15 @@ static class DrawingTest {
         return (x, y) => data[(y * W + x) * 4 + 3] != 0;
     }
 
+    // How many pixels have the colour of the text.
+    static int Letters(DrawingBoard board, double size) {
+        var data = new byte[W * H * 4];
+        Picture(board, 1, new Ink("#FFFFFF", "#000000", size)).CopyPixels(data, W * 4, 0);
+        int found = 0;
+        for (int i = 0; i < data.Length; i += 4) if (data[i] > 150 && data[i + 1] > 150 && data[i + 2] > 150) found++;
+        return found;
+    }
+
     static bool Inside(Func<int,int,bool> on, int x, int y, int w, int h) {
         bool any = false;
         for (int py = 0; py < H; py++) for (int px = 0; px < W; px++) {
@@ -73,6 +82,15 @@ static class DrawingTest {
             on = Pixels(new[] { Mark(1, shape, "[[300,200]]", Written(Long, "[300,200,320,180]")) }, 1, new Ink("#FFFFFF", "#0B1F4B", size));
             checks.Add(shape + " stays in its area at size " + size, Inside(on, 300, 200, 320, 180));
         }
+        // Asked for bigger text while a label is up: it stays readable.
+        var label = new DrawingBoard();
+        label.Apply(Line(Mark(1, "label", "[[300,200]]", Written("Not this one", "[300,200,130,33]"))), 0);
+        int small = Letters(label, 1), large = Letters(label, 2.2);
+        checks.Add("a label stays readable when the text gets bigger", small > 80 && large >= small);
+        var card = new DrawingBoard();
+        card.Apply(Line(Mark(1, "card", "[[300,200]]", Written("Short", "[300,200,300,120]"))), 0);
+        checks.Add("a card with room grows with the text", Letters(card, 1) * 2 < Letters(card, 2.2));
+        checks.Add("a list shows names", new[] { "Gemini Live" }.SequenceEqual(new[] { Desktop.VoiceName(1) }));
         on = Pixels(new[] { Mark(1, "box", "[[300,300],[500,400]]", Written("Save is here", "[300,240,320,54]")) }, 1);
         checks.Add("text above a box sits on it", on(306, 285) && !on(306, 245) && on(400, 300));
         on = Pixels(new[] { Mark(1, "box", "[[100,100],[300,200]]"), "{\"move\":{\"keys\":[1],\"dx\":400,\"dy\":50.5}}" }, 1);

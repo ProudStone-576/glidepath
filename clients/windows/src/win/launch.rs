@@ -415,6 +415,45 @@ fn wait_ready(before: &Before, app: Option<&str>) -> Option<String> {
     None
 }
 
+/// The name File Explorer shows for a folder, in this PC's language.
+fn display_name(folder: &Path) -> Option<String> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{IShellItem, SHCreateItemFromParsingName, SIGDN_NORMALDISPLAY};
+    // SAFETY: COM calls on this thread (initialized by win::init); the name
+    // the shell allocates is copied, then freed.
+    unsafe {
+        let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(folder.as_os_str()), None).ok()?;
+        let raw = item.GetDisplayName(SIGDN_NORMALDISPLAY).ok()?;
+        let name = raw.to_string().ok();
+        CoTaskMemFree(Some(raw.0 as *const _));
+        name
+    }
+}
+
+/// How long File Explorer gets to go to the folder once its window is there.
+const FOLDER_LIMIT: Duration = Duration::from_secs(4);
+
+/// File Explorer shows its window, titled with its own name, before it has
+/// gone to the folder: keys or clicks sent then would miss. Wait until the
+/// title names the folder. Not an error when it never does (the user can
+/// have titles switched to something else): the window itself is ready.
+fn wait_for_folder(folder: &Path) {
+    let leaf = folder.file_name().map(|n| n.to_string_lossy().into_owned());
+    let names: Vec<String> = [display_name(folder), leaf]
+        .into_iter()
+        .flatten()
+        .map(|n| n.to_lowercase())
+        .collect();
+    let started = Instant::now();
+    while started.elapsed() < FOLDER_LIMIT {
+        let title = window_title(foreground()).to_lowercase();
+        if names.iter().any(|n| title.contains(n)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
 /// The window answers messages (not hung), waiting at most a second.
 fn answers(hwnd: HWND) -> bool {
     let mut answer = 0usize;
@@ -474,6 +513,9 @@ pub fn open(name: &str) -> Result<Opened, String> {
                     return Err(format!("could not open the {app} folder"));
                 }
                 let shown = wait_ready(&before, Some("explorer"));
+                if shown.is_some() {
+                    wait_for_folder(&folder);
+                }
                 return Ok(Opened {
                     via: "known_folder",
                     ready: shown.is_some(),

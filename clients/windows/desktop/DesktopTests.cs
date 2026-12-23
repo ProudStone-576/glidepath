@@ -42,10 +42,13 @@ sealed partial class Desktop {
     }
 
     void Preview() {
+        double limit = panel.MaxHeight;  // the panel scrolls; the pictures show all of it
+        panel.MaxHeight = double.PositiveInfinity;
         Snapshot("preview.png", 900);
         Get<Border>("Settings").Visibility = Visibility.Visible;
         Snapshot("preview-settings.png", 2000);
         Get<Border>("Settings").Visibility = Visibility.Collapsed;
+        panel.MaxHeight = limit;
     }
 
     void Snapshot(string name, double height) {
