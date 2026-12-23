@@ -554,7 +554,7 @@ impl Demonstration {
 
     /// The user is done: what goes to the brain. It holds roles, names and
     /// word positions, and nothing that a rule kept out.
-    pub fn finish(mut self, b: &mut Backends) -> RoutineDemonstrated {
+    pub fn finish(&mut self, b: &mut Backends) -> RoutineDemonstrated {
         self.typing_ends(b);
         // The planner judges the end of a task it finishes itself.
         let end = if self.over() { None } else { self.read(b) };
@@ -577,10 +577,11 @@ impl Demonstration {
                 gone: new(first.clone(), &end),
             }
         });
-        self.steps.truncate(MAX_SENT);
+        let mut steps = std::mem::take(&mut self.steps);
+        steps.truncate(MAX_SENT);
         RoutineDemonstrated {
-            request: self.request,
-            steps: self.steps,
+            request: self.request.clone(),
+            steps,
             before,
             after: after.filter(|a| !(a.appeared.is_empty() && a.gone.is_empty())),
         }
@@ -609,7 +610,7 @@ impl<T: Transport> Client<T> {
     }
 
     /// Send what was shown; the brain answers with `routine.review`.
-    pub fn end_demonstration(&mut self, d: Demonstration) -> Result<(), String> {
+    pub fn end_demonstration(&mut self, d: &mut Demonstration) -> Result<(), String> {
         let shown = d.finish(&mut self.b);
         self.send(ev::ROUTINE_DEMONSTRATED, &shown)
     }

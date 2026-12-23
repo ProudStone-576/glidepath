@@ -952,6 +952,105 @@ fn hit_tests_name_the_window_and_control_a_click_would_land_on() {
     drop(first);
 }
 
+/// The user shows a task: real clicks and keys through the hooks, resolved by
+/// UI Automation. The button becomes a step with its name, the password field
+/// ends the recording, and nothing of what was typed or held comes out.
+#[test]
+fn a_shown_task_names_the_button_and_never_the_password_field() {
+    if !enabled() {
+        return;
+    }
+    use glidepath_client_core::demo::{Demonstration, Rule};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN,
+        MOUSEEVENTF_LEFTUP, MOUSEINPUT, SendInput, VIRTUAL_KEY,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::SetCursorPos;
+    win::init().unwrap();
+    let fx = fixture();
+    let app = loop {
+        if let Ok(t) = win::find_target("glidepath-fixture")
+            && t.pid == fx.pid
+        {
+            break t;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    bring_to_front(app);
+    let mut b = win::backends(Some(app), false).unwrap();
+    let (_, window) = win::probe::windows()
+        .into_iter()
+        .find(|(_, w)| w.owner == app && w.on_screen)
+        .expect("fixture window");
+    let place = |x: f64, y: f64| {
+        (
+            window.rect[0] + x * window.rect[2] / 440.0,
+            window.rect[1] + y * window.rect[3] / 200.0,
+        )
+    };
+    let _monitor = win::monitor::Monitor::start().unwrap();
+    let mut d = Demonstration::start(&mut b, app, vec![], "press the button").unwrap();
+    let showing = win::monitor::Showing::start().unwrap();
+    // Untagged, as a person's input is.
+    let send = |inputs: &[INPUT]| {
+        // SAFETY: initialized input records.
+        unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
+    };
+    let mut watch = |d: &mut Demonstration| {
+        let until = Instant::now() + Duration::from_millis(600);
+        while Instant::now() < until {
+            for seen in showing.drain() {
+                d.see(&mut b, seen, win::monitor::now());
+            }
+            d.idle(&mut b);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let click = |(x, y): (f64, f64)| {
+        // SAFETY: moves the pointer of the desktop given to this test.
+        let _ = unsafe { SetCursorPos(x as i32, y as i32) };
+        let button = |flags| INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dwFlags: flags,
+                    ..Default::default()
+                },
+            },
+        };
+        send(&[button(MOUSEEVENTF_LEFTDOWN)]);
+        std::thread::sleep(Duration::from_millis(60));
+        send(&[button(MOUSEEVENTF_LEFTUP)]);
+    };
+    click(place(160.0, 128.0));
+    watch(&mut d);
+    assert_eq!((d.count(), &d.kept_out[..]), (1, &[][..]), "on screen: {}", on_screen());
+    click(place(164.0, 60.0));
+    watch(&mut d);
+    let key = |up: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(0x51),
+                dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() },
+                ..Default::default()
+            },
+        },
+    };
+    send(&[key(false), key(true)]);
+    watch(&mut d);
+    assert_eq!(d.kept_out, [Rule::Password]);
+    drop(showing);
+    let mut b = b;
+    let shown = d.finish(&mut b);
+    let steps = serde_json::to_value(&shown.steps).unwrap();
+    assert_eq!(
+        steps,
+        serde_json::json!([{"action": "press", "role": "button", "label": "Press me"}, {"action": "plan"}])
+    );
+    assert!(!format!("{shown:?}").contains(SECRET));
+}
+
 /// Launch benchmark on this desktop: each app is opened by name and timed
 /// until its window is in front and answering; the window it opened is
 /// closed again. Apps that are not installed are reported, not failed.

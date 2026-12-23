@@ -9,7 +9,8 @@
 //! and counts as the user's, which is the safe side. Background mode posts
 //! window messages that never pass through these hooks.
 
-use glidepath_client_core::safety::{UserEvent, UserEventKind};
+use glidepath_client_core::demo::{Input, Seen};
+use glidepath_client_core::safety::{EVENT_TAG, UserEvent, UserEventKind};
 
 pub const WM_KEYDOWN: u32 = 0x0100;
 pub const WM_KEYUP: u32 = 0x0101;
@@ -156,6 +157,62 @@ pub fn mouse(wparam: u32, extra: usize, t: f64) -> Option<UserEvent> {
     })
 }
 
+/// The modifier keys that are down while another key goes down.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Modifiers {
+    pub ctrl: bool,
+    pub alt: bool,
+    /// The right Alt: with Ctrl it is AltGr, which types characters.
+    pub right_alt: bool,
+    pub win: bool,
+}
+
+/// A key press while the user shows a task (`demo`): what kind of thing it
+/// was, never which key. None for a release, a modifier by itself, and the
+/// agent's own input.
+pub fn shown_key(wparam: u32, vk: u32, extra: usize, held: Modifiers, t: f64) -> Option<Seen> {
+    if !matches!(wparam, WM_KEYDOWN | WM_SYSKEYDOWN) || extra as i64 == EVENT_TAG {
+        return None;
+    }
+    let types = matches!(vk,
+        0x08 | 0x20..=0x28 | 0x2E // Backspace, Space, the caret keys, Delete
+        | 0x30..=0x39 | 0x41..=0x5A | 0x60..=0x6F // digits, letters, the number pad
+        | 0xBA..=0xC0 | 0xDB..=0xDF | 0xE1 | 0xE2 // punctuation
+        | 0x15..=0x1A | 0x1C..=0x1F | 0xE5 | 0xE7 // input methods, and text sent as characters
+    );
+    let input = match vk {
+        // Shift, Ctrl, Alt, the Windows keys and the locks: what they change comes next.
+        0x10..=0x12 | 0x14 | 0x5B | 0x5C | 0x90 | 0x91 | 0xA0..=0xA5 => return None,
+        _ if held.win => Input::Shortcut,
+        _ if held.ctrl && held.right_alt && types => Input::Typed,
+        // Select all, copy, paste, cut, redo, undo, and moving or deleting by words.
+        0x08 | 0x25..=0x28 | 0x2E | 0x23 | 0x24 | 0x41 | 0x43 | 0x56 | 0x58..=0x5A if held.ctrl && !held.alt => {
+            Input::Typed
+        }
+        _ if held.ctrl || held.alt => Input::Shortcut,
+        0x0D => Input::Return,
+        0x09 => Input::Leave,
+        _ if types => Input::Typed,
+        _ => Input::Shortcut,
+    };
+    Some(Seen { input, t })
+}
+
+/// A mouse button or the wheel while the user shows a task. Moves are left
+/// out, and the agent's own input.
+pub fn shown_mouse(wparam: u32, (x, y): (i32, i32), extra: usize, t: f64) -> Option<Seen> {
+    let (x, y) = (x as f64, y as f64);
+    let input = match wparam {
+        _ if extra as i64 == EVENT_TAG => return None,
+        WM_LBUTTONDOWN => Input::Click { x, y },
+        WM_LBUTTONUP => Input::Release { x, y },
+        WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN => Input::OtherClick { x, y },
+        WM_MOUSEWHEEL | WM_MOUSEHWHEEL => Input::Scroll,
+        _ => return None,
+    };
+    Some(Seen { input, t })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -266,5 +323,83 @@ mod tests {
         assert!(!user(keyboard(WM_KEYUP, 0x10, 0, 0.0)));
         assert!(!user(mouse(WM_LBUTTONUP, 0, 0.0)));
         assert!(!user(mouse(WM_MOUSEMOVE, 0, 0.0)));
+    }
+
+    #[test]
+    fn a_shown_key_says_its_kind_and_never_which_one() {
+        let none = Modifiers::default();
+        let key = |vk, held| shown_key(WM_KEYDOWN, vk, 0, held, 1.0).map(|s| s.input);
+        for vk in [0x41, 0x5A, 0x31, 0x20, 0x08, 0x2E, 0x25, 0xBA, 0x60, 0xE5, 0xE7] {
+            // Equal for every one of them: nothing tells an A from a Z.
+            assert_eq!(
+                shown_key(WM_KEYDOWN, vk, 0, none, 1.0),
+                Some(Seen {
+                    input: Input::Typed,
+                    t: 1.0
+                }),
+                "{vk:#x}"
+            );
+        }
+        assert_eq!(key(0x0D, none), Some(Input::Return));
+        assert_eq!(key(0x09, none), Some(Input::Leave));
+        for vk in [VK_ESCAPE, 0x70, 0x74, 0x5D, 0x2C, 0xAD, 0xFF] {
+            assert_eq!(key(vk, none), Some(Input::Shortcut), "{vk:#x}");
+        }
+        for vk in [0x10, 0x11, 0x12, 0x14, 0x5B, 0xA0, 0xA3, 0xA5] {
+            assert_eq!(key(vk, none), None, "a modifier alone: {vk:#x}");
+        }
+        assert_eq!(shown_key(WM_KEYUP, 0x41, 0, none, 1.0), None);
+        assert_eq!(
+            shown_key(WM_KEYDOWN, 0x41, EXTRA_INFO, none, 1.0),
+            None,
+            "the agent's own"
+        );
+    }
+
+    #[test]
+    fn shortcuts_are_told_from_editing_and_from_altgr() {
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+        let alt = Modifiers {
+            alt: true,
+            ..Default::default()
+        };
+        let altgr = Modifiers {
+            ctrl: true,
+            alt: true,
+            right_alt: true,
+            ..Default::default()
+        };
+        let win = Modifiers {
+            win: true,
+            ..Default::default()
+        };
+        let key = |vk, held| shown_key(WM_SYSKEYDOWN, vk, 0, held, 1.0).unwrap().input;
+        for vk in [0x41, 0x43, 0x56, 0x58, 0x59, 0x5A, 0x08, 0x25] {
+            assert_eq!(key(vk, ctrl), Input::Typed, "{vk:#x}");
+        }
+        for vk in [0x53, 0x57, 0x4E, 0x0D, 0x09, 0x74] {
+            assert_eq!(key(vk, ctrl), Input::Shortcut, "{vk:#x}");
+        }
+        assert_eq!(key(0x51, altgr), Input::Typed, "@ on a German keyboard");
+        assert_eq!(key(0x73, altgr), Input::Shortcut);
+        assert_eq!(key(0x51, alt), Input::Shortcut);
+        let both = Modifiers { alt: true, ..ctrl };
+        assert_eq!(key(0x56, both), Input::Shortcut);
+        assert_eq!(key(0x56, win), Input::Shortcut, "the clipboard history");
+    }
+
+    #[test]
+    fn a_shown_click_has_its_place_and_moves_are_left_out() {
+        let at = |w| shown_mouse(w, (-20, 300), 0, 2.0).map(|s| s.input);
+        assert_eq!(at(WM_LBUTTONDOWN), Some(Input::Click { x: -20.0, y: 300.0 }));
+        assert_eq!(at(WM_LBUTTONUP), Some(Input::Release { x: -20.0, y: 300.0 }));
+        assert_eq!(at(WM_RBUTTONDOWN), Some(Input::OtherClick { x: -20.0, y: 300.0 }));
+        assert_eq!(at(WM_MOUSEWHEEL), Some(Input::Scroll));
+        assert_eq!(at(WM_RBUTTONUP), None);
+        assert_eq!(at(WM_MOUSEMOVE), None);
+        assert_eq!(shown_mouse(WM_LBUTTONDOWN, (1, 1), EXTRA_INFO, 2.0), None);
     }
 }

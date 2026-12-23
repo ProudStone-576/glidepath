@@ -75,8 +75,8 @@ impl Show {
         self.d.idle(&mut self.b);
     }
     fn end(mut self) -> (Value, Vec<Rule>) {
-        let rules = std::mem::take(&mut self.d.kept_out);
-        (serde_json::to_value(self.d.finish(&mut self.b)).unwrap(), rules)
+        let shown = serde_json::to_value(self.d.finish(&mut self.b)).unwrap();
+        (shown, std::mem::take(&mut self.d.kept_out))
     }
     fn steps(self) -> (Value, Vec<Rule>) {
         let (shown, rules) = self.end();
@@ -480,13 +480,13 @@ fn a_session_sends_one_message_at_the_end_and_nothing_when_canceled() {
         d
     };
     let (mut c, mut brain, h) = session();
-    let d = show(&mut c, &h);
+    let mut d = show(&mut c, &h);
     assert_eq!(
         text(&mut brain),
         Vec::<Value>::new(),
         "nothing goes out while the user shows"
     );
-    c.end_demonstration(d).unwrap();
+    c.end_demonstration(&mut d).unwrap();
     let sent = text(&mut brain);
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0]["type"], json!("routine.demonstrated"));

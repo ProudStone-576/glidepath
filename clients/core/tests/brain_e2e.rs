@@ -578,7 +578,7 @@ fn a_demonstration_comes_back_as_a_routine_or_in_words_why_not() {
             9.0,
         );
         h.tree.borrow_mut().push(node("button", "Shuffle", 200));
-        c.end_demonstration(d).unwrap();
+        c.end_demonstration(&mut d).unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
             match c.pump(Duration::from_millis(100)).unwrap() {
