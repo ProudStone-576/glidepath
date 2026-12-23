@@ -235,6 +235,28 @@ def failure_note(result, message: str) -> str:
 MAX_TALK_S = 120
 
 
+CHANGES_KEPT = 3  # how many changes of mind in a row the planner is told about
+
+
+def changed_request(said, text: str) -> str:
+    """One line with the requests a new one interrupted: on its own, "no, call
+    it Beta" cannot be planned, nor checked when it is done."""
+    if not said:
+        return text
+    earlier = "; then: ".join(" ".join(q.split()) for q, _ in said)
+    return f"{earlier}; then, while that was being done: {' '.join(text.split())}"
+
+
+def changed_hint(said) -> str:
+    rows = [f"- {json.dumps(q, ensure_ascii=False)}: {'; '.join(ran[-6:]) or 'nothing'}" for q, ran in said]
+    return (
+        "The user changed the request while you were working, and you were stopped. Their last words count: where "
+        "they correct or add to the earlier request, do it as changed and put right what was already done the old "
+        "way; where they ask for something else, do only that. What had run of each earlier request:\n"
+        + "\n".join(rows)
+    )
+
+
 class Session:
     def __init__(self, cfg, ws=None):
         self.ws = ws
@@ -351,6 +373,7 @@ class Session:
         # here; it reaches only the planner prompt.
         self.memory = ""
         self.user_tasks = set()  # task ids the user started in the app (origin "user")
+        self.said_so_far = []  # the requests the running task changed (`ask`): (request, lines that ran)
         self.routines = {}  # supplied by this client only, never read from another session
         self._receipts: dict = {}  # task id -> proof of done, sent with its final update
         self.displays = {}  # display id -> session.create display info (origin, size in points)
@@ -667,7 +690,7 @@ class Session:
                 if self.job is not None:
                     await asyncio.wait({self.job})
             if not self.guard_tripped():
-                await self.start(text, user=True)  # spoken by the user
+                await self.ask(text)  # spoken by the user
         except MissingSTTKey as exc:
             self.last_error = str(exc)
             await self.emit(
@@ -785,7 +808,10 @@ class Session:
                     raise ValueError("unknown routine")
                 # Typed by the user, unless it is a History replay: a replayed
                 # title may be model text, so it never becomes a user task.
-                await self.start(d["text"], user=not replay)
+                if replay:
+                    await self.start(d["text"], user=False)
+                else:
+                    await self.ask(d["text"])
             case "client.state":
                 held = d.get("held", [])
                 if not isinstance(held, list) or not all(isinstance(k, str) for k in held):
@@ -1078,10 +1104,27 @@ class Session:
             envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
             raise MissingKey(vendor, envs[0])
 
-    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False):
+    async def ask(self, text):
+        """A whole request from the user, said or typed. Hands-free there is
+        no other way to change one's mind, so while their last request still
+        runs this one wins: that run is stopped, what it had queued never
+        runs, and the planner gets both requests and what was done so far."""
+        t = self.tasks.get(self.current) if self.current else None
+        if "voice.handsfree" not in self.capabilities or not self.turn_busy() or not text.strip():
+            return await self.start(text, user=True)
+        since = self.clock.now()
+        ran = list(self.planning.confirmed) if self.planning is not None else []
+        said = [*self.said_so_far, (t.title, ran)] if t is not None and t.id in self.user_tasks else []
+        await self.stop()
+        if self.telemetry:
+            self.telemetry.event("changed_mind", stop_ms=round((self.clock.now() - since) * 1000, 1), ran=len(ran))
+        return await self.start(text, user=True, said=said[-CHANGES_KEPT:])
+
+    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False, said=()):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
-        remember them. Live delegation, MCP clients and model-added tasks are not."""
+        remember them. Live delegation, MCP clients and model-added tasks are not.
+        said: the requests this one interrupted (`ask`), with what ran of each."""
         self.idle()
         if not text.strip():
             raise ValueError("empty task")
@@ -1128,9 +1171,13 @@ class Session:
             self.user_tasks.add(t.id)
         self.stopped.discard(t.id)
         self.current = t.id
+        self.said_so_far = list(said)
+        if said and not routine:
+            b.hints.append(changed_hint(said))
+            b.private_hints.append(b.hints[-1])  # like the history: in the prompt, never in the run log
         if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
             b.recording = Recording(relearn.request if relearn else t.title, self.target_app)
-        self.job = asyncio.create_task(self.plan(b, t, routine, relearn))
+        self.job = asyncio.create_task(self.plan(b, t, routine, relearn, changed_request(said, t.title)))
         return self.describe(t)
 
     async def fresh(self):
@@ -1157,7 +1204,7 @@ class Session:
         if self.learns and (self.mode != "dry-run" or outcome.reason == routines.OFF):
             await self.emit("routine.replayed", **outcome.event(routine))
 
-    async def plan(self, b, t, routine=None, relearn=None):
+    async def plan(self, b, t, routine=None, relearn=None, request=None):
         candidate = None
         try:
             await self.publish_tasks()
@@ -1170,7 +1217,7 @@ class Session:
                         await self.replayed(relearn, routines.Replay(None, routines.OFF))
                         result = await b.run(relearn.request)
                     elif routine is None:
-                        result = await b.run(t.title)
+                        result = await b.run(request or t.title)
                     else:
                         try:
                             outcome = await routines.replay(b, routine)
