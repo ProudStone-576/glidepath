@@ -103,6 +103,18 @@ pub trait Accessibility {
     /// that shows `region` at `frame` size. Reads only that process.
     /// Windows: UI Automation. Linux: AT-SPI.
     fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String>;
+    /// One control of the last tree, read again by itself, when it is still
+    /// what shows at its middle. None when that is not so, or the backend
+    /// cannot tell: the whole tree is then read again.
+    fn reread(
+        &mut self,
+        _target: TargetBinding,
+        _element: &AxElement,
+        _region: [f64; 4],
+        _frame: [u32; 2],
+    ) -> Option<AxNode> {
+        None
+    }
     /// Act on an element without the pointer (invoke, focus, set value).
     /// Returns the `observed.via` value: ax-press, ax-focus, ax-insert, ax-value.
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String>;

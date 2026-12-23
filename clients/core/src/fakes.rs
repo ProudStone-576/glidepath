@@ -121,6 +121,8 @@ pub struct FakeAccessibility {
     pub focus_reads: Rc<RefCell<u32>>,
     /// When set, `tree` fails with it (an app too slow to read whole).
     pub tree_error: Rc<RefCell<Option<String>>>,
+    /// What `reread` says of any control; None: this backend cannot.
+    pub one: Rc<RefCell<Option<AxNode>>>,
     /// Where a field's text was read (`value_at`).
     pub values_read: Rc<RefCell<Vec<(f64, f64)>>>,
 }
@@ -132,6 +134,9 @@ impl Accessibility for FakeAccessibility {
             return Err(e);
         }
         Ok(self.tree.borrow().clone())
+    }
+    fn reread(&mut self, _: TargetBinding, _: &AxElement, _: [f64; 4], _: [u32; 2]) -> Option<AxNode> {
+        self.one.borrow().clone()
     }
     fn act(&mut self, _target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
         let name = element.title.clone().or(element.label.clone()).unwrap_or_default();
@@ -337,6 +342,7 @@ pub struct FakeHandles {
     pub focus: Rc<RefCell<Option<crate::backend::Focused>>>,
     pub focus_reads: Rc<RefCell<u32>>,
     pub tree_error: Rc<RefCell<Option<String>>>,
+    pub one: Rc<RefCell<Option<AxNode>>>,
     pub values_read: Rc<RefCell<Vec<(f64, f64)>>>,
     pub foreground: Rc<RefCell<Option<TargetBinding>>>,
     pub posted: Rc<RefCell<Vec<(Mode, PlannedEvent)>>>,
@@ -377,6 +383,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         focus: ax.focus.clone(),
         focus_reads: ax.focus_reads.clone(),
         tree_error: ax.tree_error.clone(),
+        one: ax.one.clone(),
         values_read: ax.values_read.clone(),
         foreground: capture.foreground.clone(),
         posted: input.posted.clone(),

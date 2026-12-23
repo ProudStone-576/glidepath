@@ -1187,6 +1187,48 @@ fn a_press_on_a_page_too_slow_to_reread_clicks_only_the_control_a_hit_test_confi
 }
 
 #[test]
+fn one_control_read_again_by_itself_spares_the_whole_app() {
+    let share = button("Share", [600, 300, 80, 30], true);
+    let (mut c, mut brain, h) = drive_with_table(vec![share.clone()]);
+    let whole = || h.ax_reads.borrow().len();
+    let before = whole();
+    *h.one.borrow_mut() = Some(share.clone());
+    assert_eq!(press(&mut brain, &mut c, 1)["ok"], json!(true));
+    assert_eq!(whole(), before, "no whole read for it");
+
+    // Greyed out since the table: seen without a whole read too.
+    *h.one.borrow_mut() = Some(button("Share", [600, 300, 80, 30], false));
+    assert_eq!(press(&mut brain, &mut c, 1)["error"], json!("element_disabled"));
+    assert_eq!(whole(), before);
+
+    // It is called something else, has moved, or is another app's or a
+    // password field now: the whole app decides, and it shows the same.
+    let other = TargetBinding {
+        pid: 777,
+        start_time: 7,
+    };
+    for now in [
+        button("Unshare", [600, 300, 80, 30], true),
+        button("Share", [610, 300, 80, 30], true),
+        AxNode {
+            owner: Some(other),
+            ..share.clone()
+        },
+        AxNode {
+            secure: true,
+            ..share.clone()
+        },
+    ] {
+        let reads = whole();
+        *h.one.borrow_mut() = Some(now.clone());
+        *h.tree.borrow_mut() = vec![now];
+        assert_eq!(press(&mut brain, &mut c, 1)["error"], json!("stale_target"));
+        assert_eq!(whole(), reads + 1);
+    }
+    assert_eq!(h.acted.borrow().len(), 1);
+}
+
+#[test]
 fn the_slow_page_fallback_never_clicks_something_else() {
     let (mut c, mut brain, h) = drive_with_table(vec![
         button("Share", [600, 300, 80, 30], true),

@@ -1,0 +1,228 @@
+[
+  {
+    "name": "consent to first frame",
+    "samples": [
+      196.1
+    ],
+    "unit": "ms"
+  },
+  {
+    "name": "press by number: sent to acknowledged",
+    "samples": [
+      26.1,
+      27.4,
+      27.6,
+      29.9,
+      29.9,
+      30.0,
+      30.8,
+      33.0,
+      33.4,
+      36.4,
+      39.1,
+      40.4,
+      40.6,
+      44.1,
+      45.3,
+      49.2,
+      50.1,
+      50.4,
+      51.4,
+      53.5
+    ],
+    "unit": "ms"
+  },
+  {
+    "name": "press by number: sent to a table showing it",
+    "samples": [
+      1616.5,
+      1666.5,
+      1667.6,
+      1672.8,
+      1675.9,
+      1675.9,
+      1678.5,
+      1686.3,
+      1689.6,
+      1692.7,
+      1696.6,
+      1697.0,
+      1698.6,
+      1699.2,
+      1702.3,
+      1716.5,
+      1717.6,
+      1720.4,
+      1722.0,
+      1722.6
+    ],
+    "unit": "ms"
+  },
+  {
+    "name": "brain's stop to last typed character",
+    "samples": [
+      7864.6,
+      7874.9,
+      7879.0,
+      7881.4,
+      7890.5
+    ],
+    "unit": "ms"
+  },
+  {
+    "name": "user's key to last typed character",
+    "samples": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "unit": "ms"
+  },
+  {
+    "name": "user's key to the brain knowing",
+    "samples": [
+      0.8,
+      1.2,
+      1.7,
+      2.3,
+      3.0,
+      3.0,
+      3.4,
+      4.0,
+      4.5,
+      14.3
+    ],
+    "unit": "ms"
+  },
+  {
+    "name": "idle: host CPU, share of one core",
+    "samples": [
+      1.0
+    ],
+    "unit": "%"
+  },
+  {
+    "name": "idle: frames in 12 s",
+    "samples": [
+      18.0
+    ],
+    "unit": ""
+  },
+  {
+    "name": "idle: element reads in 12 s",
+    "samples": [
+      6.0
+    ],
+    "unit": ""
+  },
+  {
+    "name": "idle: sent in 12 s",
+    "samples": [
+      1040.8
+    ],
+    "unit": "KB"
+  },
+  {
+    "name": "Esc twice to last typed character",
+    "samples": [
+      3.0
+    ],
+    "unit": "ms"
+  },
+  {
+    "name": "Esc twice to the host saying Stopped",
+    "samples": [
+      29.6
+    ],
+    "unit": "ms"
+  },
+  {
+    "name": "open Paint: sent to ready",
+    "samples": [
+      1180.0
+    ],
+    "unit": "ms"
+  },
+  {
+    "name": "Esc twice while Paint starts: to the brain",
+    "samples": [
+      304.1,
+      309.3,
+      360.1
+    ],
+    "unit": "ms"
+  },
+  {
+    "name": "element tree of explorer.exe",
+    "samples": [
+      44.7,
+      45.1,
+      45.1,
+      45.6,
+      51.9
+    ],
+    "unit": "ms"
+  },
+  {
+    "name": "element tree of glidepath-fixture.exe",
+    "samples": [
+      20.9,
+      21.0,
+      21.1,
+      21.2,
+      22.9
+    ],
+    "unit": "ms"
+  },
+  {
+    "name": "element tree of svchost.exe",
+    "samples": [
+      4.0,
+      4.0,
+      4.1,
+      4.4,
+      6.6
+    ],
+    "unit": "ms"
+  },
+  {
+    "name": "element tree of chrome.exe",
+    "samples": [
+      25.4,
+      26.4,
+      26.5,
+      29.2,
+      32.3
+    ],
+    "unit": "ms"
+  },
+  {
+    "name": "element tree of msedge.exe",
+    "samples": [
+      37.8,
+      37.8,
+      39.9,
+      42.1,
+      60.1
+    ],
+    "unit": "ms"
+  },
+  {
+    "name": "element tree of WindowsTerminal.exe",
+    "samples": [
+      28.8,
+      28.8,
+      32.4,
+      34.2,
+      55.0
+    ],
+    "unit": "ms"
+  }
+]

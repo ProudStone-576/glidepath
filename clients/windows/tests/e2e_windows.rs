@@ -932,6 +932,20 @@ fn hit_tests_name_the_window_and_control_a_click_would_land_on() {
         "a control, not the whole window: {rect:?}"
     );
 
+    // Its button read again by itself: what the whole read says of it.
+    let frame = [440, 200];
+    let tree = b.ax.tree(a, window.rect, frame).unwrap();
+    let (table, _) = privacy::element_table(&tree, a, frame);
+    let button = table
+        .iter()
+        .find(|e| e.role == "button" && e.x < 160 && e.x + e.w > 160)
+        .unwrap();
+    let alone =
+        b.ax.reread(a, button, window.rect, frame)
+            .expect("the button is in view");
+    assert_eq!((&alone.role, &alone.title), (&button.role, &button.title));
+    assert_eq!(alone.rect, [button.x, button.y, button.w, button.h]);
+
     // A second fixture on top: the same point now belongs to it wherever it covers.
     let second = fixture();
     let b2 = loop {
@@ -951,6 +965,12 @@ fn hit_tests_name_the_window_and_control_a_click_would_land_on() {
         "still agree with a window on top"
     );
     println!("point owned by {:?} (first {}, second {})", now, a.pid, second.pid);
+    let covered = now != Some(a.pid);
+    assert_eq!(
+        b.ax.reread(a, button, window.rect, frame).is_none(),
+        covered,
+        "a covered control is left to the whole read"
+    );
     drop(first);
 }
 

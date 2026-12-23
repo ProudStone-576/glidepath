@@ -1496,19 +1496,6 @@ impl<T: Transport> Client<T> {
         let el = table.iter().find(|e| e.n == Some(n)).cloned().ok_or("stale_target")?;
         // Re-read: the element must still be there with the same role, name and frame.
         let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
-        let tree = match self.b.ax.tree(target, m.region, m.frame) {
-            Ok(tree) => tree,
-            // A big web page can take longer to read whole than the limit.
-            Err(slow)
-                if slow.starts_with("uia_timeout")
-                    && self.cfg.mode == Mode::Drive
-                    && matches!(line, Line::PressElement { .. }) =>
-            {
-                return self.press_by_hit(target, &el, m, slow);
-            }
-            Err(e) => return Err(e),
-        };
-        let (now, _) = privacy::element_table(&tree, target, m.frame);
         let same = |e: &AxElement| {
             e.role == el.role
                 && (
@@ -1527,7 +1514,27 @@ impl<T: Transport> Client<T> {
                 && (e.w - el.w).abs() <= 1
                 && (e.h - el.h).abs() <= 1
         };
-        let current = now.into_iter().find(same).ok_or("stale_target")?;
+        // By itself where that proves as much, else with the whole app.
+        let alone = self.b.ax.reread(target, &el, m.region, m.frame);
+        let find = |nodes: &[privacy::AxNode]| {
+            let (now, _) = privacy::element_table(nodes, target, m.frame);
+            now.into_iter().find(same)
+        };
+        let current = match alone.and_then(|node| find(&[node])) {
+            Some(e) => e,
+            None => match self.b.ax.tree(target, m.region, m.frame) {
+                Ok(tree) => find(&tree).ok_or("stale_target")?,
+                // A big web page can take longer to read whole than the limit.
+                Err(slow)
+                    if slow.starts_with("uia_timeout")
+                        && self.cfg.mode == Mode::Drive
+                        && matches!(line, Line::PressElement { .. }) =>
+                {
+                    return self.press_by_hit(target, &el, m, slow);
+                }
+                Err(e) => return Err(e),
+            },
+        };
         let action = match line {
             Line::PressElement { .. } => AxAction::Press,
             Line::FocusElement { .. } => AxAction::Focus,
