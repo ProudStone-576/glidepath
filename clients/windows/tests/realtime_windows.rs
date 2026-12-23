@@ -16,10 +16,14 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
+use glidepath_client_core::backend::Input;
+use glidepath_client_core::lines::Button;
+use glidepath_client_core::plan::PlannedEvent;
+use glidepath_client_core::protocol::Mode;
 use glidepath_windows::win;
 use serde_json::{Value, json};
 use tungstenite::Message;
-use windows::Win32::Foundation::{FILETIME, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{FILETIME, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, TerminateProcess,
 };
@@ -28,8 +32,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_F15,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetDlgItem, PostMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetForegroundWindow, WM_COMMAND,
-    WM_GETTEXTLENGTH, WM_SETTEXT,
+    FindWindowW, GetDlgItem, GetForegroundWindow, GetWindowRect, PostMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
+    SetForegroundWindow, WM_COMMAND, WM_GETTEXTLENGTH, WM_SETTEXT,
 };
 use windows::core::w;
 
@@ -264,10 +268,42 @@ impl Fixture {
         }
     }
 
+    /// To the front, and there for a moment. Windows can refuse a process
+    /// that is not in front itself: then a click on the title bar, tagged as
+    /// the agent's so that the host does not take it for the user's.
     fn front(&self) {
-        // SAFETY: plain window call on a window of a process this test started.
-        let _ = unsafe { SetForegroundWindow(self.window) };
-        std::thread::sleep(Duration::from_millis(200));
+        let (mut kept, deadline) = (0, Instant::now() + Duration::from_secs(10));
+        while kept < 3 {
+            assert!(Instant::now() < deadline, "the fixture does not stay in front");
+            // SAFETY: plain window calls on a window of a process this test started.
+            if unsafe { GetForegroundWindow() } == self.window {
+                kept += 1;
+                std::thread::sleep(Duration::from_millis(70));
+                continue;
+            }
+            kept = 0;
+            let _ = unsafe { SetForegroundWindow(self.window) };
+            std::thread::sleep(Duration::from_millis(100));
+            let mut at = RECT::default();
+            // SAFETY: as above.
+            unsafe {
+                if GetForegroundWindow() == self.window || GetWindowRect(self.window, &mut at).is_err() {
+                    continue;
+                }
+            }
+            let (x, y) = (((at.left + at.right) / 2) as f64, (at.top + 12) as f64);
+            let clicked = win::input::WinInput::default().post(
+                &[
+                    PlannedEvent::MouseMove { x, y },
+                    PlannedEvent::MouseDown { button: Button::Left },
+                    PlannedEvent::MouseUp { button: Button::Left },
+                ],
+                Mode::Drive,
+                None,
+            );
+            println!("title bar clicked: {clicked:?}");
+            std::thread::sleep(Duration::from_millis(200));
+        }
     }
 
     fn field(&self) -> HWND {
@@ -419,7 +455,13 @@ fn realtime_benchmark() {
     // ---- an action, then the first element table that shows what it did
     let (mut acked, mut shown) = (Vec::new(), Vec::new());
     let mut label = "Press me".to_string();
-    let mut table = host.table(&[&label], Duration::from_secs(10)).expect("no table").1;
+    let mut tables = Vec::new();
+    let found = host.brain.event(Duration::from_secs(10), |kind, data| {
+        let els = data["elements"].as_array().filter(|_| kind == "ax.elements")?;
+        tables.push(els.iter().map(|e| e["title"].to_string()).collect::<Vec<_>>());
+        els.iter().any(|e| e["title"] == label.as_str()).then(|| data.clone())
+    });
+    let mut table = found.unwrap_or_else(|| panic!("no table of the fixture: {tables:?}")).1;
     for k in 1..=20 {
         // Not in step with the host's own pace.
         std::thread::sleep(Duration::from_millis(200 + 37 * (k % 7)));

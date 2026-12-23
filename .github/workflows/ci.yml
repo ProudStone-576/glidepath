@@ -16,6 +16,10 @@ on:
         type: choice
         options: [all, windows]
         default: all
+      compare:
+        description: "A commit whose Windows client the reaction benchmark also times, on the same machine (it must hold clients/windows/tests/realtime_windows.rs)."
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -176,11 +180,24 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           GLIDEPATH_WINDOWS_E2E: "1"
+          COMPARE: ${{ inputs.compare }}
         run: |
           mkdir -p .scratch
-          GLIDEPATH_RT_OUT="$(cygpath -w "$PWD/.scratch/realtime.json")"
-          export GLIDEPATH_RT_OUT
-          rustup run "$RUST_TOOLCHAIN" cargo test --release --locked --manifest-path clients/Cargo.toml -p glidepath-windows --test realtime_windows -- --nocapture
+          measure() { # <checkout> <name>
+            GLIDEPATH_RT_OUT="$(cygpath -w "$PWD/.scratch/realtime-$2.json")" CARGO_TARGET_DIR=clients/target \
+              rustup run "$RUST_TOOLCHAIN" cargo test --release --locked --manifest-path "$1/clients/Cargo.toml" -p glidepath-windows --test realtime_windows -- --nocapture
+          }
+          # An earlier commit on the same machine, before and after this one:
+          # what differs between its two runs is the machine's noise.
+          if [ -n "$COMPARE" ]; then
+            git fetch --depth 1 origin "$COMPARE"
+            git worktree add .scratch/earlier FETCH_HEAD
+            measure .scratch/earlier earlier-1
+          fi
+          measure . this
+          if [ -n "$COMPARE" ]; then
+            measure .scratch/earlier earlier-2
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: ${{ !cancelled() }}
         with:
