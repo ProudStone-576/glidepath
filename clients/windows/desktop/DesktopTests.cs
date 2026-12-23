@@ -46,6 +46,9 @@ sealed partial class Desktop {
         Get<Border>("Settings").Visibility = Visibility.Visible;
         Snapshot("preview-settings.png", 2000, true);
         Get<Border>("Settings").Visibility = Visibility.Collapsed;
+        AskToShow("play tame impala", "Player");
+        Snapshot("preview-teach.png", 900);
+        CloseTeach();
     }
 
     // scrolled: the whole content, also what a screen this low has to scroll to.
@@ -87,6 +90,7 @@ sealed partial class Desktop {
         }
         ok &= settings.History.Count == 1 && settings.History[0].Outcome.StartsWith("Finished");
         var more = await ConversationCheck();
+        foreach (var check in ShowingCheck()) more.Add(check.Key, check.Value);
         more.Add("drawings from the planner reach the screen", await GuideDraws(report));
         foreach (var check in more) report.Add((check.Value ? "ok    " : "FAIL  ") + check.Key);
         ok &= more.Values.All(v => v);
@@ -306,6 +310,7 @@ sealed partial class Desktop {
             back.Keys["openai"] = "AAAA";
             checks.Add("foreign key is dropped", back.Key("openai") == "" && !back.Keys.ContainsKey("openai"));
             LookCheck(checks, path);
+            RoutineCheck(checks, path);
             LookTest.Add(checks);
             DrawingTest.Add(checks);
             File.WriteAllText("settings-test.txt", string.Join(Environment.NewLine, checks.Select(c => (c.Value ? "ok    " : "FAIL  ") + c.Key)));

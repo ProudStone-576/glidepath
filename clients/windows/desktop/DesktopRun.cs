@@ -34,6 +34,8 @@ sealed partial class Desktop {
             if (receipt != null) foreach (var line in ReceiptText.Lines(receipt)) Append(line);
         } else if (item.ContainsKey("routine")) {
             routineOffer = item["routine"] as Dictionary<string,object>;
+        } else if (item.ContainsKey("replayed")) {
+            Replayed((Dictionary<string,object>)item["replayed"]);
         } else if (item.ContainsKey("unconfirmed")) {
             unconfirmed = true;
         } else if (item.ContainsKey("say")) {
@@ -158,6 +160,7 @@ sealed partial class Desktop {
         Get<WrapPanel>("Examples").Visibility = !running && Prompt.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         Get<Button>("Stop").Visibility = running ? Visibility.Visible : Visibility.Collapsed;
         Get<Button>("History").IsEnabled = !running && settings.History.Count > 0;
+        Get<Button>("Routines").IsEnabled = !running;
         Get<Button>("Options").IsEnabled = !running;
         if (hotkey) Label("Shortcut", running ? "Ctrl + Space or Esc twice to stop" : "Ctrl + Space to show Glidepath");
         Get<System.Windows.Shapes.Ellipse>("Dot").SetResourceReference(System.Windows.Shapes.Shape.FillProperty, running ? "Accent" : "Success");
@@ -167,14 +170,16 @@ sealed partial class Desktop {
             Label("Time", "0:00");
             Label("Status", "Working");
             Recent.Visibility = Visibility.Collapsed;
+            ShowPart("Saved", false);
             Get<Border>("Settings").Visibility = Visibility.Collapsed;
         } else { timer.Stop(); clock.Stop(); }
     }
 
     void StopActive() { if (active != null) active.Cancel(); }
 
-    void CompactDrive(bool compact) {
-        if (mode != "drive") return;
+    void CompactDrive(bool compact) { if (mode == "drive") Compact(compact); }
+
+    void Compact(bool compact) {
         if (compact) savedPosition = new Point(panel.Left, panel.Top);
         panel.Topmost = compact;
         TuckControls(compact);
@@ -223,7 +228,10 @@ sealed partial class Desktop {
         stopped = false;
         unconfirmed = false;
         routineOffer = null;
-        Get<FrameworkElement>("SaveRoutine").Visibility = Visibility.Collapsed;
+        routineName = null;
+        ShowPart("SaveRoutine", false);
+        ShowPart("ShowAgain", false);
+        CloseTeach();
         steps = 0;
         reportedWait = false;
         lastStep = null;
@@ -275,8 +283,13 @@ sealed partial class Desktop {
                 string end = Get<TextBlock>("Status").Text;
                 if (end == "Finished" && routineOffer != null && !live) {
                     routineRequest = task;
-                    Get<FrameworkElement>("SaveRoutine").Visibility = Visibility.Visible;
+                    if (routineName == null) routineName = Settings.RoutineName(task);
+                    OfferRoutine();
                     Append("Confirmed on screen. Save it as a routine to replay it later without the AI.");
+                } else if (end != "Finished" && target != null && !live) {
+                    routineRequest = task;
+                    teachApp = target;
+                    ShowPart("ShowAgain", true);
                 }
                 pause.Stop();
                 if (end == "Stopped") buddy.Wipe();

@@ -102,15 +102,17 @@ sealed partial class Desktop {
     }
     void Click(string name, Action action) { Get<Button>(name).Click += delegate { action(); }; }
     void SaveRoutine() {
-        string name = Settings.RoutineName(routineRequest);
+        string name = routineName ?? Settings.RoutineName(routineRequest);
         if (!settings.SaveRoutine(name, routineOffer)) return;
         Save();
-        Get<FrameworkElement>("SaveRoutine").Visibility = Visibility.Collapsed;
+        ShowPart("SaveRoutine", false);
         object app;
-        string where = routineOffer != null && routineOffer.TryGetValue("target", out app) ? " with One app: " + app : "";
+        string where = routineOffer.TryGetValue("target", out app) ? "with One app: " + app : "the same app";
         routineOffer = null;
-        Append("Saved. Pick" + (where.Length > 0 ? where : " the same app") + " and type \"run " + name +
-            "\" to replay it without the AI. Confirmations still apply.");
+        ShowRoutines();
+        var saved = settings.Find(name);
+        Append((saved.Previous == null ? "Saved." : "Saved as version " + saved.Version + "; version " + saved.PreviousVersion + " is kept under Routines.") +
+            " Pick " + where + " and type \"run " + name + "\" to replay it without the AI. Confirmations still apply.");
     }
 
     void Label(string name, string text) { Get<TextBlock>(name).Text = text; }
@@ -160,6 +162,7 @@ sealed partial class Desktop {
         Click("SoundSettings", () => Process.Start(new ProcessStartInfo("ms-settings:sound") { UseShellExecute = true }));
         Click("Copy", () => { if (Log.Text.Length > 0) Clipboard.SetText(Log.Text); });
         Click("SaveRoutine", SaveRoutine);
+        ConfigureRoutines();
         foreach (string next in Modes) {
             Click(ModeButtons[Array.IndexOf(Modes,next)], () => SelectMode(next));
         }
@@ -189,6 +192,7 @@ sealed partial class Desktop {
         SpeechSource.SelectionChanged += delegate { settings.SpeechSource = SpeechSource.SelectedIndex; Save(); };
         ConfigureModels();
         ConfigureLive();
+        ConfigureTeach();
         SelectMode(Modes.Contains(settings.Mode) ? settings.Mode : "dry-run");
         ShowHistory();
         timer.Interval = TimeSpan.FromSeconds(1);
@@ -228,7 +232,7 @@ sealed partial class Desktop {
 
     async System.Threading.Tasks.Task Shortcut(KeyEventArgs e) {
         bool ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
-        if (e.Key == Key.Escape && active == null) { e.Handled = true; panel.Hide(); }
+        if (e.Key == Key.Escape && active == null) { e.Handled = true; if (teachRequest != null) CloseTeach(); else panel.Hide(); }
         else if (e.Key == Key.Enter && Prompt.IsKeyboardFocused) { e.Handled = true; await Run(); }
         else if (e.Key == Key.Up && Prompt.IsKeyboardFocused && Prompt.Text.Length == 0 && settings.History.Count > 0) {
             e.Handled = true;
@@ -305,6 +309,7 @@ sealed partial class Desktop {
         Label("Model", FriendlyName(Model));
         UpdateKeyHint();
         UpdateLive();
+        UpdateTeach();
         if (active == null) {
             Label("TaskName", demo ? "Try the demo" : "Ready");
             Log.Text = demo ? "Type anything, or pick an example above, and press Run. The demo shows a practice plan; nothing is clicked or sent." :

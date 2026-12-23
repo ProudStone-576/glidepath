@@ -20,9 +20,93 @@ sealed class HistoryEntry {
 // (named controls and words of the request, never typed text or secrets; the
 // brain checks every plan again). "run <name>" replays it without the model,
 // with the same safety checks and confirmations as any action.
+//
+// Saving under the same name makes a new version and keeps the one before.
+// The planner says how each replay went (`routine.replayed`); the counts are
+// of this version. Files from before versions have only the first two.
 sealed class SavedRoutine {
     public string Name { get; set; }
     public Dictionary<string,object> Plan { get; set; }
+    public int Version { get; set; }
+    public Dictionary<string,object> Previous { get; set; }
+    public int PreviousVersion { get; set; }
+    // Replays whose end looked as expected, and ones that failed.
+    public int Worked { get; set; }
+    public int Failed { get; set; }
+    public int Misfits { get; set; }  // in a row: the app was not as recorded
+    public string LastFailure { get; set; }
+    public bool Off { get; set; }  // "run <name>" goes to the AI
+    public const int MisfitLimit = 2;
+
+    public SavedRoutine() { Version = 1; }
+
+    public override string ToString() { return Name; }  // for screen readers too
+
+    [ScriptIgnore] public int NextVersion { get { return Math.Max(Version, PreviousVersion) + 1; } }
+
+    [ScriptIgnore] public string Request {
+        get { object text; return Plan != null && Plan.TryGetValue("request", out text) ? text as string : null; }
+    }
+
+    [ScriptIgnore] public string Detail {
+        get {
+            string why = Failed > 0 ? Why(LastFailure) : null;
+            return "version " + Version + ", confirmed " + Worked + ", failed " + Failed + (why == null ? "" : " (last: " + why + ")") +
+                (Off ? ", switched off" : "");
+        }
+    }
+
+    // A reason class of the planner in words; null: not a failure.
+    public static string Why(string reason) {
+        switch (reason) {
+            case "interface_changed": return "the app looks different";
+            case "precondition": return "something it starts from was missing";
+            case "postcondition": return "the expected end did not show";
+            case "refused": return "a step was not allowed";
+            case "failed": return "a step did not work";
+            default: return null;
+        }
+    }
+
+    // One replay. A stop by the user, and steps left to the AI on purpose, are
+    // not failures. Two misfits in a row switch it off; nothing is deleted.
+    public void Replayed(bool ok, bool seen, string reason) {
+        if (ok || reason == "planned") {
+            if (ok && seen) Worked++;
+            Misfits = 0;
+            return;
+        }
+        if (Why(reason) == null) return;
+        Failed++;
+        LastFailure = reason;
+        bool misfit = reason == "interface_changed" || reason == "precondition" || reason == "postcondition";
+        Misfits = misfit ? Misfits + 1 : 0;
+        if (Misfits >= MisfitLimit) Off = true;
+    }
+
+    public void Switch(bool off) {
+        Off = off;
+        Misfits = 0;
+    }
+
+    // Swaps with the version before, so that going back can be undone.
+    public bool GoBack() {
+        if (Previous == null) return false;
+        var plan = Plan;
+        int version = Version;
+        Plan = Previous;
+        Version = PreviousVersion;
+        Previous = plan;
+        PreviousVersion = version;
+        Restart();
+        return true;
+    }
+
+    void Restart() {
+        Worked = Failed = 0;
+        LastFailure = null;
+        Switch(false);
+    }
 }
 
 // Panel settings in %APPDATA%\Glidepath\settings.json. API keys are encrypted
@@ -75,11 +159,37 @@ sealed class Settings {
         return name.Length <= RoutineNameLimit ? name : name.Substring(0, RoutineNameLimit).TrimEnd();
     }
 
-    // The same name (any case) replaces the old routine; the newest is first.
+    public SavedRoutine Find(string name) {
+        return Routines.Find(r => string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase));
+    }
+
+    // The routine that "run <name>" asks for, as the planner reads it, or null.
+    public SavedRoutine Asked(string text) {
+        string name = string.Join(" ", (text ?? "").Split((char[])null, StringSplitOptions.RemoveEmptyEntries));
+        if (!name.StartsWith("run ", StringComparison.OrdinalIgnoreCase)) return null;
+        name = name.Substring(4);
+        return Find(name) ?? (name.EndsWith(".", StringComparison.Ordinal) ? Find(name.Substring(0, name.Length - 1)) : null);
+    }
+
+    // Counts one replay; null when there is no such routine (any more).
+    public SavedRoutine Replayed(string name, bool ok, bool seen, string reason) {
+        var routine = Find(name);
+        if (routine != null) routine.Replayed(ok, seen, reason);
+        return routine;
+    }
+
+    // The same name (any case) is the next version; the newest is first.
     public bool SaveRoutine(string name, Dictionary<string,object> plan) {
         if (string.IsNullOrEmpty(name) || plan == null) return false;
+        var next = new SavedRoutine { Name = name, Plan = plan };
+        var old = Find(name);
+        if (old != null) {
+            next.Version = old.NextVersion;
+            next.Previous = old.Plan;
+            next.PreviousVersion = old.Version;
+        }
         Routines.RemoveAll(r => string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase));
-        Routines.Insert(0, new SavedRoutine { Name = name, Plan = plan });
+        Routines.Insert(0, next);
         if (Routines.Count > RoutineLimit) Routines.RemoveRange(RoutineLimit, Routines.Count - RoutineLimit);
         return true;
     }
@@ -87,7 +197,11 @@ sealed class Settings {
     // Rows for the host's hello, as routines.set takes them.
     public List<object> RoutineRows() {
         var rows = new List<object>();
-        foreach (var r in Routines) if (r.Plan != null) rows.Add(new Dictionary<string,object> { { "name", r.Name }, { "plan", r.Plan } });
+        foreach (var r in Routines) if (r.Plan != null) {
+            var row = new Dictionary<string,object> { { "name", r.Name }, { "plan", r.Plan } };
+            if (r.Off) row.Add("off", true);
+            rows.Add(row);
+        }
         return rows;
     }
 
@@ -105,6 +219,7 @@ sealed class Settings {
             if (loaded.Keys == null) loaded.Keys = new Dictionary<string,string>();
             if (loaded.History == null) loaded.History = new List<HistoryEntry>();
             if (loaded.Routines == null) loaded.Routines = new List<SavedRoutine>();
+            loaded.Routines.RemoveAll(r => r == null || string.IsNullOrEmpty(r.Name));
             if (string.IsNullOrEmpty(loaded.Model)) loaded.Model = "fake:demo";
             loaded.Model = Current(loaded.Model);
             if (string.IsNullOrEmpty(loaded.Mode)) loaded.Mode = "dry-run";

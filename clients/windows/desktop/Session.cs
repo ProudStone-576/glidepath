@@ -13,6 +13,7 @@ sealed class Request {
     public string Live;  // the realtime model that hears, sees and acts; null: none
     public int ProcessId;
     public List<object> Routines;
+    public string Teach;  // the user shows this request; null: the AI does the text
     // How the host moves the pointer, how large on-screen text is, and
     // whether the AI may draw on the screen.
     public double? Pointer;
@@ -84,10 +85,10 @@ sealed class Session : IDisposable {
         var process = client = Process.Start(host);
         pipe = process.StandardInput.BaseStream;
         var diagnostics = process.StandardError.ReadToEndAsync();
-        var hello = new { mode, model, target, pid = request.ProcessId, demo, live = request.Text == null,
+        var hello = new { mode, model, target, pid = request.ProcessId, demo, live = request.Text == null && request.Teach == null,
             url = brain.Url, owner = mode == "drive" || request.Live != null ? brain.Owner : null,
             live_provider = request.Live, draw = request.Draw, pointer = request.Pointer, text_size = request.TextSize,
-            routines = request.Routines ?? new List<object>() };
+            routines = request.Routines ?? new List<object>(), teach = request.Teach };
         await Write(Encoding.UTF8.GetBytes(json.Serialize(hello)));
         opened.TrySetResult(true);
         await Read(process.StandardOutput, request.Text);
