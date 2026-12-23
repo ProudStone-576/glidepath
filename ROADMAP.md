@@ -46,6 +46,9 @@ Glidepath.exe (C# WPF)  ──spawns──▶  brain (Python: planner, instant e
   "stop" and opening an app act before the sentence is over; nothing else
   does. A cloud service does the same once the user turns on **React sooner**,
   since a phrase may then be billed twice ([docs/SPEECH.md](docs/SPEECH.md)). A task that fails or is declined ends the task, not the conversation.
+  A saved routine starts by its whole name once the sentence is over; a
+  realtime model starts one with its tool `run_routine` and is told how the
+  replay really ended.
 - **Failures** (`src/glidepath/failures.py`): one table says for each way a
   step can fail whether another try is safe. Nothing is typed until an opened
   app is in front (`not_in_front`), an approved line runs only in the window

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from dataclasses import dataclass, replace
 
+from ..audio.utterance import plain, spoken
 from ..brain.loop import RunResult
 from ..clock import ActionTiming
 from ..tasks.routines import Routine
@@ -23,6 +25,22 @@ OFF = "off"  # switched off after failures: the planner runs the request
 # `app_response_timeout_s`; the replay goes on the moment it does.
 STEP_WAITS = 2
 TABLE_S = 0.3  # the client reads the first table right after its frame
+
+
+# The same in words, for the realtime model that asked for the replay.
+REASONS = {
+    INTERFACE_CHANGED: "the app has no such control now, or more than one",
+    PRECONDITION: "something the routine needs was not there, or not ready",
+    POSTCONDITION: "the screen did not show the result",
+    REFUSED: "the safety check or the user said no",
+    STOPPED: "stopped by the user",
+    PLANNED: "the routine leaves the rest to the planner",
+    FAILED: "the app did not answer, or the screen could not be read",
+}
+
+
+class RoutineRefused(ValueError):
+    """A saved routine was asked for and may not run. The message is for the user."""
 
 
 @dataclass(frozen=True)
@@ -57,6 +75,16 @@ def _key(name: str) -> str:
     return " ".join(name.split()).casefold()
 
 
+def _ear(words: str) -> str:
+    return " ".join(plain(words).replace("-", " ").split())
+
+
+def quoted(names, limit: int = 8) -> str:
+    """Names the user gave, as names: they can hold any words."""
+    names = list(names)
+    return ", ".join(f"“{n}”" for n in names[:limit]) + (" and others" if len(names) > limit else "")
+
+
 def catalog(data: dict) -> dict[str, Routine]:
     rows = data.get("routines")
     if not isinstance(rows, list) or len(rows) > 32:
@@ -77,14 +105,31 @@ def catalog(data: dict) -> dict[str, Routine]:
     return result
 
 
+def named(routines: dict[str, Routine], name) -> Routine | None:
+    return routines.get(_key(name)) if isinstance(name, str) else None
+
+
 def match(routines: dict[str, Routine], text: str, *, exact: bool = False) -> Routine | None:
+    """The routine that "run <name>" asks for, or None. The name as saved comes
+    first; then as it sounds, because speech-to-text writes its own capitals
+    and punctuation and people say "run my <name> routine, please". It is
+    always a whole name, never a similar one, and words that fit two run neither."""
     verb, _, name = _key(text).partition(" ")
-    if verb != "run":
+    if verb == "run" and (routine := routines.get(name) or (None if exact else routines.get(name.removesuffix(".")))):
+        return routine
+    verb, _, said = _ear(spoken(text)).partition(" ")
+    if exact or verb != "run" or not said:
         return None
-    # Speech transcription often adds a final period. Prefer the exact name.
-    if exact or name in routines:
-        return routines.get(name)
-    return routines.get(name.removesuffix("."))
+    short = re.sub(r"^(?:my|the) ", "", said)
+    others = {short, said.removesuffix(" routine"), short.removesuffix(" routine")}
+    sounds = {key: _ear(key) for key in routines}
+    fits = [k for k, s in sounds.items() if s == said] or [k for k, s in sounds.items() if s and s in others]
+    if len(fits) > 1:
+        raise RoutineRefused(
+            f"That fits more than one routine: {quoted(routines[k].name for k in fits)}. Nothing was run. "
+            "Say or type the whole name."
+        )
+    return routines[fits[0]] if fits else None
 
 
 async def replay(brain, routine: Routine) -> Replay:

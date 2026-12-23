@@ -52,6 +52,7 @@ from .dispatch import (
     scripted,
 )
 from . import routines
+from .routines import RoutineRefused
 from .. import receipt
 
 HEADER = struct.Struct(">BdI")
@@ -352,6 +353,7 @@ class Session:
         self.memory = ""
         self.user_tasks = set()  # task ids the user started in the app (origin "user")
         self.routines = {}  # supplied by this client only, never read from another session
+        self.replay = None  # a Future of how the newest replay ended (routines.Replay); never set for one cut off
         self._receipts: dict = {}  # task id -> proof of done, sent with its final update
         self.displays = {}  # display id -> session.create display info (origin, size in points)
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
@@ -668,6 +670,8 @@ class Session:
                     await asyncio.wait({self.job})
             if not self.guard_tripped():
                 await self.start(text, user=True)  # spoken by the user
+        except RoutineRefused as exc:
+            await self.emit("error", code="routine", message=str(exc))
         except MissingSTTKey as exc:
             self.last_error = str(exc)
             await self.emit(
@@ -1078,21 +1082,70 @@ class Session:
             envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
             raise MissingKey(vendor, envs[0])
 
-    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False):
+    def routine_names(self):
+        """The routines a realtime model may start: those saved for the app
+        this session shares and may act in."""
+        if not self.private_capture or self.mode not in ("background", "drive"):
+            return []
+        return [r.name for r in self.routines.values() if r.target == self.target_app]
+
+    async def live_routine(self, name):
+        """Live tool `run_routine`: what the user's own "run <name>" does, by
+        the same path. Returns (task id, routines.Replay) when the replay has
+        ended; its `result` is None while the planner goes on from there."""
+        routine = routines.named(self.routines, name)
+        if routine is None:
+            names = self.routine_names()
+            raise RoutineRefused(
+                "No saved routine has that name. "
+                + (f"Ask which one they mean: {routines.quoted(names)}." if names else "None is saved for this app.")
+            )
+        if self.mode == "dry-run":
+            raise RoutineRefused(f"This is a preview, nothing is clicked, so “{routine.name}” was not run.")
+        self.check_routine(routine, self.mode)
+        if self.live is not None and scripted(self.live.backend.name) and not self.scripted_ok(self.mode):
+            raise DryRunOnly()
+        if routine.off:
+            raise RoutineRefused(
+                f"“{routine.name}” is switched off because it stopped fitting the app. The user can show it again, "
+                "or ask for it to be done without the routine."
+            )
+        t = await self.start(f"run {routine.name}", routine=routine)
+        job, ended = self.job, self.replay
+        try:
+            await asyncio.wait({job, ended}, return_when=asyncio.FIRST_COMPLETED)
+            if not ended.done() or ended.result().result is not None:
+                await asyncio.wait({job})  # the turn is free again when this returns
+        except asyncio.CancelledError:
+            if not self.stopping:  # else stop() ends the job, and once is enough
+                job.cancel()
+            raise
+        if not ended.done():  # it did not begin, or ran out of time
+            notes = self.tasks.notes(t["task_id"])
+            raise RoutineRefused(f"It did not finish: {notes[-1] if notes else 'stopped'}")
+        return t["task_id"], ended.result()
+
+    def check_routine(self, routine, mode):
+        if mode == "guide":
+            raise RoutineRefused(f"This mode only shows where things are, so “{routine.name}” was not run.")
+        if not self.private_capture or routine.target != self.target_app:
+            raise RoutineRefused(
+                f"“{routine.name}” was saved for {routine.target}. Share that app alone with Glidepath, then run it."
+            )
+
+    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False, routine=None):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
-        remember them. Live delegation, MCP clients and model-added tasks are not."""
+        remember them. Live delegation, MCP clients and model-added tasks are not.
+        routine: the saved one to replay (live_routine); a user's text names its own."""
         self.idle()
         if not text.strip():
             raise ValueError("empty task")
         self.validate_mode(mode or self.mode)
-        routine = None
         if user and key is None and provider is None:
             routine = routines.match(self.routines, text)
-            if routine and (
-                not self.private_capture or routine.target != self.target_app or (mode or self.mode) == "guide"
-            ):
-                raise ValueError("share the routine's target app in an acting mode or dry-run")
+            if routine:
+                self.check_routine(routine, mode or self.mode)
         # Instant commands ("scroll down", "next tab", ...) run without a model.
         # A task re-activated from the list or sent to a named provider is
         # always planned by the model.
@@ -1130,6 +1183,7 @@ class Session:
         self.current = t.id
         if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
             b.recording = Recording(relearn.request if relearn else t.title, self.target_app)
+        self.replay = asyncio.get_running_loop().create_future() if routine else None
         self.job = asyncio.create_task(self.plan(b, t, routine, relearn))
         return self.describe(t)
 
@@ -1182,9 +1236,10 @@ class Session:
                         # Before the task's own end: a one-off client leaves on that.
                         await self.replayed(routine, outcome)
                         result = outcome.result
+                        if result is None and (self.guard_tripped() or self.stopping):
+                            raise ValueError("capture stopped")
+                        self.replay.set_result(outcome)
                         if result is None:
-                            if self.guard_tripped() or self.stopping:
-                                raise ValueError("capture stopped")
                             hint = routines.handoff(b, routine)
                             b = self.planning = self.brain(planning=True)
                             b.hints.append(hint)
@@ -1689,7 +1744,8 @@ class Session:
                 await self.stop()
                 return dict(stopped=True)
             case "run_task":
-                args.pop("user", None)
+                for own in ("user", "routine"):
+                    args.pop(own, None)
                 # The caller names where frames go only within what the user
                 # configured (public #957): anything else is refused, never
                 # swapped for another backend.
