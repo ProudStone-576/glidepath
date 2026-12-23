@@ -100,6 +100,8 @@ mod host {
         cfg.routines = config["routines"].as_array().cloned();
         // The panel changes its own text and pointer speed when asked.
         cfg.look = true;
+        // Its recordings end by themselves, once the user is quiet.
+        cfg.hands_free = true;
         let demo = config["demo"] == true;
         let name = config["target"].as_str();
         if demo && cfg.mode != Mode::DryRun {

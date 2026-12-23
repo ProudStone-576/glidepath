@@ -143,7 +143,7 @@
         "mode": {"enum": ["dry-run", "background", "drive", "guide"]},
         "input_backend": {"type": "string", "maxLength": 64},
         "target_app": {"type": ["string", "null"], "maxLength": 256},
-        "capabilities": {"type": "array", "items": {"type": "string"}, "description": "What this client can do: ax.query, ax.elements, live, voice.out, routines, draw (x-draw), draw.visible (its drawings show in the frames), look (it changes the colours and size of its own on-screen text and its pointer speed itself when the user asks)."},
+        "capabilities": {"type": "array", "items": {"type": "string"}, "description": "What this client can do: ax.query, ax.elements, live, voice.out, routines, draw (x-draw), draw.visible (its drawings show in the frames), look (it changes the colours and size of its own on-screen text and its pointer speed itself when the user asks), voice.handsfree (silence ends its recordings, not a key the user lets go of: a spoken stop, or opening an app or folder by name, may begin before input.audio.end)."},
         "drive_consent": {"type": "boolean"},
         "capture": {"enum": ["screen", "app"]},
         "confirmations": {"type": "boolean"},

@@ -40,10 +40,10 @@ async def frame(ws, seq, ts, color, captured=None):
     await send(ws, "media.frame.meta", seq=seq, display=7, **extra)
 
 
-def click_then_done(monkeypatch):
+def click_then_done(monkeypatch, lines=("click 10 10",)):
     class Planner(FakeProvider):
         async def stream(self, *a, **kw):
-            for line in ("click 10 10", 'done "clicked"'):
+            for line in (*lines, 'done "clicked"'):
                 yield line + "\n"
 
     monkeypatch.setattr("glidepath.server.session.get_provider", lambda *_: Planner())
@@ -53,12 +53,12 @@ def click_then_done(monkeypatch):
     )
 
 
-def run_click(monkeypatch, before_ack, after_ack):
-    """Seconds from the click's acknowledgement to the task's end.
+def run_click(monkeypatch, before_ack, after_ack, lines=("click 10 10",)):
+    """Seconds from the last of `lines`' acknowledgement to the task's end.
     `before_ack` / `after_ack`: frames (seq, ts, color, captured) sent around
     the ack, whose `at` is 1.5 on the client clock."""
     as_brain_host(monkeypatch, "macos")
-    click_then_done(monkeypatch)
+    click_then_done(monkeypatch, lines)
     # The planner spec below needs a key to pass the session's missing-key
     # check; click_then_done stands in for the model, so nothing is sent.
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
@@ -69,7 +69,11 @@ def run_click(monkeypatch, before_ack, after_ack):
             s.cfg.app_response_timeout_s = TIMEOUT
             await send(ws, "input.text.append", text="click the button")
             c = (await until(ws, "computer.commands"))["cmds"][0]
-            assert c["line"] == "click 10 10"
+            for line in lines[:-1]:
+                assert c["line"] == line
+                await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1.4, ok=True)])
+                c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == lines[-1]
             for f in before_ack:
                 await frame(ws, *f)
             await asyncio.sleep(0.05)  # those frames are in the ring before the ack
@@ -114,6 +118,14 @@ def test_older_client_without_captured_keeps_the_ack_rule(monkeypatch):
     assert early >= TIMEOUT
     late = run_click(monkeypatch, before_ack=[], after_ack=[(18, 2.0, "black")])
     assert late < TIMEOUT / 2
+
+
+def test_a_turn_that_only_copied_does_not_wait_for_a_change(monkeypatch):
+    # Copying shows nothing. After a click, the click may still show.
+    copied = run_click(monkeypatch, before_ack=[], after_ack=[(18, 2.0, "white", 1.9)], lines=("press cmd+c",))
+    assert copied < TIMEOUT / 2
+    both = ("click 10 10", "press cmd+c")
+    assert run_click(monkeypatch, before_ack=[], after_ack=[], lines=both) >= TIMEOUT
 
 
 def test_shows_after_rules():

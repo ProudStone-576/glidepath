@@ -51,6 +51,10 @@ pub struct ClientConfig {
     /// itself when the user asks (capability `look`), so a Live model that
     /// hears the same words leaves it alone.
     pub look: bool,
+    /// Silence ends the user's recordings, not a key they let go of
+    /// (capability `voice.handsfree`): the brain may begin with a spoken
+    /// "stop" or "open <app>" before it.
+    pub hands_free: bool,
 }
 
 impl ClientConfig {
@@ -66,6 +70,7 @@ impl ClientConfig {
             skip_pids: Vec::new(),
             routines: None,
             look: false,
+            hands_free: false,
         }
     }
 }
@@ -369,6 +374,9 @@ impl<T: Transport> Client<T> {
         }
         if self.cfg.look {
             capabilities.push("look".to_string());
+        }
+        if self.cfg.hands_free {
+            capabilities.push("voice.handsfree".to_string());
         }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
