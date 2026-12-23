@@ -207,6 +207,8 @@ jobs:
         run: |
           mkdir -p .scratch
           rustup run "$RUST_TOOLCHAIN" cargo build --release --locked --manifest-path clients/Cargo.toml -p glidepath-windows --bin desktop
+          # What the steps before opened on this throwaway machine and left running.
+          for app in msedge chrome mspaint; do taskkill //F //T //IM "$app.exe" > /dev/null 2>&1 || true; done
           python benchmarks/desktop/run.py --yes --host clients/target/release/desktop.exe --out .scratch/desktop-tasks.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: ${{ !cancelled() }}

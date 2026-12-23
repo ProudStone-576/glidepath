@@ -490,6 +490,7 @@ def main() -> int:
                     print("     ", json.dumps(t)[:900])
                 if a.out:
                     picture(a.out.with_name(f"{a.out.stem}-fail-{i:02}.png"))
+            world.close()
             win.close_new(before)
             if host and row["ended"] in ("timeout", "host exited"):
                 host.close()

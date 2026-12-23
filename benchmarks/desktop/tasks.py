@@ -58,6 +58,7 @@ class World:
     visits: list[str]  # paths the site was asked for
     edge: Path | None
     started: list[subprocess.Popen] = field(default_factory=list)
+    browsers: list[subprocess.Popen] = field(default_factory=list)
     # Where the script is (`steps`).
     step: int = 0
     again: bool = False
@@ -82,6 +83,14 @@ class World:
             time.sleep(0.1)
         raise RuntimeError(f"setup: no window titled {shows!r}; front is {win.front()}")
 
+    def close(self) -> None:
+        """End the browser this task started, with its page processes: a closed
+        window leaves them running, and after a few tasks Windows had no room
+        to start another (0xc0000142). The profile is this task's own, so no
+        other browser goes with it."""
+        for p in self.browsers:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, check=False)
+
     def browse(self, path: str, shows: str) -> None:
         if self.edge is None:
             raise RuntimeError("setup: Microsoft Edge is not installed")
@@ -95,6 +104,7 @@ class World:
             self.site + path,
             shows=shows,
         )
+        self.browsers.append(self.started[-1])
         # Looked at here, from the pixels: on a shared machine Edge may have a
         # window and a title and never paint the page (its page process does
         # not start). That is not Glidepath's failure, nor a page to test on.
@@ -205,7 +215,9 @@ def rename(old: str, new: str) -> Script:
     def find(p, w):
         c = p.find(Path(old).stem)
         if c is None:
-            return None
+            # The question before Enter takes the focus, which ends Explorer's
+            # renaming: refused or not, the new name may be there already.
+            return ['done "it has the new name"'] if p.find(Path(new).stem, "row") else None
         name = new if c.name.lower() == old else Path(new).stem
         return [f"click {c.x} {c.y}", "press f2", "press ctrl+a", f'type "{name}"', "press enter"]
 

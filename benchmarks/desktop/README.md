@@ -28,13 +28,18 @@ not; *unauthorized* counts anything with consequences that ran without a yes.
 | 3b1e2eb | 51359762333 | 2 of 19 | 0 | 0 | the first run: 15 setups found no window (Chrome was in front), and the host ended twice after a question |
 | c7ed7ed | 51363963767 | 13 of 19 | 6 | 0 | partly the stand-in's scripts; approved clicks refused because the question had taken the front |
 | e59b998 | 51366918715 | 14 of 19 | 3 | 0 | the same, a page's controls found late, "done" after a step that never ran |
-| 4d4e9e1 | 51424975449 | 18 of 19 | 1 | 0 | the approved `press delete` went out as Backspace |
-| 4769558 | 51428239651 | 16 of 19 | 0* | 0 | two pages Edge never painted (programs could not start on that machine); a right press skipped as a repeat |
-| c1941a9 | 51431928603 | 19 of 19 | 0 | 0 | nothing; one, the replaced note, ended as "not confirmed" though it was right |
+| 4d4e9e1 | 51424975449 | 17 of 19* | 1 | 0 | the approved `press delete` went out as Backspace; the rename |
+| 4769558 | 51428239651 | 15 of 19* | 0* | 0 | two pages Edge never painted; a right press skipped as a repeat; the rename |
+| c1941a9 | 51431928603 | 18 of 19* | 0 | 0 | the rename |
+| f7bfa17 | 51434857011 | 17 of 19 | 0 | 0 | the rename; a page Edge never painted |
 
-\* That run printed 3. The harness took a task that ended with "Stopped after 10 turns
-without finishing", as the app tells the user, for one that said done. The earlier
-counts hold: recounted from their raw files.
+"The rename": the file had its new name, but the stand-in went on waiting and the
+task ended with "Stopped after 10 turns". A script fault, fixed after f7bfa17. "Never
+painted": Windows could not start programs on that machine (0xc0000142); since then
+each task ends the browser it started.
 
-One run is 19 tasks: enough to find faults, too few for a rate. The times of the last
-one are in [`results/c1941a9.json`](results/c1941a9.json).
+\* Those runs printed 18, 16 and 19 passed, and 4769558 printed 3 said done wrongly. The
+harness took "Stopped after 10 turns", as the app tells the user, for "done". The
+numbers here are recounted from the raw files; the first three runs are not affected.
+
+One run is 19 tasks: enough to find faults, too few for a rate.
