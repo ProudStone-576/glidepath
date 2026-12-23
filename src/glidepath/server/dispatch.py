@@ -661,6 +661,8 @@ class SessionBrain(Brain):
         so the repeat guard cannot see it). The model is told it is open."""
         if cmd.verb != "open" or str(cmd.args.get("text", "")).casefold() not in self._opened_in_task:
             return False
+        if self._left_the_front(cmd.args["text"]):
+            return False
         if assessment is not None:
             assessment.cancel()
         timing.dispatched_t = self.clock.now()
@@ -672,6 +674,19 @@ class SessionBrain(Brain):
         self._log("reopen_skipped", line=cmd.raw)
         self._finish_timing(timing)
         return True
+
+    def _left_the_front(self, name: str) -> bool:
+        """The client saw what `open "name"` brought up, ready and in front,
+        and now reports another app there: the window was closed or covered,
+        and `open` is how the planner gets it back. An app still starting was
+        never seen, so it is not opened twice; nor is a link, which would
+        make one more tab."""
+        front = self.frontmost_app()
+        name = name.strip().casefold()
+        apps = [app for line, app in getattr(self.executor, "opened_by", []) if line.casefold() == name]
+        if not apps or not front or SCHEME.match(name) or self.executor.s.mode != "drive":
+            return False
+        return apps[-1].casefold() != front.casefold() and not opened_is_front(name, front)
 
     def _app_check(self):
         """The base check matches names loosely ("Chrome" in "Google Chrome").
