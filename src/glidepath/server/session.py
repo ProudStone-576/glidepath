@@ -1224,8 +1224,11 @@ class Session:
                     # the screen as it is now.
                     ran = "; ".join(m.command for m in b.timings if m not in failed) or "nothing"
                     note = f"(Already done: {ran}. Then {failed_line} failed: {error[:120]}.)"
+                    reason = self.INSTANT_ERRORS.get(code, why)
                     self.job.add_done_callback(
-                        lambda _: asyncio.ensure_future(self._planner_after_instant(t, note, t.id in self.user_tasks))
+                        lambda _: asyncio.ensure_future(
+                            self._planner_after_instant(t, note, t.id in self.user_tasks, reason)
+                        )
                     )
                     status = "fallback"
                 else:
@@ -1262,11 +1265,14 @@ class Session:
         await self.publish_tasks(t.id)
         await self.label("Listening")
 
-    async def _planner_after_instant(self, t, note, user):
+    async def _planner_after_instant(self, t, note, user, reason):
         try:
             await self.start(f"{t.title}\n{note}", user=user)
         except Exception as exc:  # no model key, busy, a mode the model cannot use
-            await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {exc}"[:300])
+            # What went wrong first, then why the model could not take over: a
+            # missing key alone would hide that the app does not exist.
+            message = f"“{t.title[:80]}” did not run: {reason}. The AI could not take over: {exc}"
+            await self.emit("error", code="instant", message=message[:300])
 
     def _log_instant(self, kind, status, timings):
         # Omit arguments, client errors and the placeholder model timestamps from raw().

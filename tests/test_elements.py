@@ -287,6 +287,10 @@ def test_element_command_reaches_the_client_with_its_table():
             assert s.elements.latest.table == "t1"
             work = asyncio.create_task(s.call("act", lines=['type #1 "Jev"', "press #2"]))
             for want in ('type #1 "Jev"', "press #2"):
+                if want == "press #2":  # after typing, a press may submit it: it asks (safety/consequence.py)
+                    q = await until(ws, "confirm.request")
+                    assert "Jev" in q["summary"]
+                    await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=True)
                 c = (await until(ws, "computer.commands"))["cmds"][0]
                 assert c["line"] == want and c["element"]["table"] == "t1" and c["mode"] == "background"
                 await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
@@ -370,7 +374,10 @@ def test_planner_gets_the_table_and_acts_by_id(monkeypatch):
             await asyncio.sleep(0.05)
             await send(ws, "input.text.append", text="search for Jev")
             lines = []
-            for _ in range(3):
+            for n in range(3):
+                if n == 1:  # the press may submit what was typed: it asks (safety/consequence.py)
+                    q = await until(ws, "confirm.request")
+                    await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=True)
                 c = (await until(ws, "computer.commands"))["cmds"][0]
                 lines.append(c["line"])
                 if c["line"] == "press #2":

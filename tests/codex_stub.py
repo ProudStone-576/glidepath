@@ -134,10 +134,20 @@ def locked_down(p):
     )
 
 
+CHECK_PROMPT = "You plan how to check a computer task"  # brain/outcomes.py PROMPT
+
+
+def asks_for_checks(params):
+    """The brain's outcome-check question, which runs beside the first planner
+    turn on a thread of its own: it must not use up a scripted planner turn."""
+    return any(CHECK_PROMPT in str(item.get("text") or "") for item in params.get("input") or [])
+
+
 def serve():
-    threads, turn_no, next_req = 0, 0, 1000
+    threads, turns, turn_no, next_req = 0, 0, 0, 1000
+    waiting = []  # messages of other threads that came while a tool call was open
     while True:
-        msg = read()
+        msg = waiting.pop(0) if waiting else read()
         method, rid, params = msg.get("method"), msg.get("id"), msg.get("params") or {}
         if rid is None:
             continue  # notification (initialized) or a response we did not wait for
@@ -189,8 +199,10 @@ def serve():
             out({"id": rid, "result": {"thread": {"id": tid}, "model": "stub-model", "sandbox": {"type": "readOnly"}}})
             out({"method": "thread/started", "params": {"thread": {"id": tid}}})
         elif method == "turn/start":
-            tid, turn_no = params["threadId"], turn_no + 1
-            turn = f"turn_{turn_no}"
+            checks = MODE == "lines" and asks_for_checks(params)
+            tid, turns = params["threadId"], turns + 1
+            turn_no += not checks
+            turn = f"turn_{turns}"
             out({"id": rid, "result": {"turn": {"id": turn, "status": "inProgress", "items": []}}})
             base = {"threadId": tid, "turnId": turn}
             out(
@@ -234,7 +246,14 @@ def serve():
                     }
                 )
                 continue
-            if MODE == "text":
+            if checks:
+                out(
+                    {
+                        "method": "item/agentMessage/delta",
+                        "params": {**base, "itemId": "a1", "delta": '{"subgoals": []}'},
+                    }
+                )
+            elif MODE == "text":
                 for chunk in ["press cmd", "+t\n", 'done "typed as text"']:
                     out({"method": "item/agentMessage/delta", "params": {**base, "itemId": "a1", "delta": chunk}})
             else:
@@ -272,6 +291,7 @@ def serve():
                     reply = read()
                     if reply.get("id") == next_req and "method" not in reply:
                         break
+                    waiting.append(reply)
                 out({"method": "item/agentMessage/delta", "params": {**base, "itemId": "a1", "delta": "Queued."}})
             out(
                 {

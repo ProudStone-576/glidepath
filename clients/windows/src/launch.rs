@@ -173,7 +173,10 @@ mod tests {
             parse("https://youtube.com").unwrap(),
             Launch::Link("https://youtube.com".into())
         );
-        assert_eq!(parse(" mailto:a@b.co ").unwrap(), Launch::Link("mailto:a@b.co".into()));
+        assert_eq!(
+            parse(" mailto:a@example.com ").unwrap(),
+            Launch::Link("mailto:a@example.com".into())
+        );
         assert!(parse("https://a.com/x y").is_err());
     }
 
