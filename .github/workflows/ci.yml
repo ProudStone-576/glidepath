@@ -198,11 +198,22 @@ jobs:
           if [ -n "$COMPARE" ]; then
             measure .scratch/earlier earlier-2
           fi
+      # The shipped host and brain on this machine's own Notepad, File
+      # Explorer, Calculator and Edge; only the model is a stand-in.
+      - name: Whole tasks on the runner's own apps, with a stand-in model
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p .scratch
+          rustup run "$RUST_TOOLCHAIN" cargo build --release --locked --manifest-path clients/Cargo.toml -p glidepath-windows --bin desktop
+          python benchmarks/desktop/run.py --yes --host clients/target/release/desktop.exe --out .scratch/desktop-tasks.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: ${{ !cancelled() }}
         with:
           name: windows-desktop-times
-          path: .scratch/*.json
+          path: |
+            .scratch/*.json
+            .scratch/*.png
+            .scratch/*.log
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 30
