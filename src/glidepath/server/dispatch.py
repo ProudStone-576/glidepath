@@ -706,6 +706,15 @@ class SessionBrain(Brain):
             return None
         return None if opened_is_front(self._opened, front) else why
 
+    async def _let_go_before_exit(self, why):
+        """Nothing to do when the client already let go, where the button went
+        down, because the user took over. Moving back again would pull the
+        pointer from the user, and the stop would wait for an answer that
+        cannot be read until the stop is over (LET_GO_TIMEOUT_S)."""
+        if self.executor.s.mouse_let_go:
+            self._held_at = None
+        await super()._let_go_before_exit(why)
+
     def frontmost_app(self):
         """The client's last report (client.state); None in Private mode when
         another app is in front, or before the first report."""
@@ -746,6 +755,8 @@ class SessionBrain(Brain):
             return  # past this turn's mouse-drawing limit: no command id, the run goes on next turn
         if self.skips_reopen(cmd, timing, assessment):
             return  # no command id, the run goes on
+        if cmd.verb == "hold":
+            s.mouse_let_go = False
         if not s.local:
             self.executor.held = reported_held_state(s.state.get("held"))
         s.serial += 1

@@ -25,18 +25,23 @@ def test_the_users_own_click_while_the_agent_holds_the_mouse_stops_the_task_clea
     planner(monkeypatch, [["move 10 10", "hold mouse", "move 20 20"]], [])
 
     async def run():
-        errors = []
+        errors, after = [], []
         async with client("drive", platform="windows", drive_consent=True) as (ws, s):
             s.cfg.provider = "openrouter:test/planner"
             await send(ws, "input.text.append", text="draw a line")
+            clicked = None
             async with asyncio.timeout(10):
                 while True:
                     event = json.loads(await ws.recv())
                     kind, data = event["type"], event["data"]
                     if kind == "computer.commands":
                         for c in data["cmds"]:
-                            if c["line"] == "move 20 20":  # not run: the user clicked
-                                await send(ws, "computer.input.nack", scope="user-input", cmd_ids=[c["cmd_id"]])
+                            if clicked:
+                                after.append(c["line"])
+                            if c["line"] == "move 20 20":  # not run: the user clicked, the client let go
+                                clicked = asyncio.get_running_loop().time()
+                                nack = dict(scope="user-input", cmd_ids=[c["cmd_id"]], released=["mouse_left"])
+                                await send(ws, "computer.input.nack", **nack)
                                 continue
                             if c["line"] == "hold mouse":
                                 await send(ws, "client.state", held=["mouse_left"])
@@ -44,6 +49,9 @@ def test_the_users_own_click_while_the_agent_holds_the_mouse_stops_the_task_clea
                     elif kind == "error":
                         errors.append(data["message"])
                     elif kind == "computer.label.updated" and data["label"] == "Paused":
-                        return errors
+                        return errors, after, asyncio.get_running_loop().time() - clicked
 
-    assert asyncio.run(run()) == []
+    errors, after, seconds = asyncio.run(run())
+    assert errors == []
+    # The pointer is the user's now: no move back, and no 3 s wait for one.
+    assert after == [] and seconds < 1.5
