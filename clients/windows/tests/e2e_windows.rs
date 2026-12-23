@@ -943,6 +943,21 @@ fn launch_benchmark_opens_apps_until_ready() {
     }
 }
 
+/// Open an app and wait until it is in front, past a browser's very first
+/// start on a fresh machine (it can take longer than one `open` waits; how
+/// fast apps open is `launch_benchmark_opens_apps_until_ready`'s question).
+/// None: not installed.
+fn open_past_a_cold_start(name: &str) -> Option<glidepath_client_core::backend::Opened> {
+    let started = Instant::now();
+    loop {
+        let opened = win::launch::open(name).ok()?;
+        if opened.ready || started.elapsed() > Duration::from_secs(45) {
+            return Some(opened);
+        }
+        println!("{name}: still starting after {} ms", started.elapsed().as_millis());
+    }
+}
+
 #[test]
 fn focus_reads_name_the_editor_and_the_address_bar() {
     // What the brain's safety gate gets as `ax_focus`: the focused element of
@@ -955,7 +970,7 @@ fn focus_reads_name_the_editor_and_the_address_bar() {
     let mut ax = win::ax::WinAx::new(false).unwrap();
     for (name, keys) in [("Notepad", None), ("Chrome", Some("ctrl+l"))] {
         let existing: Vec<isize> = win::probe::raw_windows().iter().map(|w| w.hwnd).collect();
-        let Ok(opened) = win::launch::open(name) else {
+        let Some(opened) = open_past_a_cold_start(name) else {
             println!("{name}: not installed");
             continue;
         };
