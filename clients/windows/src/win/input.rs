@@ -189,6 +189,17 @@ fn send(records: &[Record]) -> usize {
     unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) as usize }
 }
 
+/// A mouse record that moves and presses nothing: this process then sent the
+/// last input, which is what lets it set the front window.
+pub(super) fn touch() {
+    send(&[Record::Mouse {
+        dx: 0,
+        dy: 0,
+        data: 0,
+        flags: 0,
+    }]);
+}
+
 /// The virtual screen and the foreground thread's keyboard layout.
 fn screen_and_layout() -> (keys::VirtualScreen, HKL) {
     // SAFETY: system metrics and the foreground thread's layout are plain reads.

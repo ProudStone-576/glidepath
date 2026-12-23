@@ -382,6 +382,10 @@ class WireSink(Executor):
         result = ExecResult(cmd, posted_t=s.clock.now(), posted_client_t=client_t)
         observed = reply.get("observed")
         if cmd.verb == "open" and s.mode == "drive" and isinstance(observed, dict):
+            if observed.get("ready") is False:
+                # The keys of the next line would go to whatever is in front.
+                result.error = f"{failures.NOT_IN_FRONT}: it was started, but its window is not in front"
+                return result
             display = observed.get("opened_app")
             if isinstance(display, str) and display.isprintable() and len(display) <= 256:
                 result.opened_app = display
@@ -423,6 +427,10 @@ NOT_INSTALLED = failures.NOT_INSTALLED_SUFFIX
 NOT_INSTALLED_HINT = (
     "no installed app has that name, so nothing was opened. If it is already on screen, use that window; "
     "if it is a web app, open its address; otherwise say the app is missing."
+)
+NOT_IN_FRONT_HINT = (
+    "it was started, but its window did not come to the front in time, so nothing was typed or clicked. Look at "
+    "the new screenshot: wait if it is still loading, or open it again to bring its window forward."
 )
 # The client refused an approved line: the window in front or the focused
 # element is not the one the user approved it in (safety/authority.py).
@@ -570,7 +578,11 @@ def recoverable(error, mode):
     failure = failures.classify(error, None, mode)
     if failure == failures.CLIENT_REFUSED:
         return RECOVERY_HINTS.get(failures.code(error))
-    return {failures.SLOW_READ: SLOW_READ_HINT, failures.NOT_INSTALLED: NOT_INSTALLED_HINT}.get(failure)
+    return {
+        failures.SLOW_READ: SLOW_READ_HINT,
+        failures.NOT_INSTALLED: NOT_INSTALLED_HINT,
+        failures.NOT_IN_FRONT: NOT_IN_FRONT_HINT,
+    }.get(failure)
 
 
 def client_to_session(at, frame):

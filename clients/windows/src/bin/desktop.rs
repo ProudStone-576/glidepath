@@ -234,6 +234,9 @@ mod host {
         }
     }
 
+    /// The brain's errors that no later request in this session can get past.
+    const ENDS_SESSION: [&str; 3] = ["missing_key", "dry_run_only", "bad_event"];
+
     fn event(e: BrainEvent, live: bool) -> Result<bool, String> {
         match e {
             BrainEvent::Label(label) => emit(json!({"state":label.label})),
@@ -254,6 +257,13 @@ mod host {
             BrainEvent::Error(e) => {
                 if let Some(r) = e.receipt {
                     emit(json!({ "receipt": r }));
+                }
+                // Hands-free: a task that failed, or that the user declined to
+                // confirm, is over; the conversation is not.
+                if live && !ENDS_SESSION.contains(&e.code.as_str()) {
+                    emit(json!({"warning": e.message}));
+                    emit(json!({"state": "Listening"}));
+                    return Ok(false);
                 }
                 return Err(e.message);
             }
@@ -431,6 +441,19 @@ mod host {
         };
         assert_eq!(event(stopped(), true), Ok(false));
         assert!(event(stopped(), false).is_err());
+    }
+
+    #[test]
+    fn a_failed_task_ends_a_request_but_not_a_conversation() {
+        let failed = |code: &str| {
+            let data = json!({"code": code, "message": "Task stopped: command failed or denied"});
+            BrainEvent::Error(serde_json::from_value(data).unwrap())
+        };
+        for code in ["stopped", "error", "stuck", "timeout", "instant", "task"] {
+            assert_eq!(event(failed(code), true), Ok(false), "{code}");
+            assert!(event(failed(code), false).is_err(), "{code}");
+        }
+        assert!(event(failed("missing_key"), true).is_err());
     }
 
     #[test]

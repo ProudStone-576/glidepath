@@ -240,6 +240,9 @@ fn image_stem(hwnd: HWND) -> Option<String> {
 /// top window forward itself.
 const FORWARD_AFTER: Duration = Duration::from_millis(1200);
 
+/// How long a window asked to the front gets before it is asked again.
+const FORWARD_AGAIN: Duration = Duration::from_millis(300);
+
 /// What was on screen before a launch: the front window and every window.
 struct Before {
     front: HWND,
@@ -276,8 +279,10 @@ fn shows_app(w: &RawWindow, app: &str) -> bool {
 
 /// A window to the front (restored when minimized). Joins the foreground
 /// thread's input state for the switch, as Windows only lets the
-/// foreground's own queue hand the front over.
-fn bring_forward(w: &RawWindow) -> bool {
+/// foreground's own queue hand the front over. Where that is refused too,
+/// a mouse record that moves nothing, tagged as ours, makes this the process
+/// that sent the last input, which may also set the front.
+fn bring_forward(w: &RawWindow) {
     let hwnd = super::probe::hwnd(w.hwnd);
     // SAFETY: window calls on a handle just listed; attach and detach pair up
     // on this thread, and a closed window only makes the calls fail.
@@ -288,11 +293,14 @@ fn bring_forward(w: &RawWindow) -> bool {
         let ours = GetCurrentThreadId();
         let theirs = GetWindowThreadProcessId(foreground(), None);
         let joined = theirs != 0 && theirs != ours && AttachThreadInput(ours, theirs, true).as_bool();
-        let moved = SetForegroundWindow(hwnd).as_bool();
+        let _ = SetForegroundWindow(hwnd);
         if joined {
             let _ = AttachThreadInput(ours, theirs, false);
         }
-        moved
+        if foreground() != hwnd {
+            super::input::touch();
+            let _ = SetForegroundWindow(hwnd);
+        }
     }
 }
 
@@ -348,7 +356,7 @@ fn activate(w: &RawWindow, via: &'static str, ends: Ends) -> Result<Opened, Stri
             break false;
         }
         ends()?;
-        if asked.elapsed() >= Duration::from_millis(300) {
+        if asked.elapsed() >= FORWARD_AGAIN {
             bring_forward(w);
             asked = Instant::now();
         }
@@ -367,14 +375,14 @@ const SAME_WINDOW_GRACE: Duration = Duration::from_millis(400);
 /// Wait for a new foreground window (of `app` when known) that answers
 /// messages: the app is ready for keys and clicks. Returns its image name.
 /// A new window of the app that Windows keeps behind (its foreground lock)
-/// is brought forward as soon as it appears. An app already running that
-/// opens the request in its own window (a new Notepad tab) counts once it is
-/// in front: after SAME_WINDOW_GRACE when it already was, else its top
-/// window is brought forward after FORWARD_AFTER.
+/// is brought forward as soon as it appears, and again until it is there. An
+/// app already running that opens the request in its own window (a new
+/// Notepad tab) counts once it is in front: after SAME_WINDOW_GRACE when it
+/// already was, else its top window is brought forward after FORWARD_AFTER.
 fn wait_ready(before: &Before, app: Option<&str>, ends: Ends) -> Result<Option<String>, String> {
     let started = Instant::now();
     let deadline = started + READY_LIMIT;
-    let (mut forwarded_new, mut forwarded_old) = (false, false);
+    let mut asked: Option<Instant> = None;
     while Instant::now() < deadline {
         let now = foreground();
         let windows = super::probe::raw_windows();
@@ -401,14 +409,16 @@ fn wait_ready(before: &Before, app: Option<&str>, ends: Ends) -> Result<Option<S
                 return Ok(stem);
             }
         }
-        if let Some(want) = app {
-            if !forwarded_new && let Some(w) = fresh {
-                forwarded_new = bring_forward(w);
-            } else if !forwarded_old && started.elapsed() >= FORWARD_AFTER {
-                forwarded_old = true;
-                if let Some(w) = windows.iter().find(|w| shows_app(w, want)) {
-                    bring_forward(w);
-                }
+        if let Some(want) = app
+            && asked.is_none_or(|t| t.elapsed() >= FORWARD_AGAIN)
+        {
+            let old = || windows.iter().find(|w| shows_app(w, want));
+            let late = started.elapsed() >= FORWARD_AFTER;
+            if let Some(w) = fresh.or_else(|| late.then(old).flatten())
+                && w.hwnd != now.0 as isize
+            {
+                bring_forward(w);
+                asked = Some(Instant::now());
             }
         }
         ends()?;
