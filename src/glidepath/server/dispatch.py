@@ -13,6 +13,7 @@ from PIL import Image
 from .. import draw, failures
 from ..app_names import opened_is_front
 from ..act.quartz import DryRunBackend
+from ..act.events import HeldState
 from ..act.executor import Executor, ExecResult
 from ..brain import outcomes
 from ..brain.loop import STOPPED_BEFORE_SEND, TEXT_ROLES, Brain
@@ -20,7 +21,7 @@ from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
 from ..open_links import SCHEME
-from ..act.keys import normalize_key
+from ..act.keys import KEY_CODES, normalize_key
 from ..safety.authority import Grants, binding, expectation
 from ..safety.gate import MODIFIER_KEYS, UNKNOWN_FOCUS, SafetyGate, _unside
 from ..tasks.routines import Recording
@@ -100,6 +101,20 @@ def _reported_name(name: str) -> str:
     if k.startswith("mouse"):
         return "mouse"
     return _unside(normalize_key(k) or k)
+
+
+def reported_held_state(names) -> HeldState:
+    """The keys and the mouse button a client reports as down, as the executor
+    keeps them. `mouse_left` is the button, not a key: letting go of a key by
+    that name raised KeyError, which ended the run as "Task failed"."""
+    held = HeldState()
+    for name in names if isinstance(names, list) else []:
+        k = str(name).strip().lower()
+        if k.startswith("mouse"):
+            held.button = k.removeprefix("mouse").strip("_") or "left"
+        elif (key := normalize_key(k)) in KEY_CODES and key not in held.keys:
+            held.keys.append(key)
+    return held
 
 
 class WireGate(SafetyGate):
@@ -639,6 +654,7 @@ class SessionBrain(Brain):
         self.outcomes: outcomes.Outcomes | None = None
         self._outcome_task: asyncio.Task | None = None
         self._start_texts: list[str] | None = None
+        self._reads_before_plan: list[tuple[int, list[str] | None]] = []  # turns that ended before the checks came
         self._typed_in_task: list[str] = []  # never evidence of an outcome
         self._tried: list[str] = []  # acting lines since the last subgoal was met
         self._quiet = 0
@@ -658,6 +674,8 @@ class SessionBrain(Brain):
         so the repeat guard cannot see it). The model is told it is open."""
         if cmd.verb != "open" or str(cmd.args.get("text", "")).casefold() not in self._opened_in_task:
             return False
+        if self._left_the_front(cmd.args["text"]):
+            return False
         if assessment is not None:
             assessment.cancel()
         timing.dispatched_t = self.clock.now()
@@ -669,6 +687,19 @@ class SessionBrain(Brain):
         self._log("reopen_skipped", line=cmd.raw)
         self._finish_timing(timing)
         return True
+
+    def _left_the_front(self, name: str) -> bool:
+        """The client saw what `open "name"` brought up, ready and in front,
+        and now reports another app there: the window was closed or covered,
+        and `open` is how the planner gets it back. An app still starting was
+        never seen, so it is not opened twice; nor is a link, which would
+        make one more tab."""
+        front = self.frontmost_app()
+        name = name.strip().casefold()
+        apps = [app for line, app in getattr(self.executor, "opened_by", []) if line.casefold() == name]
+        if not apps or not front or SCHEME.match(name) or self.executor.s.mode != "drive":
+            return False
+        return apps[-1].casefold() != front.casefold() and not opened_is_front(name, front)
 
     def _app_check(self):
         """The base check matches names loosely ("Chrome" in "Google Chrome").
@@ -686,6 +717,15 @@ class SessionBrain(Brain):
         ):
             return None
         return None if opened_is_front(self._opened, front) else why
+
+    async def _let_go_before_exit(self, why):
+        """Nothing to do when the client already let go, where the button went
+        down, because the user took over. Moving back again would pull the
+        pointer from the user, and the stop would wait for an answer that
+        cannot be read until the stop is over (LET_GO_TIMEOUT_S)."""
+        if self.executor.s.mouse_let_go:
+            self._held_at = None
+        await super()._let_go_before_exit(why)
 
     def frontmost_app(self):
         """The client's last report (client.state); None in Private mode when
@@ -727,8 +767,10 @@ class SessionBrain(Brain):
             return  # past this turn's mouse-drawing limit: no command id, the run goes on next turn
         if self.skips_reopen(cmd, timing, assessment):
             return  # no command id, the run goes on
+        if cmd.verb == "hold":
+            s.mouse_let_go = False
         if not s.local:
-            self.executor.held.keys = list(s.state.get("held", []))
+            self.executor.held = reported_held_state(s.state.get("held"))
         s.serial += 1
         s.cmd_id = f"c_{s.serial:012d}"
         # Where the line will act, so the overlay can fly there while the gate
@@ -980,6 +1022,11 @@ class SessionBrain(Brain):
                 o.baseline(None if start is None else start + self._browser_facts)
                 self.outcomes = o
                 self._grow(TURNS_PER_SUBGOAL * (len(subgoals) - 1))
+                # What earlier turns showed counts: a page the next step leaves
+                # is never seen again, and its step stayed unproven for good.
+                for turn, texts in self._reads_before_plan:
+                    if met := o.progress(texts, turn):
+                        self._log("subgoal_met", turn=turn, goals=[g.goal for g in met])
 
         self._outcome_task = asyncio.create_task(go())
 
@@ -992,6 +1039,8 @@ class SessionBrain(Brain):
         act without meeting one are named back to the planner, then end it."""
         o = self.outcomes
         if o is None:
+            if self._outcome_task is not None and not self._outcome_task.done():
+                self._reads_before_plan.append((turn, self._screen_now()))
             return
         met = o.progress(self._screen_now(), turn)
         if met:

@@ -23,7 +23,7 @@ from glidepath.providers.fake import FakeProvider
 from glidepath.server.dispatch import CLIPBOARD_NOTICE, MAX_RECOVERIES, RECOVERY_HINTS, recoverable
 from glidepath.server.session import HISTORY_END, HISTORY_START, HISTORY_TTL_S, history_hint
 from brain_host import as_brain_host
-from test_server import ack, client, send, until
+from test_server import HEADER, ack, client, frame, send, until
 
 import base64
 import json
@@ -271,6 +271,34 @@ def test_a_follow_up_task_sees_what_was_asked_and_done_before(monkeypatch):
     # Like the memory, the earlier tasks reach the model but not the run log (--runs-dir).
     earlier = [h for h in hints["all"] if HISTORY_START in h]
     assert len(earlier) == 1 and earlier[0] in hints["private"]
+
+
+@pytest.mark.parametrize("memory", ["Stated preferences: I use Notepad", ""])
+def test_continue_after_the_user_took_over_knows_the_stopped_task(monkeypatch, memory):
+    # A finished task was remembered, a stopped one was not: "continue" after
+    # a click of the user reached the planner without a word of what to continue.
+    as_brain_host(monkeypatch, "windows")
+    seen = []
+    planner(monkeypatch, [['type "one"', 'type "two"'], ['done "ok"']], seen)
+
+    async def run():
+        async with client("background", platform="windows") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "memory.set", text=memory)
+            await send(ws, "input.text.append", text="write one, two, three")
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            await send(ws, "computer.input.nack", scope="user-input", cmd_ids=[first["cmd_id"]])
+            await until(ws, "computer.label.updated", label="Paused")
+            # After a stop the next task waits for a newer frame.
+            await ws.send(HEADER.pack(1, s.clock.now() + 0.001, 18) + frame()[HEADER.size :])
+            await run_tasks(ws, s, ["continue"])
+
+    asyncio.run(run())
+    if memory:
+        body = seen[-1][1].split(HISTORY_START)[1].split(HISTORY_END)[0]
+        assert "- User asked: 'write one, two, three'; result: not finished (stopped before it was done)" in body
+    else:
+        assert HISTORY_START not in seen[-1][1]
 
 
 def test_earlier_tasks_are_kept_only_while_memory_is_on(monkeypatch):

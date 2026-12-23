@@ -13,6 +13,7 @@ from PIL import Image
 
 from glidepath.config import Config
 from glidepath.elements import ElementStore
+from glidepath.decide.local import LocalDecider
 from glidepath.live import Resolver, make_backend, match_ax
 from glidepath.live.agent import LiveAgent, act_failed, voiced
 from glidepath.live.base import LiveEvent, Usage, resample_pcm16
@@ -60,6 +61,39 @@ def test_match_ax_targets_and_ordinals():
     assert get("the second result in the list") == "result-2"
     assert get("last result") == "result-3"
     assert get("send button") is None
+
+
+# The same screen as the Windows and Linux clients report it (uia.rs `role`).
+SHORT_ROLES = {"AXStaticText": "text", "AXTextField": "field", "AXButton": "button"}
+
+
+def test_match_ax_knows_the_role_names_of_the_windows_and_linux_clients():
+    screen = [dict(c, role=SHORT_ROLES[c["role"]]) for c in FIXTURE]
+    screen += [
+        dict(role="link", title="Desk lamp", id="lamp", x=907, y=672, w=90, h=16),
+        dict(role="checkbox", title="Night light", id="night", x=907, y=692, w=90, h=16),
+        dict(role="tab", title="YouTube", id="youtube", x=907, y=20, w=90, h=16),
+    ]
+    get = lambda t: (match_ax(t, screen) or ({},))[0].get("id")  # noqa: E731
+    assert get("search field") == "search-field"
+    assert get("the Search button") == "search-button"
+    assert get("second result") == "result-2"
+    assert get("last result") == "result-3"
+    assert get("desk lamp link") == "lamp"
+    assert get("night light checkbox") == "night"
+    assert get("youtube tab") == "youtube"
+    assert get("send button") is None
+
+
+def test_match_ax_prefers_the_name_that_says_little_else():
+    # "search field" on a video page typed into the browser's address bar, only
+    # because that is higher up (benchmarks/suite100 voice-08).
+    screen = [
+        dict(role="field", title="Address and search bar", id="address", x=200, y=40, w=600, h=24),
+        dict(role="field", title="Search", id="page", x=300, y=200, w=300, h=24),
+    ]
+    assert match_ax("search field", screen)[0]["id"] == "page"
+    assert match_ax("address bar", screen)[0]["id"] == "address"
 
 
 def test_voiced_and_resample():
@@ -642,6 +676,17 @@ def test_typed_text_joins_the_live_conversation_and_starts_no_task(monkeypatch):
     heard, task = asyncio.run(run())
     assert heard == ["the second one"]
     assert task == ("write a shopping list",)
+
+
+def test_check_with_the_offline_decider_is_no_answer_rather_than_yes():
+    # It says 0.5 to every question without looking at the screen.
+    async def run():
+        s, _ = local_session()
+        agent = LiveAgent(s, FakeLiveBackend(), None, LocalDecider())
+        return await agent.tool_check("Is the moon green?")
+
+    out = asyncio.run(run())
+    assert out["ok"] is False and "answer" not in out
 
 
 @pytest.mark.parametrize("look", [False, True])

@@ -152,11 +152,15 @@ async def replay(
     plan=None,
     decider="fake",
     unread_after_first=False,
+    after_second=None,
+    plan_with_turn=0,
 ):
     """Run a planned task in Background with a planner that writes `turns`
     (and PLAN when asked for checks). `after_first`: the element the screen
     shows once the first line ran. `every_line_changes`: each line ran gets a
-    new frame (the screen reacts, the subgoal stays unmet). Returns (lines run, final task update, planner prompts)."""
+    new frame (the screen reacts, the subgoal stays unmet). `after_second`: the
+    same for the second line. `plan_with_turn`: the checks come once the planner
+    was asked for that turn (a slow answer). Returns (lines run, final task update, planner prompts)."""
     import asyncio
     import json
 
@@ -178,6 +182,8 @@ async def replay(
         async def stream(self, messages, *a, **kw):
             text = messages[-1].content
             if text.startswith("You plan how to check"):
+                while len(prompts) < plan_with_turn:
+                    await asyncio.sleep(0.005)
                 yield plan or PLAN
                 return
             prompts.append(text)
@@ -212,6 +218,10 @@ async def replay(
                             await ws.send(frame(seq=18, color="black"))
                             await send(ws, "media.frame.meta", seq=18, display=7)
                             await send(ws, "ax.elements", **payload(after_first, seq=18))
+                        if after_second is not None and len(ran) == 2:
+                            await ws.send(frame(seq=19, color="white"))
+                            await send(ws, "media.frame.meta", seq=19, display=7)
+                            await send(ws, "ax.elements", **payload(after_second, seq=19))
                 elif kind == "confirm.request":
                     asked.append(data["summary"])
                     await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=True)
@@ -242,6 +252,35 @@ def test_a_done_the_screen_shows_is_verified(monkeypatch):
     assert final["receipt"]["checks"] == [
         {"goal": "play the first video", "shows": ["youtube.com/watch"], "seen": True}
     ]
+
+
+def test_a_step_seen_before_the_checks_came_counts(monkeypatch):
+    # The first line runs and its page is read while the checks are still being
+    # written; the second line leaves that page. Its step was "never seen on
+    # screen", so a task done right ended unverified (benchmarks/suite100).
+    import asyncio
+
+    plan = (
+        '{"subgoals": [{"goal": "search", "shows": ["search_query=tame+impala"]},'
+        ' {"goal": "play the first video", "shows": ["youtube.com/watch"]}]}'
+    )
+    results = address("https://www.youtube.com/results?search_query=tame+impala")
+    video = address("https://www.youtube.com/watch?v=abc")
+    turns = [["press #1"], ["press tab"], ['done "played it"']]
+    ran, final, _ = asyncio.run(
+        replay(
+            monkeypatch,
+            turns,
+            after_first=results,
+            after_second=video,
+            step_done=0.0,  # the checks alone decide
+            plan=plan,
+            plan_with_turn=2,
+        )
+    )
+    assert ran[:2] == ["press #1", "press tab"]
+    assert final["state"] == "done" and final["receipt"]["verdict"] == "verified"
+    assert [c["seen"] for c in final["receipt"]["checks"]] == [True, True]
 
 
 def test_turns_without_progress_name_what_was_tried_then_end(monkeypatch):

@@ -40,7 +40,17 @@ from ..tasks import TaskStore, demonstrations
 from ..tasks.routines import Recording
 from ..elements import ElementStore
 from ..types import Frame
-from .dispatch import FAILED_STOP, DryRunOnly, NotATextField, MissingKey, SessionBrain, WireGate, WireSink, scripted
+from .dispatch import (
+    FAILED_STOP,
+    DryRunOnly,
+    MissingKey,
+    NotATextField,
+    SessionBrain,
+    WireGate,
+    WireSink,
+    reported_held_state,
+    scripted,
+)
 from . import routines
 from .. import receipt
 
@@ -264,6 +274,7 @@ class Session:
         self.focus_moved_t = 0.0
         self.focus_moved_serial = 0
         self.held = set()
+        self.mouse_let_go = False  # the client let go of the button the agent held (computer.input.nack)
         # Text typed since the last Return, for the whole session: every task,
         # MCP act and Live act gets a fresh gate, and a command typed in one
         # and run by a Return in the next is still checked (gate.TypedLine).
@@ -798,6 +809,9 @@ class Session:
                 if d["confirm_id"] != getattr(self, "cmd_id", None):
                     self.resolve(d["confirm_id"], d["approved"] is True)
             case "computer.input.nack":
+                released = d.get("released")
+                if isinstance(released, list) and any(str(k).startswith("mouse") for k in released):
+                    self.mouse_let_go = True
                 await self.stop()
                 if d.get("scope") == "escape":
                     await self.live_stop()  # Esc twice ends the live session too
@@ -960,7 +974,7 @@ class Session:
             except Exception:
                 decision = None  # no key yet: the gate's offline checker answers
         sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
-        sink.held.keys = list(self.state.get("held", []))
+        sink.held = reported_held_state(self.state.get("held"))
         guide = self.mode == "guide"
         b = SessionBrain(
             provider=model or get_provider(provider or cfg.provider, cfg),
@@ -1212,6 +1226,9 @@ class Session:
             log(f"task {t.id} timeout: {message}")
             await self.emit("error", code="timeout", message=message)
         except asyncio.CancelledError:
+            if not b.cfg.guide:
+                # Usually the user took over: "continue" needs to know what.
+                self.remember(t, "not finished (stopped before it was done)")
             await self._cancelled_job(t)
             raise
         except AgentActing as exc:

@@ -651,6 +651,10 @@ class LiveAgent:
         frame = self.s.ring.newest()
         if frame is None:
             return {"ok": False, "error": "no screen frame"}
+        if getattr(self.decider, "name", "") == "local":
+            # The offline decider does not look: it says 0.5 to everything,
+            # which would read as yes.
+            return {"ok": False, "error": "nothing here can look at the screen; ask the user or use find"}
         q = Question(name="check", kind="predicate", instructions=question or "Is the task done?")
         async with asyncio.timeout(8):
             answers = await self.decider.decide([q], images=[frame])
