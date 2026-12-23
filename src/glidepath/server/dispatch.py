@@ -1020,7 +1020,9 @@ class SessionBrain(Brain):
             await self._read_browser()  # before planning: checks may name browser facts
             subgoals, ms = await outcomes.plan(provider, task, browser=bool(self._browser_facts))
             shown = [{"goal": g.goal, "shows": [c.text for c in g.checks]} for g in subgoals]
-            self._log("outcome_plan", ms=round(ms), subgoals=shown)
+            pt = getattr(provider, "timing", None)  # what this extra call cost, beside the turns' own counts
+            used = {k: getattr(pt, k, None) for k in ("input_tokens", "output_tokens")}
+            self._log("outcome_plan", ms=round(ms), subgoals=shown, **used)
             if subgoals:
                 o = outcomes.Outcomes(subgoals)
                 # What the browser already showed counts as before, like the screen.
