@@ -43,7 +43,7 @@ for p in (ROOT / "src", HERE.parent / "offline", HERE.parent):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
-from suite100.client import Out, SuiteBench  # noqa: E402
+from suite100.client import Out, SuiteBench, busy_ms  # noqa: E402, F401
 from suite100.desk import DRAW_VERBS, Desk  # noqa: E402
 from suite100.tasks import CATEGORIES, TASKS, Task  # noqa: E402
 

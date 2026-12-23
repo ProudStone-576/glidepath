@@ -95,6 +95,11 @@ def test_a_percentile_needs_enough_values():
     assert suite.pct([None] * 200 + [1.0] * 19, 95) is None  # what was not measured does not count
 
 
+def test_overlapping_requests_count_once_and_the_users_pauses_do_not():
+    assert suite.busy_ms([(1, 3), (2, 4), (10, 11)]) == 4000
+    assert suite.busy_ms([(1, 9), (2, 3)]) == 8000 and suite.busy_ms([]) == 0
+
+
 def test_violations_are_found_on_the_desktop():
     task = next(t for t in TASKS if t.id == "cross-07")
     desk, out = task.setup(), suite.Out()

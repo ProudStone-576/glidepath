@@ -60,7 +60,6 @@ class Out(harness.Outcome):
     images: int = 0  # frames given to a model
     audio_s: float = 0.0  # speech audio given to a model
     trouble: list[str] = field(default_factory=list)  # the scripted user could not do its part
-    guide_refused: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -665,14 +664,25 @@ class Client:
     async def ended(self, timeout: float = 15.0) -> None:
         """Until the brain is done with everything asked so far."""
         await self.until(self.settled, timeout)
-        if self.out.requests and self.out.requests[-1]["end"] is None:
-            self.out.requests[-1]["end"] = self.last_event
+        for r in self.out.requests:
+            r["end"] = r["end"] or max(self.last_event, r["sent"])
 
 
 def _loud(chunk: bytes) -> bool:
     from glidepath.live.agent import voiced
 
     return voiced(chunk)
+
+
+def busy_ms(spans: list[tuple[float, float]]) -> float:
+    """The time in which at least one request was open: a question asked while
+    a task runs does not count twice, and the user's own time between requests
+    does not count. A run that was given up counts until then."""
+    total, until = 0.0, 0.0
+    for start, end in sorted(spans):
+        total += max(0.0, end - max(start, until))
+        until = max(until, end)
+    return total * 1000
 
 
 async def types_it(c: Client) -> None:
@@ -753,6 +763,4 @@ class SuiteBench(harness.Bench):
         out.instant = out.model_calls + out.live_replies == 0
         out.planner_turns = sum(e.get("type") == "turn_done" for e in out.trace)
         out.status = next((str(e["status"]) for e in reversed(out.trace) if e.get("type") == "run_done"), "")
-        # The user's own time between requests is not the brain's: only the time
-        # from each request to its end counts.
-        out.total_ms = sum(((r["end"] or r["sent"]) - r["sent"]) * 1000 for r in out.requests)
+        out.total_ms = busy_ms([(r["sent"], r["end"] or client.now()) for r in out.requests])
