@@ -40,7 +40,17 @@ from ..tasks import TaskStore
 from ..tasks.routines import Recording
 from ..elements import ElementStore
 from ..types import Frame
-from .dispatch import FAILED_STOP, DryRunOnly, NotATextField, MissingKey, SessionBrain, WireGate, WireSink, scripted
+from .dispatch import (
+    FAILED_STOP,
+    DryRunOnly,
+    MissingKey,
+    NotATextField,
+    SessionBrain,
+    WireGate,
+    WireSink,
+    reported_held_state,
+    scripted,
+)
 from . import routines
 from .. import receipt
 
@@ -894,7 +904,7 @@ class Session:
             except Exception:
                 decision = None  # no key yet: the gate's offline checker answers
         sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
-        sink.held.keys = list(self.state.get("held", []))
+        sink.held = reported_held_state(self.state.get("held"))
         guide = self.mode == "guide"
         b = SessionBrain(
             provider=model or get_provider(provider or cfg.provider, cfg),

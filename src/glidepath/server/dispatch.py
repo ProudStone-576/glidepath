@@ -13,6 +13,7 @@ from PIL import Image
 from .. import draw, failures
 from ..app_names import opened_is_front
 from ..act.quartz import DryRunBackend
+from ..act.events import HeldState
 from ..act.executor import Executor, ExecResult
 from ..brain import outcomes
 from ..brain.loop import STOPPED_BEFORE_SEND, TEXT_ROLES, Brain
@@ -20,7 +21,7 @@ from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
 from ..open_links import SCHEME
-from ..act.keys import normalize_key
+from ..act.keys import KEY_CODES, normalize_key
 from ..safety.authority import Grants, binding, expectation
 from ..safety.gate import MODIFIER_KEYS, UNKNOWN_FOCUS, SafetyGate, _unside
 from ..tasks.routines import Recording
@@ -100,6 +101,20 @@ def _reported_name(name: str) -> str:
     if k.startswith("mouse"):
         return "mouse"
     return _unside(normalize_key(k) or k)
+
+
+def reported_held_state(names) -> HeldState:
+    """The keys and the mouse button a client reports as down, as the executor
+    keeps them. `mouse_left` is the button, not a key: letting go of a key by
+    that name raised KeyError, which ended the run as "Task failed"."""
+    held = HeldState()
+    for name in names if isinstance(names, list) else []:
+        k = str(name).strip().lower()
+        if k.startswith("mouse"):
+            held.button = k.removeprefix("mouse").strip("_") or "left"
+        elif (key := normalize_key(k)) in KEY_CODES and key not in held.keys:
+            held.keys.append(key)
+    return held
 
 
 class WireGate(SafetyGate):
@@ -716,7 +731,7 @@ class SessionBrain(Brain):
         if self.skips_reopen(cmd, timing, assessment):
             return  # no command id, the run goes on
         if not s.local:
-            self.executor.held.keys = list(s.state.get("held", []))
+            self.executor.held = reported_held_state(s.state.get("held"))
         s.serial += 1
         s.cmd_id = f"c_{s.serial:012d}"
         # Where the line will act, so the overlay can fly there while the gate
