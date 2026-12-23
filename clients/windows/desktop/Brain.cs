@@ -19,15 +19,17 @@ sealed class Brain : IDisposable {
     readonly Queue<string> tail = new Queue<string>();
     readonly string model, transcriber;
     readonly Dictionary<string,string> keys;  // by vendor: "openai" and so on
+    readonly bool early;  // speech to text begins in a pause, with a cloud service too
     readonly Task listening;
     bool disposed;
     public readonly int Port;
     internal readonly string Owner;
 
-    Brain(string model, Dictionary<string,string> keys, string transcriber) {
+    Brain(string model, Dictionary<string,string> keys, string transcriber, bool early) {
         this.model = model;
         this.keys = new Dictionary<string,string>(keys ?? new Dictionary<string,string>());
         this.transcriber = transcriber;
+        this.early = early;
         Port = AvailablePort();
         var bytes = new byte[32];
         using (var rng = System.Security.Cryptography.RandomNumberGenerator.Create()) rng.GetBytes(bytes);
@@ -40,6 +42,7 @@ sealed class Brain : IDisposable {
         start.RedirectStandardInput = true;
         start.EnvironmentVariables["GLIDEPATH_EXIT_WITH_APP"] = "1";
         start.EnvironmentVariables["GLIDEPATH_OWNER_TOKEN"] = Owner;
+        if (early) start.EnvironmentVariables["GLIDEPATH_STT_EARLY"] = "on";
         process = new Process { StartInfo = start, EnableRaisingEvents = true };
         process.OutputDataReceived += (s, e) => Remember(e.Data);
         process.ErrorDataReceived += (s, e) => Remember(e.Data);
@@ -49,15 +52,15 @@ sealed class Brain : IDisposable {
         listening = WaitForPort();
     }
 
-    public static Brain Start(string model, Dictionary<string,string> keys, string transcriber) {
-        return new Brain(model, keys, transcriber);
+    public static Brain Start(string model, Dictionary<string,string> keys, string transcriber, bool early = false) {
+        return new Brain(model, keys, transcriber, early);
     }
 
     public bool Alive { get { return !disposed && !process.HasExited; } }
 
-    // The same model and transcriber, started with exactly these keys.
-    public bool Serves(string model, Dictionary<string,string> keys, string transcriber) {
-        return Alive && this.model == model && this.transcriber == transcriber && SameKeys(this.keys, keys);
+    // The same model and speech to text, started with exactly these keys.
+    public bool Serves(string model, Dictionary<string,string> keys, string transcriber, bool early) {
+        return Alive && this.model == model && this.transcriber == transcriber && this.early == early && SameKeys(this.keys, keys);
     }
 
     internal static bool SameKeys(Dictionary<string,string> a, Dictionary<string,string> b) {

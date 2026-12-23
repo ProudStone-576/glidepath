@@ -116,6 +116,7 @@
     <ComboBoxItem Content="OpenAI (best accuracy, needs an OpenAI key)"/>
     <ComboBoxItem Content="Windows Speech · system language"/>
    </ComboBox>
+   <CheckBox Name="SpeechEarly" Margin="0,8,0,0" Visibility="Collapsed" Foreground="{DynamicResource Ink}"><TextBlock TextWrapping="Wrap" Text="React sooner: send a phrase as soon as I pause. If I then go on, it is sent, and billed, twice."/></CheckBox>
    <TextBlock Text="Microphone" FontWeight="SemiBold" Margin="0,10,0,0"/>
    <DockPanel Margin="0,5,0,0">
     <Button DockPanel.Dock="Right" Name="MicTest" Content="Test microphone" Padding="10,5" Background="{DynamicResource Accent}" Foreground="{DynamicResource OnAccent}"/>

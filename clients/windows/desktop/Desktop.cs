@@ -189,7 +189,13 @@ sealed partial class Desktop {
             Save();
         };
         SpeechSource.SelectedIndex = Math.Max(0, Math.Min(3, settings.SpeechSource));
-        SpeechSource.SelectionChanged += delegate { settings.SpeechSource = SpeechSource.SelectedIndex; Save(); };
+        var early = Get<CheckBox>("SpeechEarly");
+        early.IsChecked = settings.SpeechEarly;
+        early.Click += delegate { settings.SpeechEarly = early.IsChecked == true; Save(); };
+        // Only a cloud service bills by the phrase; on this PC it is always on.
+        Action ask = () => early.Visibility = SpeechSource.SelectedIndex == 2 ? Visibility.Visible : Visibility.Collapsed;
+        ask();
+        SpeechSource.SelectionChanged += delegate { settings.SpeechSource = SpeechSource.SelectedIndex; ask(); Save(); };
         ConfigureModels();
         ConfigureLive();
         ConfigureTeach();
@@ -354,11 +360,17 @@ sealed partial class Desktop {
     }
 
     Brain EnsureBrain(string model, Dictionary<string,string> keys, string stt) {
-        if (warm != null && warm.Serves(model, keys, stt)) return warm;
+        if (Warm(model, keys, stt)) return warm;
         if (warm != null) warm.Dispose();
         warm = null;
-        warm = Brain.Start(model, keys, stt);
+        warm = Brain.Start(model, keys, stt, Early(stt));
         return warm;
+    }
+
+    bool Early(string stt) { return stt != null && settings.SpeechEarly; }
+
+    bool Warm(string model, Dictionary<string,string> keys, string stt) {
+        return warm != null && warm.Serves(model, keys, stt, Early(stt));
     }
 
     void RefreshApps() {

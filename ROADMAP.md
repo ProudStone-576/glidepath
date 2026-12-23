@@ -44,7 +44,8 @@ Glidepath.exe (C# WPF)  ──spawns──▶  brain (Python: planner, instant e
   anything doubtful reads the whole app.
 - **Hands-free** (`src/glidepath/audio/`, `live/`): with local speech to text,
   "stop" and opening an app act before the sentence is over; nothing else
-  does. A task that fails or is declined ends the task, not the conversation.
+  does. A cloud service does the same once the user turns on **React sooner**,
+  since a phrase may then be billed twice (PERFORMANCE.md). A task that fails or is declined ends the task, not the conversation.
 - **Failures** (`src/glidepath/failures.py`): one table says for each way a
   step can fail whether another try is safe. Nothing is typed until an opened
   app is in front (`not_in_front`), an approved line runs only in the window

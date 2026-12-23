@@ -119,6 +119,9 @@ sealed class Settings {
     public string Model { get; set; }
     public string Mode { get; set; }
     public int SpeechSource { get; set; }
+    // Turns speech into text while the user pauses, with a cloud service too:
+    // faster, but a phrase they then go on with is sent, and billed, twice.
+    public bool SpeechEarly { get; set; }
     public bool KeepHistory { get; set; }
     public bool Welcomed { get; set; }
     public Dictionary<string,string> Keys { get; set; }

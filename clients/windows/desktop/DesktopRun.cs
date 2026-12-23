@@ -258,7 +258,7 @@ sealed partial class Desktop {
         Label("TaskName", live ? "Live voice · microphone on when ready" : task);
         Log.Text = "";
         var keys = KeysFor(stt);
-        bool reused = warm != null && warm.Serves(model, keys, stt);
+        bool reused = Warm(model, keys, stt);
         Brain brain;
         try { brain = EnsureBrain(model, keys, stt); }
         catch (ArgumentException e) { Busy(false); Log.Text = e.Message; return; }

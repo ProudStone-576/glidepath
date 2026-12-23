@@ -241,15 +241,15 @@ sealed partial class Desktop {
     }
 
     static void LookCheck(Dictionary<string,bool> checks, string path) {
-        var s = new Settings { LiveModel = "gemini-live:gemini-4-live", TextColor = "#FFE14D", BackColor = "#000000", TextSize = 1.7, Pointer = "slow", DrawOnScreen = false };
+        var s = new Settings { LiveModel = "gemini-live:gemini-4-live", TextColor = "#FFE14D", BackColor = "#000000", TextSize = 1.7, Pointer = "slow", DrawOnScreen = false, SpeechEarly = true };
         s.Save(path);
         var back = Settings.Load(path);
         checks.Add("voice and look kept", back.LiveModel == s.LiveModel && back.TextColor == s.TextColor && back.BackColor == s.BackColor &&
-            back.TextSize == 1.7 && back.Pointer == "slow" && !back.DrawOnScreen);
+            back.TextSize == 1.7 && back.Pointer == "slow" && !back.DrawOnScreen && back.SpeechEarly);
         File.WriteAllText(path, "{\"Model\":\"openai:gpt-6-luna\"}");
         back = Settings.Load(path);
         checks.Add("older settings get the usual look", back.LiveModel == null && back.TextColor == Look.DefaultText && back.BackColor == Look.DefaultBack &&
-            back.TextSize == 1 && back.Pointer == "instant" && back.DrawOnScreen);
+            back.TextSize == 1 && back.Pointer == "instant" && back.DrawOnScreen && !back.SpeechEarly);
         File.WriteAllText(path, "{\"TextColor\":\"red\",\"BackColor\":\"#12\",\"TextSize\":90,\"Pointer\":\"warp\"}");
         back = Settings.Load(path);
         checks.Add("a bad look falls back", back.TextColor == Look.DefaultText && back.BackColor == Look.DefaultBack && back.TextSize == Look.Sizes.Last() && back.Pointer == "instant");
