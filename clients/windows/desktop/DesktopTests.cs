@@ -42,23 +42,21 @@ sealed partial class Desktop {
     }
 
     void Preview() {
-        double limit = panel.MaxHeight;  // the panel scrolls; the pictures show all of it
-        panel.MaxHeight = double.PositiveInfinity;
         Snapshot("preview.png", 900);
         Get<Border>("Settings").Visibility = Visibility.Visible;
-        Snapshot("preview-settings.png", 2000);
+        Snapshot("preview-settings.png", 2000, true);
         Get<Border>("Settings").Visibility = Visibility.Collapsed;
-        panel.MaxHeight = limit;
     }
 
-    void Snapshot(string name, double height) {
+    // scrolled: the whole content, also what a screen this low has to scroll to.
+    void Snapshot(string name, double height, bool scrolled = false) {
         var view = (FrameworkElement)panel.Content;
         view.InvalidateMeasure();
         view.Measure(new Size(440, height));
         view.Arrange(new Rect(0, 0, 440, view.DesiredSize.Height));
         view.UpdateLayout();
         var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap(440, (int)Math.Ceiling(view.ActualHeight), 96, 96, PixelFormats.Pbgra32);
-        bitmap.Render(view);
+        bitmap.Render(scrolled ? (Visual)((ScrollViewer)((Border)view).Child).Content : view);
         var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
         encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
         using (var file = File.Create(name)) encoder.Save(file);
