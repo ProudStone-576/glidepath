@@ -13,6 +13,10 @@ model is wrong, whether `done` is claimed when the desktop disagrees, and
 how the brain recovers from injected failures. What they cannot show: model
 quality, real app timing, or real-desktop success.
 
+A second suite on the same simulated desktop, `benchmarks/suite100/`, adds
+voice, interruptions, a changing screen, takeover and drawing; see
+[its README](benchmarks/suite100/README.md).
+
 ## How it works
 
 `benchmarks/offline/`:
