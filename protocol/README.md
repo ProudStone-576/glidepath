@@ -88,7 +88,13 @@ in a routine. A single left click can become a press on the named element
 under it. For other gestures the element, when known, is only a hint for the
 planner.
 
-The user can type or say `run <name>` in the same target app. An explicit Run
+The user can type or say `run <name>` in the same target app. Case,
+punctuation, "please", "my" and "routine" around the name do not matter; the
+name itself must be whole. A name that fits two routines, a routine saved for
+another app, and Guide are refused with `error` code `routine` and a message for
+the user; the session goes on. A realtime model gets the tool `run_routine`
+with the names saved for the shared app, in an acting mode only. It takes the
+same path, and the tool's answer is how the replay ended. An explicit Run
 button sets `input.text.append.routine_only` to reject a missing routine
 instead of treating the stale name as a new request. A unique,
 enabled target in the current table goes through normal safety checks,
