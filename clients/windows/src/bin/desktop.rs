@@ -85,11 +85,21 @@ mod host {
         rx
     }
 
+    /// The realtime model the panel chose for Live, if any.
+    fn live_model(config: &Value) -> Option<&str> {
+        config["live_provider"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
     fn setup(config: &Value, stop: Arc<AtomicBool>) -> Result<Client<WsTransport>, String> {
         let mut cfg = ClientConfig::new(CLIENT_NAME);
         cfg.mode = config["mode"].as_str().and_then(Mode::parse).ok_or("Invalid mode")?;
         // The user's saved routines (the panel's settings); the brain checks each.
         cfg.routines = config["routines"].as_array().cloned();
+        // The panel changes its own text and pointer speed when asked.
+        cfg.look = true;
         let demo = config["demo"] == true;
         let name = config["target"].as_str();
         if demo && cfg.mode != Mode::DryRun {
@@ -107,8 +117,14 @@ mod host {
         if cfg.mode == Mode::Drive {
             let scope = name.unwrap_or("the primary screen (all applications)");
             let model = config["model"].as_str().ok_or("Missing model")?;
+            // In Live the realtime model sees the screen and hears the
+            // microphone; the chosen AI plans the long jobs it hands over.
+            let shares = match live_model(config) {
+                Some(live) => format!("Share {scope} and your microphone with {live}, and {scope} with {model}"),
+                None => format!("Share {scope} with {model}"),
+            };
             cfg.drive_consent = approve(&format!(
-                "Allow Drive for this session?\n\nShare {scope} with {model}. Glidepath can move your pointer, click and type. Live voice accepts successive requests until stopped.\n\nPress Esc twice to stop. Avoid elevated windows."
+                "Allow Drive for this session?\n\n{shares}. Glidepath can move your pointer, click and type. Live voice accepts successive requests until stopped.\n\nPress Esc twice to stop. Avoid elevated windows."
             ));
             if !cfg.drive_consent {
                 return Err("Drive was declined.".into());
@@ -267,11 +283,7 @@ mod host {
         }
         // Live mode: one realtime model hears the microphone, watches the
         // screen and acts, all in this session (the panel chose the model).
-        let live_model = config["live_provider"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
+        let live_model = live_model(&config).map(str::to_string);
         // Drive consent and the user's own Live model choice are only taken
         // from the app that started the planner: it proves itself with its token.
         let owner = if client.cfg.mode == Mode::Drive || live_model.is_some() {
@@ -335,8 +347,13 @@ mod host {
             }
             for data in rx.try_iter().take(8) {
                 // In Live the host records the microphone itself.
-                if live_model.is_none() || matches!(data[0], 1 | 4) {
-                    deliver(&mut client, &data, &mut seq)?;
+                match (data[0], &live_model) {
+                    // Typed while talking: part of the same conversation.
+                    (1, Some(_)) => {
+                        client.send_live_text(std::str::from_utf8(&data[1..]).map_err(|e| e.to_string())?)?
+                    }
+                    (2 | 3, Some(_)) => {}
+                    _ => deliver(&mut client, &data, &mut seq)?,
                 }
             }
             let incoming = client.pump(Duration::from_millis(30))?;

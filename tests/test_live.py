@@ -618,6 +618,47 @@ def test_live_protocol_events_route_audio_and_stop():
     assert types.count("live.state") == 2
 
 
+def test_typed_text_joins_the_live_conversation_and_starts_no_task(monkeypatch):
+    async def run():
+        s, _ = local_session()
+        s.ws, s.local = AsyncMock(), False
+        monkeypatch.setattr(s, "start", AsyncMock())
+        say = lambda **data: s.receive(json.dumps({"type": "input.text.append", "data": data}))  # noqa: E731
+        with pytest.raises(ValueError, match="Live is off"):
+            await say(text="the second one", live=True)
+        await s.receive(json.dumps({"type": "live.start", "data": {}}))
+        try:
+            s.live.backend.send_text = heard = AsyncMock()
+            await say(text="  the second one ", live=True)
+            for bad in (dict(text=" ", live=True), dict(text="x", live="yes"), dict(text="x", live=True, replay=True)):
+                with pytest.raises(ValueError):
+                    await say(**bad)
+            assert s.start.await_count == 0
+            await say(text="write a shopping list")  # without the flag: a task, as before
+            return [c.args[0] for c in heard.await_args_list], s.start.await_args.args
+        finally:
+            await s.live_stop()
+
+    heard, task = asyncio.run(run())
+    assert heard == ["the second one"]
+    assert task == ("write a shopping list",)
+
+
+@pytest.mark.parametrize("look", [False, True])
+def test_live_model_knows_when_the_app_changes_its_own_look(look):
+    async def run():
+        s, _ = local_session()
+        s.capabilities = {"look"} if look else set()
+        backend = FakeLiveBackend()
+        backend.connect = AsyncMock()
+        agent = LiveAgent(s, backend, Resolver(None, None, s.ring.newest), None)
+        await agent.start()
+        await agent.close()
+        return backend.connect.await_args.args[0]
+
+    assert ("your on-screen text" in asyncio.run(run())) == look
+
+
 @pytest.mark.parametrize(
     ("data", "voiced"),
     [({}, False), ({"speak": False}, False), ({"speak": "yes"}, False), ({"speak": True}, True)],

@@ -47,6 +47,10 @@ pub struct ClientConfig {
     /// Some, even empty, offers the `routines` capability: the brain then
     /// replays "run <name>" and offers a candidate after a verified task.
     pub routines: Option<Vec<Value>>,
+    /// The host changes the look of its on-screen text and its pointer speed
+    /// itself when the user asks (capability `look`), so a Live model that
+    /// hears the same words leaves it alone.
+    pub look: bool,
 }
 
 impl ClientConfig {
@@ -61,6 +65,7 @@ impl ClientConfig {
             screen_elements: false,
             skip_pids: Vec::new(),
             routines: None,
+            look: false,
         }
     }
 }
@@ -324,6 +329,9 @@ impl<T: Transport> Client<T> {
         if self.drawer.is_some() {
             capabilities.push("draw".to_string());
         }
+        if self.cfg.look {
+            capabilities.push("look".to_string());
+        }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
         if self.cfg.platform.as_deref() == Some("windows")
@@ -371,6 +379,11 @@ impl<T: Transport> Client<T> {
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+    }
+
+    /// Typed into the running Live conversation: its model answers.
+    pub fn send_live_text(&mut self, text: &str) -> Result<(), String> {
+        self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text, "live": true }))
     }
 
     pub fn send_audio(&mut self, seq: u32, pcm: &[u8]) -> Result<(), String> {

@@ -187,6 +187,7 @@ sealed partial class Desktop {
         SpeechSource.SelectedIndex = Math.Max(0, Math.Min(3, settings.SpeechSource));
         SpeechSource.SelectionChanged += delegate { settings.SpeechSource = SpeechSource.SelectedIndex; Save(); };
         ConfigureModels();
+        ConfigureLive();
         SelectMode(Modes.Contains(settings.Mode) ? settings.Mode : "dry-run");
         ShowHistory();
         timer.Interval = TimeSpan.FromSeconds(1);
@@ -200,6 +201,7 @@ sealed partial class Desktop {
         warmup.Tick += delegate { warmup.Stop(); Prewarm(); };
         panel.Closed += delegate {
             EndLocalVoice();
+            pause.Stop();
             SystemEvents.UserPreferenceChanged -= ThemeChanged;
             if (buddy != null && buddy.IsVisible) buddy.Close();
             if (mic != null) mic.Dispose();
@@ -301,6 +303,7 @@ sealed partial class Desktop {
         Get<Button>("ForgetKey").IsEnabled = !demo && settings.Keys.ContainsKey(Settings.Vendor(Model));
         Label("Model", FriendlyName(Model));
         UpdateKeyHint();
+        UpdateLive();
         if (active == null) {
             Label("TaskName", demo ? "Try the demo" : "Ready");
             Log.Text = demo ? "Type anything, or pick an example above, and press Run. The demo shows a practice plan; nothing is clicked or sent." :
@@ -339,16 +342,16 @@ sealed partial class Desktop {
     // until a request opens a session.
     void Prewarm() {
         if (active != null || !Model.Contains(":")) return;
-        try { EnsureBrain(Model, KeyBox.Password, null); }
+        try { EnsureBrain(Model, KeysFor(null), null); }
         // A key for a vendor without a known variable fails at Run with a clear message.
         catch (ArgumentException) { warm = null; }
     }
 
-    Brain EnsureBrain(string model, string key, string stt) {
-        if (warm != null && warm.Serves(model, key, stt)) return warm;
+    Brain EnsureBrain(string model, Dictionary<string,string> keys, string stt) {
+        if (warm != null && warm.Serves(model, keys, stt)) return warm;
         if (warm != null) warm.Dispose();
         warm = null;
-        warm = Brain.Start(model, key, stt);
+        warm = Brain.Start(model, keys, stt);
         return warm;
     }
 

@@ -701,6 +701,15 @@ class Session:
                 replay = d.get("replay", False)
                 if not isinstance(replay, bool):
                     raise ValueError("invalid replay flag")
+                if (typed := d.get("live", False)) is not False:
+                    # Typed into the running Live conversation: its model
+                    # answers, with everything said so far in mind.
+                    if typed is not True or replay or d.get("routine_only"):
+                        raise ValueError("invalid live flag")
+                    if self.live is None:
+                        raise ValueError("Live is off")
+                    await self.live.typed(d["text"])
+                    return
                 required = d.get("routine_only", False)
                 if not isinstance(required, bool) or (
                     required and (replay or not routines.match(self.routines, d["text"], exact=True))

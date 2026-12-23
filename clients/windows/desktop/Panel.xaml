@@ -102,7 +102,14 @@
    </DockPanel>
    <TextBlock Name="KeyHint" Margin="0,4,0,0" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" FontSize="12.5"/>
    <Button Name="KeyHelp" HorizontalAlignment="Left" Margin="0,4,0,0" Padding="0,2" Background="Transparent" Foreground="{DynamicResource Ink}" FontSize="12.5"><TextBlock TextDecorations="Underline" Text="Where do I get a key?"/></Button>
-   <TextBlock Text="Voice: who turns your speech into text?" FontWeight="SemiBold" Margin="0,10,0,0"/>
+   <TextBlock Text="Hands-free voice: who do you talk to?" FontWeight="SemiBold" Margin="0,10,0,0"/>
+   <ComboBox Name="LiveVoice" Margin="0,5,0,6" DisplayMemberPath="Name"/>
+   <TextBlock Name="LiveHint" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" FontSize="12.5"/>
+   <StackPanel Name="LiveKeyRow" Visibility="Collapsed" Margin="0,6,0,0">
+    <PasswordBox Name="LiveKey" Padding="6" ToolTip="API key for the voice model. Saved encrypted for your Windows account."/>
+    <TextBlock Name="LiveKeyHint" Margin="0,4,0,0" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" FontSize="12.5"/>
+   </StackPanel>
+   <TextBlock Text="Phrase by phrase: who turns your speech into text?" FontWeight="SemiBold" Margin="0,10,0,0"/>
    <ComboBox Name="SpeechSource" SelectedIndex="0" Margin="0,5,0,0" Padding="6">
     <ComboBoxItem Content="Local speech · English (offline)"/>
     <ComboBoxItem Content="Whisper on this PC (needs a Whisper server)"/>
@@ -117,10 +124,21 @@
    </DockPanel>
    <Border Name="MicTestTrack" Background="{DynamicResource Edge}" CornerRadius="3" Height="6" Margin="0,8,0,0"><Border Name="MicTestLevel" Background="{DynamicResource Ink}" CornerRadius="3" HorizontalAlignment="Left" Width="0"/></Border>
    <TextBlock Name="MicTestResult" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" FontSize="12.5" Margin="0,6,0,0" Text="Press Test, then say a short sentence. You see the level and the words Windows heard."/>
+   <TextBlock Text="On your screen" FontWeight="SemiBold" Margin="0,10,0,0"/>
+   <Grid Margin="0,5,0,0">
+    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="8"/><ColumnDefinition/></Grid.ColumnDefinitions>
+    <Grid.RowDefinitions><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+    <StackPanel><TextBlock Text="Text" FontSize="12.5" Foreground="{DynamicResource Muted}"/><ComboBox Name="TextColor" Margin="0,3,0,0"/></StackPanel>
+    <StackPanel Grid.Column="2"><TextBlock Text="Background" FontSize="12.5" Foreground="{DynamicResource Muted}"/><ComboBox Name="BackColor" Margin="0,3,0,0"/></StackPanel>
+    <StackPanel Grid.Row="1" Margin="0,6,0,0"><TextBlock Text="Text size" FontSize="12.5" Foreground="{DynamicResource Muted}"/><ComboBox Name="TextSize" Margin="0,3,0,0"/></StackPanel>
+    <StackPanel Grid.Row="1" Grid.Column="2" Margin="0,6,0,0"><TextBlock Text="Cursor speed" FontSize="12.5" Foreground="{DynamicResource Muted}"/><ComboBox Name="PointerSpeed" Margin="0,3,0,0"/></StackPanel>
+   </Grid>
+   <CheckBox Name="DrawOnScreen" Margin="0,8,0,0" Foreground="{DynamicResource Ink}" Content="Let Glidepath draw on the screen to show you things"/>
+   <TextBlock Name="LookResult" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" FontSize="12.5" Margin="0,6,0,0" Text="Or just ask: “make your text yellow”, “bigger text for your answers”, “slow down your cursor”."/>
    <CheckBox Name="KeepHistory" Margin="0,10,0,0" Foreground="{DynamicResource Ink}" Content="Keep request history on this PC"/>
   </StackPanel>
  </Border>
- <Border Background="{DynamicResource Card}" BorderBrush="{DynamicResource Edge}" BorderThickness="1" Padding="6" CornerRadius="12">
+ <Border Name="PromptBar" Background="{DynamicResource Card}" BorderBrush="{DynamicResource Edge}" BorderThickness="1" Padding="6" CornerRadius="12">
   <DockPanel>
     <Button Name="Mic" Padding="0" Background="Transparent" ToolTip="Dictate a request, then press Enter to run">
     <Border CornerRadius="18" BorderBrush="{DynamicResource Ink}" BorderThickness="1.4" Width="34" Height="34"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE720;" HorizontalAlignment="Center" Foreground="{DynamicResource Ink}" FontSize="17"/></Border>

@@ -40,6 +40,15 @@ sealed class Settings {
     public Dictionary<string,string> Keys { get; set; }
     public List<HistoryEntry> History { get; set; }
     public List<SavedRoutine> Routines { get; set; }
+    // The realtime model for hands-free voice. Null: never chosen; empty:
+    // phrase by phrase, with the AI chosen above.
+    public string LiveModel { get; set; }
+    // How Glidepath's own text, cursor and drawings look (Look.cs).
+    public string TextColor { get; set; }
+    public string BackColor { get; set; }
+    public double TextSize { get; set; }
+    public string Pointer { get; set; }
+    public bool DrawOnScreen { get; set; }
     public const int RoutineLimit = 32;  // the brain's routines.set limit
     public const int RoutineNameLimit = 60;
 
@@ -50,6 +59,11 @@ sealed class Settings {
         Keys = new Dictionary<string,string>();
         History = new List<HistoryEntry>();
         Routines = new List<SavedRoutine>();
+        TextColor = Look.DefaultText;
+        BackColor = Look.DefaultBack;
+        TextSize = 1;
+        Pointer = "instant";
+        DrawOnScreen = true;
     }
 
     // A name for a request: its words, at most RoutineNameLimit characters.
@@ -94,6 +108,11 @@ sealed class Settings {
             if (string.IsNullOrEmpty(loaded.Model)) loaded.Model = "fake:demo";
             loaded.Model = Current(loaded.Model);
             if (string.IsNullOrEmpty(loaded.Mode)) loaded.Mode = "dry-run";
+            // Edited by hand or by a newer version: fall back to what works.
+            if (!Look.IsHex(loaded.TextColor)) loaded.TextColor = Look.DefaultText;
+            if (!Look.IsHex(loaded.BackColor)) loaded.BackColor = Look.DefaultBack;
+            loaded.TextSize = Look.Sizes[Look.SizeIndex(loaded.TextSize)];
+            if (Array.IndexOf(Look.Pointers, loaded.Pointer) < 0) loaded.Pointer = "instant";
             return loaded;
         } catch (ArgumentException) {
             // A damaged file is replaced on the next save, never fatal.

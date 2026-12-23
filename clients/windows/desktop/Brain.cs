@@ -17,15 +17,16 @@ sealed class Brain : IDisposable {
     const int TailLines = 60;
     readonly Process process;
     readonly Queue<string> tail = new Queue<string>();
-    readonly string model, key, transcriber;
+    readonly string model, transcriber;
+    readonly Dictionary<string,string> keys;  // by vendor: "openai" and so on
     readonly Task listening;
     bool disposed;
     public readonly int Port;
     internal readonly string Owner;
 
-    Brain(string model, string key, string transcriber) {
+    Brain(string model, Dictionary<string,string> keys, string transcriber) {
         this.model = model;
-        this.key = key ?? "";
+        this.keys = new Dictionary<string,string>(keys ?? new Dictionary<string,string>());
         this.transcriber = transcriber;
         Port = AvailablePort();
         var bytes = new byte[32];
@@ -34,7 +35,7 @@ sealed class Brain : IDisposable {
         var start = Command(@"brain\python\python.exe",
             "-I -B -m glidepath.cli serve --decider local --port " + Port + " --provider " + Quote(model));
         if (transcriber != null) start.Arguments += " --stt " + Quote(transcriber);
-        if (model != "fake:demo" && this.key.Length > 0) start.EnvironmentVariables[KeyName(model.Split(':')[0])] = this.key;
+        foreach (var key in this.keys) start.EnvironmentVariables[KeyName(key.Key)] = key.Value;
         // The brain exits when this stdin closes, so it never outlives the panel.
         start.RedirectStandardInput = true;
         start.EnvironmentVariables["GLIDEPATH_EXIT_WITH_APP"] = "1";
@@ -48,14 +49,22 @@ sealed class Brain : IDisposable {
         listening = WaitForPort();
     }
 
-    public static Brain Start(string model, string key, string transcriber) {
-        return new Brain(model, key, transcriber);
+    public static Brain Start(string model, Dictionary<string,string> keys, string transcriber) {
+        return new Brain(model, keys, transcriber);
     }
 
     public bool Alive { get { return !disposed && !process.HasExited; } }
 
-    public bool Serves(string model, string key, string transcriber) {
-        return Alive && this.model == model && this.key == (key ?? "") && this.transcriber == transcriber;
+    // The same model and transcriber, started with exactly these keys.
+    public bool Serves(string model, Dictionary<string,string> keys, string transcriber) {
+        return Alive && this.model == model && this.transcriber == transcriber && SameKeys(this.keys, keys);
+    }
+
+    internal static bool SameKeys(Dictionary<string,string> a, Dictionary<string,string> b) {
+        if (a.Count != b.Count) return false;
+        string value;
+        foreach (var key in a) if (!b.TryGetValue(key.Key, out value) || value != key.Value) return false;
+        return true;
     }
 
     public string Url { get { return "ws://127.0.0.1:" + Port + "/v1/session"; } }

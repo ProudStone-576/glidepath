@@ -53,6 +53,14 @@ Tools:
 
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
 
+# For a client that does this itself (capability `look`): the user asks aloud,
+# and the model hears it too.
+LOOK_NOTE = """
+
+The app itself changes how it looks when the user asks: the colour and size of your on-screen text, its background, and how fast your cursor moves ("make your text yellow", "move your cursor slower"). When they ask for that, just confirm in a few words; do not use a tool for it."""
+# One typed line into the conversation; longer texts are cut.
+TYPED_LIMIT = 4000
+
 TOOLS = [
     ToolSpec(
         "act",
@@ -274,7 +282,8 @@ class LiveAgent:
 
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
-        await self.backend.connect(LIVE_PROMPT, TOOLS)
+        look = "look" in getattr(self.s, "capabilities", ())
+        await self.backend.connect(LIVE_PROMPT + (LOOK_NOTE if look else ""), TOOLS)
         self.metrics.started_t = self.s.clock.now()
         self.loops = [
             asyncio.create_task(self._events()),
@@ -309,6 +318,15 @@ class LiveAgent:
             self.audio_q.put_nowait(pcm)
         except asyncio.QueueFull:
             pass
+
+    async def typed(self, text: str) -> None:
+        """The user typed into the conversation instead of speaking."""
+        text = text.strip()[:TYPED_LIMIT]
+        if not text:
+            raise ValueError("empty text")
+        self.last_voice_t = self.s.clock.now()  # frames at full pace, as while speaking
+        self.trace.append({"t": round(self.last_voice_t, 3), "typed": text[-200:]})
+        await self.backend.send_text(text)
 
     # ------------------------------------------------------------------- pumps
     async def _audio(self) -> None:

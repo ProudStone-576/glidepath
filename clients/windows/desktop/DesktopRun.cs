@@ -15,6 +15,7 @@ sealed partial class Desktop {
     bool hasDestination, reportedWait;
     Dictionary<string,object> routineOffer;
     void Receive(Dictionary<string,object> item) {
+        if (ReceiveLive(item)) return;
         if (item.ContainsKey("ready")) {
             answer = "";
             Append("✓  Connected in " + clock.Elapsed.TotalSeconds.ToString("0.0") + " s");
@@ -74,6 +75,7 @@ sealed partial class Desktop {
     void StartVoice() {
         Label("Status","Listening");
         buddy.Tell("Listening","Listening");
+        if (realtime != null) return;  // the host records and plays
         if (OfflineSpeech) {
             localVoice = new LocalVoice();
             localVoice.Start(true, v => { buddy.Level = v; ShowLevel("Level", v*100); },
@@ -96,7 +98,7 @@ sealed partial class Desktop {
         engine.SpeechHypothesized += (s,e) => {
             string phrase = e.Result.Text;
             panel.Dispatcher.BeginInvoke(new Action(() => {
-                if (speech == engine) { Prompt.Text = phrase; buddy.Tell("Listening",phrase); }
+                if (speech == engine) buddy.Tell("Listening",phrase);  // the prompt is for typing
             }));
         };
         engine.SpeechRecognized += (s,e) => {
@@ -112,14 +114,14 @@ sealed partial class Desktop {
         engine.RecognizeAsync(RecognizeMode.Multiple);
     }
 
-    async System.Threading.Tasks.Task SubmitVoice(string phrase) {
+    async System.Threading.Tasks.Task SubmitVoice(string phrase, string how = "Heard") {
         if (active == null) return;
-        if (phrase.TrimEnd('.','!','?').Equals("stop", StringComparison.OrdinalIgnoreCase)) {
+        if (SaysStop(phrase)) {
             active.Cancel();
             return;
         }
-        Prompt.Text = phrase;
-        Append("Heard “" + phrase + "”");
+        Append(how + " “" + phrase + "”");
+        if (ChangeLook(phrase)) return;
         if (Get<TextBlock>("Status").Text == "Listening" && Target.SelectedIndex == 0 &&
             RunDirect(phrase, null)) return;
         await Forward(1,System.Text.Encoding.UTF8.GetBytes(phrase));
@@ -140,16 +142,19 @@ sealed partial class Desktop {
         string scope = target == null ? "your whole screen" : "the " + target + " window";
         if (mode == "drive" && !live) return true;
         string action = mode == "background" ? "Glidepath can click and type in that app." : mode == "drive" ? "Next it asks to use your mouse and keyboard." : "Glidepath will not click or type.";
-        string voice = live ? "The microphone stays on until Stop. Each phrase can start a new task. " +
-            (stt == null ? "Speech is transcribed locally." : "Audio goes to " + stt + ".") + "\n\n" : "";
-        string sharing = model == "fake:demo" ? "Start the practice demo?" : "Glidepath will look at " + scope + " and send pictures of it, with your request, to " + FriendlyName(model) + ". Continue?";
+        string voice = !live ? "" : realtime != null ? "The microphone stays on until Stop. Your voice goes to " + LiveName(realtime) +
+                ", which answers aloud and can start on a step while you are still speaking. You can also type.\n\n" :
+            "The microphone stays on until Stop. Each phrase can start a new task. " +
+            (stt == null ? "Speech is transcribed locally." : "Audio goes to " + stt + ".") + "\n\n";
+        string sharing = model == "fake:demo" ? "Start the practice demo?" : "Glidepath will look at " + scope + " and send pictures of it, " +
+            (realtime != null ? "to " + LiveName(realtime) + ", and for longer jobs to " : "with your request, to ") + FriendlyName(model) + ". Continue?";
         return MessageBox.Show(panel, voice + sharing + "\n\n" + action +
             " Press Esc twice to stop.", "Glidepath · " + ModeNames[Array.IndexOf(Modes, mode)], MessageBoxButton.OKCancel, MessageBoxImage.Information,
             MessageBoxResult.Cancel) == MessageBoxResult.OK;
     }
 
     void Busy(bool running) {
-        Get<StackPanel>("Controls").IsEnabled = !running;
+        EnableControls(running);
         Get<WrapPanel>("Examples").Visibility = !running && Prompt.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         Get<Button>("Stop").Visibility = running ? Visibility.Visible : Visibility.Collapsed;
         Get<Button>("History").IsEnabled = !running && settings.History.Count > 0;
@@ -171,7 +176,7 @@ sealed partial class Desktop {
         if (mode != "drive") return;
         if (compact) savedPosition = new Point(panel.Left, panel.Top);
         panel.Topmost = compact;
-        Get<StackPanel>("Controls").Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        TuckControls(compact);
         Log.MaxHeight = compact ? 62 : 200;
         panel.Width = compact ? 350 : 440;
         panel.Left = compact ? SystemParameters.WorkArea.Right - panel.Width : savedPosition.X;
@@ -211,7 +216,7 @@ sealed partial class Desktop {
     }
 
     async System.Threading.Tasks.Task Run(bool continuous = false) {
-        if (active != null) return;
+        if (active != null) { if (live && !continuous) await SendTyped(); return; }
         if (speech != null || micTest != null || localVoice != null) { Log.Text = "Finish dictation or the microphone test first."; return; }
         live = continuous;
         stopped = false;
@@ -225,18 +230,28 @@ sealed partial class Desktop {
         string model = Model;
         string target = model != "fake:demo" && Target.SelectedIndex > 0 ? Target.SelectedItem.ToString() : null;
         if (!live && task.Length == 0) { Log.Text = "Enter a request or use the microphone first."; Prompt.Focus(); return; }
-        if (!live && RunDirect(task, target)) return;
-        string stt = Transcriber(live);
+        if (!live && (ChangeLook(task) || RunDirect(task, target))) return;
+        realtime = null;
+        if (live) {
+            OfferRealtime();
+            if (model != "fake:demo" && !string.IsNullOrEmpty(settings.LiveModel)) realtime = settings.LiveModel;
+            string missing = RealtimeProblem();
+            if (missing != null) { Log.Text = missing; return; }
+        }
+        string stt = realtime == null ? Transcriber(live) : null;
         if (model == "fake:demo" && stt != null) { Log.Text = "Use Windows Speech for the offline demo."; return; }
         if (!Confirm(model, target, stt)) return;
         if (buddy != null && buddy.IsVisible) buddy.Close();
         buddy = new Companion();
+        buddy.Wear(settings);
+        heard = handled = "";
         Busy(true);
         Label("TaskName", live ? "Live voice · microphone on when ready" : task);
         Log.Text = "";
-        bool reused = warm != null && warm.Serves(model, KeyBox.Password, stt);
+        var keys = KeysFor(stt);
+        bool reused = warm != null && warm.Serves(model, keys, stt);
         Brain brain;
-        try { brain = EnsureBrain(model, KeyBox.Password, stt); }
+        try { brain = EnsureBrain(model, keys, stt); }
         catch (ArgumentException e) { Busy(false); Log.Text = e.Message; return; }
         Append(reused ? "Planner warm, opening a session…" : "Starting planner…");
         tray.Text = "Glidepath · working";
@@ -244,7 +259,8 @@ sealed partial class Desktop {
             try {
                 CompactDrive(true);
                 await active.Run(new Request {
-                    Model = model, Key = KeyBox.Password, Mode = mode, Target = target,
+                    Model = model, Keys = keys, Live = realtime, Mode = mode, Target = target,
+                    Draw = settings.DrawOnScreen, Pointer = Look.PixelsPerSecond(settings.Pointer), TextSize = settings.TextSize,
                     ProcessId = target == null ? 0 : instances[target], Text = live ? null : task, Transcriber = stt,
                     Routines = settings.RoutineRows()
                 });
@@ -261,10 +277,15 @@ sealed partial class Desktop {
                     Get<FrameworkElement>("SaveRoutine").Visibility = Visibility.Visible;
                     Append("Confirmed on screen. Save it as a routine to replay it later without the AI.");
                 }
+                pause.Stop();
+                if (end == "Stopped") buddy.Wipe();
+                else if (buddy.Board.Count > 0) Append("The drawings fade by themselves. Esc clears them now.");
                 buddy.Tell(end, end == "Finished" ? answer : end, true);
                 double seconds = clock.Elapsed.TotalSeconds;
                 CompactDrive(false);
                 Busy(false);
+                realtime = null;
+                ShowLevel("Level", 0);
                 if (!live) {
                     settings.Remember(new HistoryEntry {
                         Text = task, Model = model, Mode = mode, Seconds = Math.Round(seconds, 1), At = DateTime.Now,

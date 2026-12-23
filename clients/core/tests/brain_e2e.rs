@@ -429,6 +429,18 @@ fn live_mode_hears_an_utterance_and_acts_on_the_focused_app() {
         h.ax_reads.borrow().iter().all(|b| *b == APP),
         "only the focused app was read"
     );
+    // Typed into the same conversation: the live model answers, no task starts.
+    c.send_live_text("the second one, please").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        assert!(Instant::now() < deadline, "no answer to typed text: {:?}", c.log);
+        match c.pump(Duration::from_millis(100)).unwrap() {
+            Some(BrainEvent::LiveTranscript(t)) if t.role == "agent" && t.is_final => break,
+            Some(BrainEvent::Error(e)) => panic!("{e:?}"),
+            Some(BrainEvent::TaskUpdated(t)) => panic!("a task started: {t:?}"),
+            _ => {}
+        }
+    }
     c.stop_live().unwrap();
 }
 

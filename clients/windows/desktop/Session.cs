@@ -8,9 +8,16 @@ using System.Web.Script.Serialization;
 using System.Collections.Generic;
 
 sealed class Request {
-    public string Model, Key, Mode, Target, Text, Transcriber;
+    public string Model, Mode, Target, Text, Transcriber;
+    public Dictionary<string,string> Keys;  // by vendor
+    public string Live;  // the realtime model that hears, sees and acts; null: none
     public int ProcessId;
     public List<object> Routines;
+    // How the host moves the pointer, how large on-screen text is, and
+    // whether the AI may draw on the screen.
+    public double? Pointer;
+    public double TextSize = 1;
+    public bool Draw;
 }
 
 // One request: a desktop host process connected to a running brain. Stop ends
@@ -20,6 +27,8 @@ sealed class Session : IDisposable {
     readonly Action<Dictionary<string,object>> report;
     readonly JavaScriptSerializer json = new JavaScriptSerializer();
     readonly SemaphoreSlim writing = new SemaphoreSlim(1,1);
+    // Done once the host runs and has its settings: only then can it take more.
+    readonly TaskCompletionSource<bool> opened = new TaskCompletionSource<bool>();
     readonly bool ownsBrain;
     Brain brain;
     Stream pipe;
@@ -30,6 +39,8 @@ sealed class Session : IDisposable {
         this.brain = brain;
         ownsBrain = brain == null;
     }
+
+    public bool Stopped { get { return stop.IsCancellationRequested; } }
 
     async Task Write(byte[] data) {
         await writing.WaitAsync(stop.Token);
@@ -46,6 +57,7 @@ sealed class Session : IDisposable {
         var packet = new byte[1 + bytes.Length];
         packet[0] = type;
         bytes.CopyTo(packet,1);
+        await opened.Task;  // typed while the planner was still starting: it waits
         await Write(packet);
     }
 
@@ -64,7 +76,7 @@ sealed class Session : IDisposable {
         bool demo = model == "fake:demo";
         if (demo && mode != "dry-run") throw new ArgumentException("Choose Dry-run for Demo.");
         if (mode == "background" && target == null) throw new ArgumentException("Select a target app for Background.");
-        if (brain == null) brain = Brain.Start(model, request.Key, request.Transcriber);
+        if (brain == null) brain = Brain.Start(model, request.Keys, request.Transcriber);
         await brain.Ready(stop.Token);
         stop.Token.ThrowIfCancellationRequested();
         var host = Brain.Command(@"bin\desktop.exe", "");
@@ -73,9 +85,11 @@ sealed class Session : IDisposable {
         pipe = process.StandardInput.BaseStream;
         var diagnostics = process.StandardError.ReadToEndAsync();
         var hello = new { mode, model, target, pid = request.ProcessId, demo, live = request.Text == null,
-            url = brain.Url, owner = mode == "drive" ? brain.Owner : null,
+            url = brain.Url, owner = mode == "drive" || request.Live != null ? brain.Owner : null,
+            live_provider = request.Live, draw = request.Draw, pointer = request.Pointer, text_size = request.TextSize,
             routines = request.Routines ?? new List<object>() };
         await Write(Encoding.UTF8.GetBytes(json.Serialize(hello)));
+        opened.TrySetResult(true);
         await Read(process.StandardOutput, request.Text);
         stop.Token.ThrowIfCancellationRequested();
         int exit;
@@ -91,6 +105,7 @@ sealed class Session : IDisposable {
 
     public void Cancel() {
         stop.Cancel();
+        opened.TrySetCanceled();
         // Closing the pipe asks the host to stop and release any held keys;
         // killing it covers a host that is stuck in a modal prompt.
         if (pipe != null) {
