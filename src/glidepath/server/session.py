@@ -1135,6 +1135,9 @@ class Session:
             log(f"task {t.id} timeout: {message}")
             await self.emit("error", code="timeout", message=message)
         except asyncio.CancelledError:
+            if not b.cfg.guide:
+                # Usually the user took over: "continue" needs to know what.
+                self.remember(t, "not finished (stopped before it was done)")
             await self._cancelled_job(t)
             raise
         except AgentActing as exc:
