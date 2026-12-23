@@ -80,7 +80,7 @@ OpenAI's is claimed or matched here.
 | Text and background colours change by asking | Also text size, and also without the AI | Exists |
 | Adjustable cursor speed | Instant, fast, normal, slow; by asking or in Settings | Exists |
 | Stop with a button, Esc twice or the start shortcut | Button, tray, Esc twice, the shortcut (Ctrl + Space), saying or typing “stop” | Exists |
-| Moving the mouse gives control back | Mouse or keyboard pauses Take over | Exists |
+| Moving the mouse gives control back | Mouse or keyboard stops what it is doing; hands-free it goes on listening | Exists |
 | Pauses before sending messages and deleting for good | By consequence, bound to the window and focus it was asked for | Exists |
 
 ## Architectural differences

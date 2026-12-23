@@ -265,6 +265,9 @@ mod host {
                 emit(json!({"state": if live { "Listening" } else { "Finished" }}));
                 return Ok(!live);
             }
+            // Hands-free: the user took over, or said something else. That ends
+            // the task, not the conversation.
+            BrainEvent::TaskUpdated(t) if t.state == "stopped" && live => emit(json!({"state":"Listening"})),
             BrainEvent::TaskUpdated(t) if t.state == "stopped" => return Err("Planner stopped the task.".into()),
             _ => {}
         }
@@ -323,14 +326,17 @@ mod host {
         let (mut level, mut metered) = (0.0f64, Instant::now());
         while live || client.now() < 180.0 {
             let user = client.poll_user()?;
-            // In Live the user's own mouse or keys pause what the agent is
-            // doing (in-flight commands are cancelled) and the conversation
-            // goes on; Esc twice ends it. A one-off request ends on either.
-            let ends = if live_model.is_some() {
+            // Hands-free, the user's own mouse or keys stop what the agent is
+            // doing (in-flight commands are cancelled) and it goes on
+            // listening; Esc twice ends it. A one-off request ends on either.
+            let ends = if live {
                 user == Decision::KillAll
             } else {
                 user != Decision::Ignore
             };
+            if live && user == Decision::Interrupt {
+                emit(json!({"warning":"You took over, so I stopped. I am still listening."}));
+            }
             if stop.load(Ordering::Acquire) || ends || client.stopped() {
                 break;
             }
@@ -412,6 +418,17 @@ mod host {
         client.release_input();
         emit(json!({"state":"Stopped"}));
         Ok(())
+    }
+
+    #[test]
+    fn a_stopped_task_ends_a_request_but_not_a_conversation() {
+        let stopped = || {
+            BrainEvent::TaskUpdated(
+                serde_json::from_value(json!({"task_id": "t1", "state": "stopped", "title": "open Paint"})).unwrap(),
+            )
+        };
+        assert_eq!(event(stopped(), true), Ok(false));
+        assert!(event(stopped(), false).is_err());
     }
 
     #[test]
