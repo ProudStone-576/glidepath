@@ -4,6 +4,7 @@
 use crate::plan::PlannedEvent;
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
+use crate::transport::Halts;
 
 /// One encoded frame.
 #[derive(Debug, Clone)]
@@ -149,6 +150,10 @@ pub trait Input {
         mode: Mode,
         target: Option<TargetBinding>,
     ) -> Result<&'static str, String>;
+    /// The brain's stops, seen as they arrive. A backend whose actions take
+    /// time (typing, the pointer's way, an app starting) ends the one under
+    /// way with an error as soon as one is pending.
+    fn watch_halts(&mut self, _halts: Halts) {}
     /// Keys and buttons the agent holds down now (`plan::Held::names`). A
     /// backend that posts system input tracks them, leaves them out of its
     /// "user holds a modifier" check, and lets go of them in `release_all`.

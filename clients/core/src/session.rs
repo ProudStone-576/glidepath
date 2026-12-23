@@ -22,7 +22,7 @@ use crate::privacy::{self, AxNode, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::brain::{DrawBy, DrawEvent, DrawKind};
 use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
-use crate::transport::{Incoming, Transport};
+use crate::transport::{Halts, Incoming, Transport};
 
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
@@ -95,9 +95,15 @@ pub type VoiceSink = Box<dyn FnMut(&[u8])>;
 /// model's commands still map to the frame it planned from.
 const KEEP_FOR: Duration = Duration::from_secs(60);
 const KEEP_FRAMES: usize = 240;
-/// A background element read is redone this often while the app and its
-/// windows stay put, and dropped if it has not finished within the limit.
+/// When the elements are read again (in the background, one read at a time).
+/// Input was posted, the app or its windows changed: with the next frame.
+/// The picture changed: no sooner than TABLE_GAP after the last read, and
+/// twice as long each time such a read finds the same elements (a video),
+/// up to TABLE_REFRESH. The picture is the same: after TABLE_IDLE, for what
+/// pixels do not show.
+const TABLE_GAP: Duration = Duration::from_millis(200);
 const TABLE_REFRESH: Duration = Duration::from_millis(1500);
+const TABLE_IDLE: Duration = Duration::from_millis(5000);
 /// After input is posted, frames follow at these delays (then the host's
 /// usual pace), so the planner sees the app's reaction without waiting a
 /// whole capture interval.
@@ -130,6 +136,19 @@ struct PendingTable {
     /// The app's window rects when it was asked: moved windows make it stale.
     rects: Vec<[f64; 4]>,
     asked: Instant,
+    /// The picture it was asked with (`Client::picture`).
+    picture: u64,
+    /// Input was posted since: what it finds may be from before that.
+    outdated: bool,
+}
+
+/// What the last element table was read from.
+struct TableBasis {
+    target: TargetBinding,
+    /// The app's window rects.
+    rects: Vec<[f64; 4]>,
+    at: Instant,
+    picture: u64,
 }
 
 /// Where one app's password fields are (global points): the app, its window
@@ -176,12 +195,22 @@ pub struct Client<T: Transport> {
     frames: VecDeque<(u32, Mapping)>,
     /// The windows on screen when each frame was captured (seq, windows).
     frame_windows: VecDeque<(u32, Instant, Vec<privacy::WindowInfo>)>,
-    /// Background element reads: the one in flight, and what the last table
-    /// was read from (app, its window rects, when).
+    /// Background element reads: the one in flight, what the last table was
+    /// read from (None: read again), and the least time to the next read
+    /// for a changed picture.
     pending: Option<PendingTable>,
-    table_basis: Option<(TargetBinding, Vec<[f64; 4]>, Instant)>,
+    table_basis: Option<TableBasis>,
+    table_gap: Duration,
+    /// Counts the frames whose picture differs from the one before, and the
+    /// last picture itself.
+    picture: u64,
+    last_jpeg: Vec<u8>,
+    /// The brain's stops, seen as they arrive.
+    halts: Option<Halts>,
     /// When input was last posted, and how many follow-up frames went out since.
     follow_up: Option<(Instant, usize)>,
+    /// The newest frame when input was last posted.
+    input_seq: u32,
     /// When commands last ran, and how many state reports went out since.
     state_due: Option<(Instant, usize)>,
     /// The id of the last command this client ran.
@@ -236,8 +265,12 @@ pub struct Client<T: Transport> {
 }
 
 impl<T: Transport> Client<T> {
-    pub fn new(cfg: ClientConfig, t: T, b: Backends) -> Self {
+    pub fn new(cfg: ClientConfig, t: T, mut b: Backends) -> Self {
         let guard = FrameGuard::new(&cfg.scope);
+        let halts = t.halts();
+        if let Some(halts) = &halts {
+            b.input.watch_halts(halts.clone());
+        }
         Client {
             cfg,
             t,
@@ -250,7 +283,12 @@ impl<T: Transport> Client<T> {
             frame_windows: VecDeque::new(),
             pending: None,
             table_basis: None,
+            table_gap: TABLE_GAP,
+            picture: 0,
+            last_jpeg: Vec::new(),
+            halts,
             follow_up: None,
+            input_seq: 0,
             state_due: Some((Instant::now(), 0)),
             last_cmd: None,
             focus_seen: None,
@@ -436,6 +474,18 @@ impl<T: Transport> Client<T> {
 
     fn posted_input(&mut self) {
         self.follow_up = Some((Instant::now(), 0));
+        self.input_seq = self.seq;
+        // The elements known so far are from before it.
+        self.table_basis = None;
+        self.table_gap = TABLE_GAP;
+        if let Some(p) = &mut self.pending {
+            p.outdated = true;
+        }
+    }
+
+    /// The brain sent a stop this client has not come to yet.
+    fn halted(&self) -> bool {
+        self.halts.as_ref().is_some_and(Halts::pending)
     }
 
     pub fn capture_once(&mut self) -> Result<bool, String> {
@@ -477,6 +527,10 @@ impl<T: Transport> Client<T> {
         self.seq += 1;
         let seq = self.seq;
         let size = [frame.width, frame.height];
+        if frame.jpeg != self.last_jpeg {
+            self.picture += 1;
+            self.last_jpeg.clone_from(&frame.jpeg);
+        }
         self.t
             .send_binary(media::encode(MediaKind::ScreenFrame, self.now(), seq, &frame.jpeg))?;
         let private = plan.keep.is_some();
@@ -533,6 +587,11 @@ impl<T: Transport> Client<T> {
                 .then(|| privacy::frontmost(windows, region, &self.cfg.skip_pids, self.b.capture.foreground()))?
         });
         let Some(target) = table_target else { return Ok(()) };
+        if self.pending.is_none() && self.table_holds(target, &rects_of(windows, target), size, TABLE_IDLE, None) {
+            // The same picture, and nothing done since: say so at once, so
+            // the brain does not wait for a table that will not come.
+            return self.send_unchanged(seq, size);
+        }
         if self.request_table(target, seq, region, size, windows) {
             return Ok(()); // read in the background, sent when it is ready
         }
@@ -548,10 +607,29 @@ impl<T: Transport> Client<T> {
         }
     }
 
+    /// The last table was read from this app where it is now, no longer ago
+    /// than `same` when the picture is still the one it was read with, or
+    /// `changed` when it is not (None: then it never holds).
+    fn table_holds(
+        &self,
+        target: TargetBinding,
+        rects: &[[f64; 4]],
+        size: [u32; 2],
+        same: Duration,
+        changed: Option<Duration>,
+    ) -> bool {
+        self.table_basis.as_ref().is_some_and(|b| {
+            let limit = if b.picture == self.picture { Some(same) } else { changed };
+            b.target == target
+                && b.rects == rects
+                && self.last_table.as_ref().is_some_and(|(_, _, s)| *s == size)
+                && limit.is_some_and(|l| b.at.elapsed() < l)
+        })
+    }
+
     /// Background element reads (backends that offer them): at most one in
-    /// flight; a new one only when the app, its windows or the frame size
-    /// changed, or the last table is older than TABLE_REFRESH. Returns false
-    /// when the backend reads only synchronously.
+    /// flight, and a new one only when the last table may no longer hold
+    /// (TABLE_GAP). Returns false when the backend reads only synchronously.
     fn request_table(
         &mut self,
         target: TargetBinding,
@@ -569,14 +647,8 @@ impl<T: Transport> Client<T> {
             self.pending = None;
         }
         let rects = rects_of(windows, target);
-        let same_size = self.last_table.as_ref().is_some_and(|(_, _, s)| *s == size);
-        if let Some((t, r, at)) = &self.table_basis
-            && *t == target
-            && *r == rects
-            && same_size
-            && at.elapsed() < TABLE_REFRESH
-        {
-            return true; // the last table still describes this app
+        if self.table_holds(target, &rects, size, TABLE_IDLE, Some(self.table_gap)) {
+            return true; // too soon to read again
         }
         if !self.b.ax.begin_tree(seq, target, region, size) {
             return false;
@@ -588,6 +660,8 @@ impl<T: Transport> Client<T> {
             size,
             rects,
             asked: Instant::now(),
+            picture: self.picture,
+            outdated: false,
         });
         true
     }
@@ -608,13 +682,41 @@ impl<T: Transport> Client<T> {
             match result {
                 Ok(tree) => {
                     self.note_secure(p.target, p.region, p.size, &tree, p.rects.clone());
+                    let table = self.table_serial;
                     self.send_tree(p.target, p.seq, p.size, &tree)?;
-                    self.table_basis = Some((p.target, p.rects, Instant::now()));
+                    if p.outdated {
+                        // Read around the time of the input: read again now,
+                        // for the newest frame, not with the next one.
+                        self.read_again()?;
+                        continue;
+                    }
+                    let moved = self.table_basis.as_ref().is_some_and(|b| b.picture != p.picture);
+                    self.table_gap = if moved && table == self.table_serial {
+                        (self.table_gap * 2).min(TABLE_REFRESH)
+                    } else {
+                        TABLE_GAP
+                    };
+                    self.table_basis = Some(TableBasis {
+                        target: p.target,
+                        rects: p.rects,
+                        at: p.asked,
+                        picture: p.picture,
+                    });
                 }
                 Err(e) => self.log.push(format!("no element table: {e}")),
             }
         }
         Ok(())
+    }
+
+    /// Begin the element read for the newest frame, if it shows the screen
+    /// after the last input.
+    fn read_again(&mut self) -> Result<(), String> {
+        let Some((seq, map)) = self.frames.back().copied().filter(|(seq, _)| *seq > self.input_seq) else {
+            return Ok(()); // the frame that follows the input brings it
+        };
+        let windows = self.b.capture.windows();
+        self.table_for_frame(seq, map.region, map.frame, &windows)
     }
 
     fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
@@ -626,21 +728,8 @@ impl<T: Transport> Client<T> {
 
     fn send_tree(&mut self, target: TargetBinding, seq: u32, size: [u32; 2], tree: &[AxNode]) -> Result<(), String> {
         let (elements, truncated) = privacy::element_table(tree, target, size);
-        if self.last_table.as_ref() == Some(&(target, elements.clone(), size))
-            && let Some((table, _, _)) = self.tables.back()
-        {
-            let table = table.clone();
-            return self.send(
-                ev::AX_ELEMENTS,
-                &AxElements {
-                    table,
-                    frame_seq: seq,
-                    frame: size,
-                    elements: None,
-                    truncated: None,
-                    unchanged: Some(true),
-                },
-            );
+        if self.last_table.as_ref() == Some(&(target, elements.clone(), size)) && !self.tables.is_empty() {
+            return self.send_unchanged(seq, size);
         }
         self.table_serial += 1;
         let table = format!("t{}", self.table_serial);
@@ -658,6 +747,25 @@ impl<T: Transport> Client<T> {
                 elements: Some(elements),
                 truncated: truncated.then_some(true),
                 unchanged: None,
+            },
+        )
+    }
+
+    /// The last table sent is also frame `seq`'s.
+    fn send_unchanged(&mut self, seq: u32, size: [u32; 2]) -> Result<(), String> {
+        let Some((table, _, _)) = self.tables.back() else {
+            return Ok(());
+        };
+        let table = table.clone();
+        self.send(
+            ev::AX_ELEMENTS,
+            &AxElements {
+                table,
+                frame_seq: seq,
+                frame: size,
+                elements: None,
+                truncated: None,
+                unchanged: Some(true),
             },
         )
     }
@@ -699,6 +807,9 @@ impl<T: Transport> Client<T> {
             BrainEvent::SessionCreated(c) => self.session = Some(c.session.clone()),
             BrainEvent::Label(l) => {
                 if matches!(l.label.as_str(), "Paused" | "Listening") {
+                    if let Some(h) = &self.halts {
+                        h.handle();
+                    }
                     // The task ended. As on macOS, what is left never runs and
                     // nothing stays held; the brain forgets its holds here too.
                     self.queue.clear();
@@ -774,6 +885,11 @@ impl<T: Transport> Client<T> {
             // The user moves first: a takeover or Esc twice since the last
             // command NACKs the rest, which then never run.
             if self.poll_user()? != Decision::Ignore {
+                break;
+            }
+            // So does the brain's stop, already here: the next message
+            // received is it or one before it.
+            if self.halted() {
                 break;
             }
             let line = lines::parse(&c.line);

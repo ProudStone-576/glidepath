@@ -9,6 +9,7 @@
 //! system's own live indicator, next to the client's disclosure line.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use glidepath_client_core::backend::{Capture, Frame};
@@ -131,7 +132,14 @@ struct Stream {
     session: GraphicsCaptureSession,
     size: SizeInt32,
     last: Option<Bgra>,
+    /// Which picture `last` is: a new number for each one read back, in
+    /// whichever stream, so equal numbers mean the same pixels.
+    picture: u64,
 }
+
+/// What a frame was built from: the region, and per window or monitor its
+/// stream, the picture read from it, where it is and the part shown.
+type Built = ([f64; 4], Vec<(isize, u64, [f64; 4], [f64; 4])>);
 
 impl Stream {
     fn open(d3d: &D3d, item: GraphicsCaptureItem) -> Result<Stream, String> {
@@ -145,6 +153,7 @@ impl Stream {
             session,
             size,
             last: None,
+            picture: 0,
         })
     }
 
@@ -187,6 +196,8 @@ impl Stream {
                         self.size = content;
                     }
                     self.last = Some(img?);
+                    static PICTURES: AtomicU64 = AtomicU64::new(1);
+                    self.picture = PICTURES.fetch_add(1, Ordering::Relaxed);
                 }
             }
             if self.last.is_some() || Instant::now() >= deadline {
@@ -251,6 +262,9 @@ pub struct WinCapture {
     streams: HashMap<isize, Stream>,
     /// Private mode: the bound app instance. None: full screen only.
     target: Option<TargetBinding>,
+    /// The last frame and what it was built from: while nothing is drawn, it
+    /// is the next frame too, without scaling and encoding it again.
+    built: Option<(Built, Frame)>,
 }
 
 impl WinCapture {
@@ -268,6 +282,7 @@ impl WinCapture {
             monitors,
             streams: HashMap::new(),
             target,
+            built: None,
         })
     }
 
@@ -322,14 +337,26 @@ impl WinCapture {
         self.streams.get_mut(&hwnd).unwrap().latest(d3d)
     }
 
-    fn encode(&self, img: Bgra, owner: Option<TargetBinding>) -> Result<Frame, String> {
+    fn picture(&self, stream: isize) -> u64 {
+        self.streams.get(&stream).map_or(0, |s| s.picture)
+    }
+
+    /// The last frame, when it was built from exactly this.
+    fn same(&self, from: &Built, owner: Option<TargetBinding>) -> Option<Frame> {
+        let (built, frame) = self.built.as_ref()?;
+        (built == from && frame.owner == owner).then(|| frame.clone())
+    }
+
+    fn encode(&mut self, img: Bgra, owner: Option<TargetBinding>, from: Built) -> Result<Frame, String> {
         let img = frame::downscale(img, frame::MAX_WIDTH);
-        Ok(Frame {
+        let frame = Frame {
             jpeg: self.jpeg.encode(&img)?,
             width: img.width,
             height: img.height,
             owner,
-        })
+        };
+        self.built = Some((from, frame.clone()));
+        Ok(frame)
     }
 }
 
@@ -431,9 +458,15 @@ impl Capture for WinCapture {
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
         let Some(keep) = &plan.keep else {
             // Full screen: the monitor, cropped to the plan's region.
-            let (img, rect) = self.monitor_stream(display)?;
-            let img = frame::crop(img, [rect[0] as f64, rect[1] as f64], plan.region)?;
-            return self.encode(img, None);
+            let stream = -(display as isize);
+            let rect = self.monitor_stream(display)?.1.map(f64::from);
+            let from = (plan.region, vec![(stream, self.picture(stream), rect, plan.region)]);
+            if let Some(frame) = self.same(&from, None) {
+                return Ok(frame);
+            }
+            let img = self.streams.get(&stream).and_then(|s| s.last.as_ref());
+            let img = frame::crop(img.ok_or("capture: no frame")?, [rect[0], rect[1]], plan.region)?;
+            return self.encode(img, None, from);
         };
         // Private mode: only the bound instance's own windows, each from its
         // own capture item. Anything missing fails closed.
@@ -459,7 +492,7 @@ impl Capture for WinCapture {
         // Close streams of windows that are gone; the monitor streams stay.
         let live: Vec<isize> = wanted.iter().map(|(h, _, _)| *h).collect();
         self.streams.retain(|k, _| *k < 0 || live.contains(k));
-        let mut images: Vec<(Bgra, [f64; 4], [f64; 4])> = Vec::new();
+        let mut images: Vec<(isize, Bgra, [f64; 4], [f64; 4])> = Vec::new();
         for (hwnd, rect, part) in wanted {
             let img = self.window_image(hwnd)?.clone();
             // Checked again after the read: a Store frame can be handed to
@@ -470,21 +503,31 @@ impl Capture for WinCapture {
                 self.streams.remove(&hwnd);
                 continue;
             }
-            images.push((img, rect, part));
+            images.push((hwnd, img, rect, part));
         }
         if images.is_empty() {
             return Err("capture: no window of the target app on screen".into());
         }
+        let from = (
+            plan.region,
+            images
+                .iter()
+                .map(|(hwnd, _, rect, part)| (*hwnd, self.picture(*hwnd), *rect, *part))
+                .collect(),
+        );
+        if let Some(frame) = self.same(&from, Some(target)) {
+            return Ok(frame);
+        }
         let layers: Vec<Layer> = images
             .iter()
-            .map(|(image, rect, part)| Layer {
+            .map(|(_, image, rect, part)| Layer {
                 image,
                 origin: [rect[0], rect[1]],
                 keep: *part,
             })
             .collect();
         let img = frame::composite(plan.region, &layers);
-        self.encode(img, Some(target))
+        self.encode(img, Some(target), from)
     }
 }
 

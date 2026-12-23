@@ -225,6 +225,8 @@ pub struct TypingWatch<'a> {
     /// any change since the line began stops it, and so does `u64::MAX`,
     /// which the caller reports when the hooks are lost.
     pub user_input: &'a dyn Fn() -> u64,
+    /// The brain stopped the task.
+    pub halted: &'a dyn Fn() -> bool,
     /// `modifier_guard` for the keys held now, given what the agent holds.
     pub modifiers: &'a dyn Fn(&Held) -> Result<(), String>,
     /// The window in front now.
@@ -239,12 +241,14 @@ impl<'a> TypingWatch<'a> {
     /// Takes the user-input count now: create it before the batch is sent.
     pub fn new(
         user_input: &'a dyn Fn() -> u64,
+        halted: &'a dyn Fn() -> bool,
         modifiers: &'a dyn Fn(&Held) -> Result<(), String>,
         front: &'a dyn Fn() -> isize,
         on_target: &'a dyn Fn(isize) -> bool,
     ) -> Self {
         TypingWatch {
             user_input,
+            halted,
             modifiers,
             front,
             on_target,
@@ -263,6 +267,9 @@ impl<'a> TypingWatch<'a> {
         }
         if input != self.input_at_start {
             return Err("interrupted: user input while typing".into());
+        }
+        if (self.halted)() {
+            return Err("interrupted: the task was stopped".into());
         }
         (self.modifiers)(held)?;
         let now = (self.front)();
@@ -1041,10 +1048,12 @@ mod tests {
     fn typing_watch_stops_on_input_modifiers_hooks_lost_and_window_changes() {
         use std::cell::Cell;
         let input = Cell::new(7u64);
+        let stopped = Cell::new(false);
         let modifier_down = Cell::new(false);
         let front = Cell::new(100isize);
         let target_windows = [100isize, 101];
         let user_input = || input.get();
+        let halted = || stopped.get();
         let modifiers = |_: &Held| {
             if modifier_down.get() {
                 Err("bad_command: release Shift".to_string())
@@ -1060,7 +1069,7 @@ mod tests {
             modifier_down.set(false);
             front.set(100);
         };
-        let watch = || TypingWatch::new(&user_input, &modifiers, &front_now, &on_target);
+        let watch = || TypingWatch::new(&user_input, &halted, &modifiers, &front_now, &on_target);
 
         let mut w = watch();
         assert!(w.check(&held).is_ok());
@@ -1069,6 +1078,10 @@ mod tests {
         assert!(w.check(&held).unwrap_err().starts_with("interrupted"));
 
         reset();
+        stopped.set(true); // the brain's stop, even one from before the action began
+        assert!(watch().check(&held).unwrap_err().contains("stopped"));
+        stopped.set(false);
+
         let mut w = watch();
         input.set(u64::MAX); // the hooks are lost
         assert!(w.check(&held).unwrap_err().contains("hooks are lost"));
@@ -1099,7 +1112,7 @@ mod tests {
         let (user_input, modifiers) = (|| 0u64, |_: &Held| Ok(()));
         let front_now = || front.get();
         let on_target = |w: isize| w == 1;
-        let mut watch = TypingWatch::new(&user_input, &modifiers, &front_now, &on_target);
+        let mut watch = TypingWatch::new(&user_input, &|| false, &modifiers, &front_now, &on_target);
         let mut held = Held::default();
         let mut typed = 0;
         let r = drive(

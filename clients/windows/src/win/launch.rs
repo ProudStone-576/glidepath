@@ -306,7 +306,7 @@ fn window_title(hwnd: HWND) -> String {
 /// No installed app has this name: switch to an open window whose title
 /// names it (`launch::window_for`), and wait until it is in front and
 /// answering. Titles stay in the client; the brain gets the image name.
-fn switch_to(app: &str) -> Option<Opened> {
+fn switch_to(app: &str, ends: Ends) -> Option<Result<Opened, String>> {
     let windows: Vec<RawWindow> = super::probe::raw_windows()
         .into_iter()
         .filter(|w| w.visible && !w.cloaked && !w.tool && app_window(super::probe::hwnd(w.hwnd)))
@@ -316,13 +316,13 @@ fn switch_to(app: &str) -> Option<Opened> {
         .map(|w| window_title(super::probe::hwnd(w.hwnd)))
         .collect();
     let w = &windows[launch::window_for(app, &titles)?];
-    Some(activate(w, "window"))
+    Some(activate(w, "window", ends))
 }
 
 /// An installed app that already shows a window: its topmost one comes
 /// forward (restored when minimized) instead of a second instance starting
 /// (`launch::same_app`). Folders and links never come here.
-fn existing_window(app: &str) -> Option<Opened> {
+fn existing_window(app: &str, ends: Ends) -> Option<Result<Opened, String>> {
     let w = super::probe::raw_windows().into_iter().find(|w| {
         w.visible
             && !w.cloaked
@@ -332,11 +332,11 @@ fn existing_window(app: &str) -> Option<Opened> {
                 .and_then(|p| Some(Path::new(&p).file_stem()?.to_string_lossy().into_owned()))
                 .is_some_and(|stem| launch::same_app(app, &stem))
     })?;
-    Some(activate(&w, "existing_window"))
+    Some(activate(&w, "existing_window", ends))
 }
 
 /// Bring `w` to the front and wait until it is there and answering.
-fn activate(w: &RawWindow, via: &'static str) -> Opened {
+fn activate(w: &RawWindow, via: &'static str, ends: Ends) -> Result<Opened, String> {
     let hwnd = super::probe::hwnd(w.hwnd);
     let started = Instant::now();
     let mut asked = Instant::now() - Duration::from_secs(1);
@@ -347,17 +347,18 @@ fn activate(w: &RawWindow, via: &'static str) -> Opened {
         if started.elapsed() >= READY_LIMIT {
             break false;
         }
+        ends()?;
         if asked.elapsed() >= Duration::from_millis(300) {
             bring_forward(w);
             asked = Instant::now();
         }
         std::thread::sleep(Duration::from_millis(25));
     };
-    Opened {
+    Ok(Opened {
         via,
         ready,
         app: image_stem(hwnd),
-    }
+    })
 }
 
 /// How long an app already in front gets to open the request in its own window.
@@ -370,7 +371,7 @@ const SAME_WINDOW_GRACE: Duration = Duration::from_millis(400);
 /// opens the request in its own window (a new Notepad tab) counts once it is
 /// in front: after SAME_WINDOW_GRACE when it already was, else its top
 /// window is brought forward after FORWARD_AFTER.
-fn wait_ready(before: &Before, app: Option<&str>) -> Option<String> {
+fn wait_ready(before: &Before, app: Option<&str>, ends: Ends) -> Result<Option<String>, String> {
     let started = Instant::now();
     let deadline = started + READY_LIMIT;
     let (mut forwarded_new, mut forwarded_old) = (false, false);
@@ -397,7 +398,7 @@ fn wait_ready(before: &Before, app: Option<&str>) -> Option<String> {
                 _ => true,
             };
             if ours && answers(now) {
-                return stem;
+                return Ok(stem);
             }
         }
         if let Some(want) = app {
@@ -410,9 +411,10 @@ fn wait_ready(before: &Before, app: Option<&str>) -> Option<String> {
                 }
             }
         }
+        ends()?;
         std::thread::sleep(Duration::from_millis(25));
     }
-    None
+    Ok(None)
 }
 
 /// The name File Explorer shows for a folder, in this PC's language.
@@ -437,7 +439,7 @@ const FOLDER_LIMIT: Duration = Duration::from_secs(4);
 /// gone to the folder: keys or clicks sent then would miss. Wait until the
 /// title names the folder. Not an error when it never does (the user can
 /// have titles switched to something else): the window itself is ready.
-fn wait_for_folder(folder: &Path) {
+fn wait_for_folder(folder: &Path, ends: Ends) -> Result<(), String> {
     let leaf = folder.file_name().map(|n| n.to_string_lossy().into_owned());
     let names: Vec<String> = [display_name(folder), leaf]
         .into_iter()
@@ -448,10 +450,12 @@ fn wait_for_folder(folder: &Path) {
     while started.elapsed() < FOLDER_LIMIT {
         let title = window_title(foreground()).to_lowercase();
         if names.iter().any(|n| title.contains(n)) {
-            return;
+            break;
         }
+        ends()?;
         std::thread::sleep(Duration::from_millis(25));
     }
+    Ok(())
 }
 
 /// The window answers messages (not hung), waiting at most a second.
@@ -472,9 +476,27 @@ fn answers(hwnd: HWND) -> bool {
     .0 != 0
 }
 
+/// Err once the wait for a window is to end: the user touched the keyboard
+/// or a mouse button, the hooks that would show it are lost, or the brain
+/// stopped the task. The app itself goes on starting.
+type Ends<'a> = &'a dyn Fn() -> Result<(), String>;
+
 /// Opens an app by name or a link, then waits (up to READY_LIMIT) until its
 /// window is in front and answering.
 pub fn open(name: &str) -> Result<Opened, String> {
+    open_unless(name, &|| false)
+}
+
+/// `open`, whose wait also ends when `halted` (the brain's stop) or on the
+/// user's own input: it never holds up a stop or a takeover.
+pub fn open_unless(name: &str, halted: &dyn Fn() -> bool) -> Result<Opened, String> {
+    let input = super::monitor::user_input_count();
+    let ends: Ends = &|| match super::monitor::user_input_count() {
+        u64::MAX if input != u64::MAX => Err("interrupted: the input hooks are lost".into()),
+        n if n != input => Err("interrupted: user input while the app was opening".into()),
+        _ if halted() => Err("interrupted: the task was stopped".into()),
+        _ => Ok(()),
+    };
     let before = snapshot();
     match launch::parse(name)? {
         Launch::Link(url) => {
@@ -490,7 +512,7 @@ pub fn open(name: &str) -> Result<Opened, String> {
                 let stem = Path::new(&browser)
                     .file_stem()
                     .map(|s| s.to_string_lossy().to_lowercase());
-                let app = wait_ready(&before, stem.as_deref());
+                let app = wait_ready(&before, stem.as_deref(), ends)?;
                 return Ok(Opened {
                     via: "front_browser",
                     ready: app.is_some(),
@@ -500,7 +522,7 @@ pub fn open(name: &str) -> Result<Opened, String> {
             if !shell_open(Path::new(&url)) {
                 return Err(format!("could not open {url}"));
             }
-            let app = wait_ready(&before, None);
+            let app = wait_ready(&before, None, ends)?;
             Ok(Opened {
                 via: "shell",
                 ready: app.is_some(),
@@ -512,9 +534,9 @@ pub fn open(name: &str) -> Result<Opened, String> {
                 if !shell_open(&folder) {
                     return Err(format!("could not open the {app} folder"));
                 }
-                let shown = wait_ready(&before, Some("explorer"));
+                let shown = wait_ready(&before, Some("explorer"), ends)?;
                 if shown.is_some() {
-                    wait_for_folder(&folder);
+                    wait_for_folder(&folder, ends)?;
                 }
                 return Ok(Opened {
                     via: "known_folder",
@@ -522,8 +544,8 @@ pub fn open(name: &str) -> Result<Opened, String> {
                     app: shown,
                 });
             }
-            if let Some(window) = existing_window(&app) {
-                return Ok(window);
+            if let Some(window) = existing_window(&app, ends) {
+                return window;
             }
             let via = if shell_open(Path::new(&app)) {
                 "shell"
@@ -542,11 +564,11 @@ pub fn open(name: &str) -> Result<Opened, String> {
                         return Err(format!("could not start {app}"));
                     }
                     "start_menu"
-                } else if let Some(window) = switch_to(&app) {
+                } else if let Some(window) = switch_to(&app, ends) {
                     // An open window with that name (a web app, a document, a
                     // Store app already running): milliseconds, where the
                     // Store app list below takes seconds.
-                    return Ok(window);
+                    return window;
                 } else {
                     // Store apps (ChatGPT, Spotify, Calculator ...) have no
                     // shortcut file: start them by their AppUserModelID.
@@ -562,7 +584,7 @@ pub fn open(name: &str) -> Result<Opened, String> {
             };
             // A shortcut can start an exe of any name: any new front window counts.
             let known = (via == "shell").then_some(app.as_str());
-            let shown = wait_ready(&before, known);
+            let shown = wait_ready(&before, known, ends)?;
             Ok(Opened {
                 via,
                 ready: shown.is_some(),
