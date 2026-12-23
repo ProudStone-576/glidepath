@@ -13,6 +13,7 @@ from PIL import Image
 
 from glidepath.config import Config
 from glidepath.elements import ElementStore
+from glidepath.decide.local import LocalDecider
 from glidepath.live import Resolver, make_backend, match_ax
 from glidepath.live.agent import LiveAgent, act_failed, voiced
 from glidepath.live.base import LiveEvent, Usage, resample_pcm16
@@ -664,6 +665,17 @@ def test_typed_text_joins_the_live_conversation_and_starts_no_task(monkeypatch):
     heard, task = asyncio.run(run())
     assert heard == ["the second one"]
     assert task == ("write a shopping list",)
+
+
+def test_check_with_the_offline_decider_is_no_answer_rather_than_yes():
+    # It says 0.5 to every question without looking at the screen.
+    async def run():
+        s, _ = local_session()
+        agent = LiveAgent(s, FakeLiveBackend(), None, LocalDecider())
+        return await agent.tool_check("Is the moon green?")
+
+    out = asyncio.run(run())
+    assert out["ok"] is False and "answer" not in out
 
 
 @pytest.mark.parametrize("look", [False, True])
