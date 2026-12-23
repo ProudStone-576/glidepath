@@ -8,8 +8,9 @@ exercised on a real Windows desktop. Nothing here is a claim about Skydive's
 internals; Skydive is compared only by what its demos show.
 
 Measured numbers live in [WINDOWS-BENCHMARKS.md](WINDOWS-BENCHMARKS.md)
-(real Windows desktop) and [BENCHMARKS.md](BENCHMARKS.md) (the brain's
-simulated pipeline). Last updated 23 December 2026.
+(real Windows desktop), [docs/SPEED.md](docs/SPEED.md) (this client against
+an earlier one, on one Windows machine) and [BENCHMARKS.md](BENCHMARKS.md)
+(the brain's simulated pipeline). Last updated 23 December 2026.
 
 ## Architecture as it is
 
@@ -28,6 +29,34 @@ Glidepath.exe (C# WPF)  ──spawns──▶  brain (Python: planner, instant e
 - **Live** (`src/glidepath/live/`): native audio sessions with Gemini Live and
   OpenAI Realtime; other models get speech-to-text, the planner and spoken
   replies.
+- **Stop and takeover** (`clients/core/src/transport.rs`, `session.rs`): a
+  thread of its own reads the brain's messages, so a stop ends typing and a
+  wait for an app that starts, instead of waiting behind them. Esc twice and
+  the user's own keys and clicks are seen by the input hooks and end the task
+  without a round trip.
+- **Screen perception** (`clients/core/src/session.rs`): frames only when the
+  picture, a window or the focus changed, plus a heartbeat. The controls of
+  the app in front are read in the background, one read at a time: with the
+  first frame after input, when the picture changes, and on a still picture
+  after 300 ms, then less and less often (a browser builds a page's controls
+  only once someone reads them). An unchanged table goes out as a short
+  *unchanged* message. Before `press #N` only that one control is read again;
+  anything doubtful reads the whole app.
+- **Hands-free** (`src/glidepath/audio/`, `live/`): with local speech to text,
+  "stop" and opening an app act before the sentence is over; nothing else
+  does. A task that fails or is declined ends the task, not the conversation.
+- **Failures** (`src/glidepath/failures.py`): one table says for each way a
+  step can fail whether another try is safe. Nothing is typed until an opened
+  app is in front (`not_in_front`), an approved line runs only in the window
+  it was approved in (`context_changed`; the Windows app hands the front back
+  after its question), and "done" right after a step that never ran is
+  questioned once.
+- **Learning by demonstration** (`clients/core/src/demo.rs`,
+  `src/glidepath/tasks/demonstrations.py`, `routines.py`, `conditions.py`):
+  with the user's consent for one app and one task, their clicks become named
+  steps with conditions before and after. It ends at a password field and
+  never keeps typed text except words of the request. A replay that no longer
+  fits falls back to the planner; two misfits in a row switch the routine off.
 - **Safety gate** (`src/glidepath/safety/gate.py`): deny rules, floors for
   sends, deletes, closes, credentials and unknown focus, a risk scorer, and
   the mode gate on the client. Every path (instant, planner, Live, MCP) goes
@@ -72,7 +101,8 @@ Glidepath.exe (C# WPF)  ──spawns──▶  brain (Python: planner, instant e
 | Application skills (Excel, Word, Outlook APIs) | Missing | — |
 | MCP execution layer | Verified: tools list over stdio, Claude Desktop connected | 17 Dec |
 | Prompt-injection hardening | Implemented: screen text, element names and app state go to models marked untrusted | `src/glidepath/brain/loop.py`, `src/glidepath/server/session.py` |
-| 100-task evaluation suite | Implemented: 100 simulated tasks, 21 held out (OFFLINE-BENCHMARKS.md); real-desktop set is 10 tasks | `benchmarks/offline/`, `clients/windows/tests/bench_windows.rs` |
+| 100-task evaluation suites (simulated) | Implemented: `benchmarks/offline` (21 held out) and `benchmarks/suite100` (voice, interruptions, changes, takeover, drawing) | OFFLINE-BENCHMARKS.md, `benchmarks/suite100/README.md` |
+| Whole tasks on a real Windows desktop | 19 tasks in CI with a stand-in model (they judge Glidepath, not a planner); 10 with a real model, run by hand | `benchmarks/desktop/`, `clients/windows/tests/bench_windows.rs` |
 | Saved routines on Windows | Implemented and tested offline (lowercase roles, multi-word search, focus-bound submit, conditions, versions, switching off); the Windows app saves and replays them | `benchmarks/offline/learning.py`, `tests/test_routine_steps.py`, `tests/test_routine_learning.py` |
 | Learning from the user's own clicks | Implemented for the Windows app; tested on fake windows and type-checked for Windows, not yet used on a real desktop | `clients/core/tests/demo.rs`, `clients/windows/tests/e2e_windows.rs` |
 

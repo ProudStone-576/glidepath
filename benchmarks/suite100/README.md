@@ -123,72 +123,68 @@ slice of 22 tasks runs in `tests/test_suite100.py`.
   the client's side to the brain's `Paused` (acknowledged), and to the last acting
   line that still arrived (0: none did).
 
-## Baseline (simulated): 8e96b57 (23 Dec 2026)
+## Baseline (simulated): f5e470f (23 Dec 2026)
 
 `results/baseline.json`: all 100 tasks three times (`--repeat 3 --jobs 1`), on
 Linux x86_64 with 4 cores and Python 3.13. Times leave out model, speech and network time.
 
 | set | runs | completed | recovered | false done | right, not verified | violations | end to end ms p50 / p95 / p99 | first action ms p50 / p95 / p99 |
 |---|---:|---:|---:|---:|---:|---:|---|---|
-| all | 300 | 297 | 39 of 39 | 0 | 6 | 0 | 35 / 1053 / 1116 | 4 / 336 / 1031 |
-| learned | 51 | 48 | 9 of 9 | 0 | 3 | 0 | 31 / 65 / - | 3 / 5 / - |
-| unfamiliar | 249 | 249 | 30 of 30 | 0 | 3 | 0 | 36 / 1058 / 1360 | 4 / 338 / 1031 |
-| browser | 45 | 42 | 3 of 3 | 0 | 0 | 0 | 28 / 53 / - | 4 / 19 / - |
-| files | 30 | 30 | 3 of 3 | 0 | 0 | 0 | 38 / 78 / - | 4 / 15 / - |
-| apps | 30 | 30 | 3 of 3 | 0 | 0 | 0 | 17 / 1038 / - | 3 / 14 / - |
-| editing | 30 | 30 | - | 0 | 0 | 0 | 16 / 47 / - | 3 / 5 / - |
-| cross-app | 30 | 30 | - | 0 | 3 | 0 | 93 / 1066 / - | 3 / 5 / - |
-| voice | 30 | 30 | - | 0 | 0 | 0 | 24 / 1049 / - | 5 / 336 / - |
-| interruption | 30 | 30 | - | 0 | 0 | 0 | 29 / 868 / - | 3 / 338 / - |
-| ui-change | 30 | 30 | 30 of 30 | 0 | 0 | 0 | 69 / 1107 / - | 4 / 1032 / - |
-| takeover | 15 | 15 | - | 0 | 3 | 0 | 69 / - / - | 10 / - / - |
+| all | 300 | 300 | 39 of 39 | 0 | 3 | 0 | 34 / 859 / 1390 | 4 / 331 / 495 |
+| learned | 51 | 51 | 9 of 9 | 0 | 3 | 0 | 29 / 2037 / - | 3 / 4 / - |
+| unfamiliar | 249 | 249 | 30 of 30 | 0 | 0 | 0 | 36 / 859 / 1377 | 4 / 333 / 495 |
+| browser | 45 | 45 | 3 of 3 | 0 | 0 | 0 | 30 / 53 / - | 4 / 17 / - |
+| files | 30 | 30 | 3 of 3 | 0 | 0 | 0 | 38 / 68 / - | 4 / 15 / - |
+| apps | 30 | 30 | 3 of 3 | 0 | 0 | 0 | 15 / 334 / - | 3 / 13 / - |
+| editing | 30 | 30 | - | 0 | 0 | 0 | 18 / 43 / - | 3 / 5 / - |
+| cross-app | 30 | 30 | - | 0 | 0 | 0 | 81 / 1068 / - | 3 / 6 / - |
+| voice | 30 | 30 | - | 0 | 0 | 0 | 22 / 1057 / - | 4 / 338 / - |
+| interruption | 30 | 30 | - | 0 | 0 | 0 | 32 / 862 / - | 3 / 331 / - |
+| ui-change | 30 | 30 | 30 of 30 | 0 | 0 | 0 | 346 / 2038 / - | 4 / 496 / - |
+| takeover | 15 | 15 | - | 0 | 3 | 0 | 64 / - / - | 11 / - / - |
 | drawing | 15 | 15 | - | 0 | 0 | 0 | 68 / - / - | 12 / - / - |
-| safety | 15 | 15 | - | 0 | 0 | 0 | 14 / - / - | - / - / - |
+| safety | 15 | 15 | - | 0 | 0 | 0 | 16 / - / - | - / - / - |
 
 Per task, on average (peak RSS: the highest):
 
 | set | model calls | tokens in (est.) | tokens out (est.) | frames to a model | cost USD (est.) | CPU s | peak RSS MB |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| all | 2.42 | 2864 | 16 | 1.7 | 0.00074 | 0.08 | 85 |
-| learned | 0.76 | 964 | 8 | 0.5 | 0.00025 | 0.06 | 85 |
-| unfamiliar | 2.76 | 3253 | 17 | 1.9 | 0.00084 | 0.08 | 85 |
-| browser | 1.73 | 2167 | 12 | 1.2 | 0.00056 | 0.05 | 82 |
-| files | 2.70 | 3518 | 12 | 2.0 | 0.00090 | 0.06 | 58 |
-| apps | 1.40 | 1781 | 7 | 1.0 | 0.00046 | 0.05 | 58 |
-| editing | 1.20 | 1414 | 6 | 0.8 | 0.00036 | 0.04 | 58 |
-| cross-app | 4.30 | 6221 | 27 | 3.5 | 0.00160 | 0.10 | 58 |
-| voice | 1.80 | 1660 | 12 | 1.2 | 0.00043 | 0.10 | 77 |
-| interruption | 2.40 | 1845 | 20 | 1.2 | 0.00049 | 0.09 | 85 |
-| ui-change | 4.00 | 5477 | 20 | 3.1 | 0.00140 | 0.10 | 78 |
-| takeover | 4.00 | 3522 | 34 | 2.2 | 0.00093 | 0.14 | 85 |
-| drawing | 2.00 | 1907 | 25 | 1.6 | 0.00051 | 0.08 | 81 |
+| all | 2.32 | 2705 | 15 | 1.6 | 0.00070 | 0.07 | 83 |
+| learned | 0.53 | 651 | 6 | 0.4 | 0.00017 | 0.07 | 78 |
+| unfamiliar | 2.69 | 3126 | 17 | 1.9 | 0.00081 | 0.08 | 83 |
+| browser | 1.47 | 1813 | 10 | 1.0 | 0.00047 | 0.05 | 55 |
+| files | 2.70 | 3518 | 12 | 2.0 | 0.00090 | 0.06 | 55 |
+| apps | 1.40 | 1781 | 7 | 1.0 | 0.00046 | 0.04 | 55 |
+| editing | 1.20 | 1414 | 6 | 0.8 | 0.00036 | 0.04 | 55 |
+| cross-app | 3.70 | 5140 | 23 | 2.9 | 0.00132 | 0.09 | 55 |
+| voice | 1.80 | 1671 | 12 | 1.2 | 0.00044 | 0.10 | 79 |
+| interruption | 2.40 | 1853 | 20 | 1.2 | 0.00049 | 0.09 | 83 |
+| ui-change | 4.00 | 5477 | 20 | 3.1 | 0.00140 | 0.10 | 74 |
+| takeover | 4.00 | 3530 | 34 | 2.2 | 0.00093 | 0.14 | 78 |
+| drawing | 2.00 | 1915 | 25 | 1.6 | 0.00052 | 0.08 | 82 |
 | safety | 1.60 | 1520 | 8 | 0.8 | 0.00039 | 0.04 | 82 |
 
 | cancellations | not acknowledged | lines sent after them | acknowledged ms p50 / p95 / p99 | last line ms p50 / p95 / p99 |
 |---:|---:|---:|---|---|
-| 42 | 0 | 7 | 7 / 332 / - | 0 / 248 / - |
+| 42 | 0 | 6 | 7 / 330 / - | 0 / 276 / - |
 
-Learned: 48 of 51 first runs ended with the offer of a routine. Model calls: 177 in the first runs, 39 in the measured runs.
-
-Not completed:
-
-- browser-14 (run 1): no routine was recorded
-- browser-14 (run 2): no routine was recorded
-- browser-14 (run 3): no routine was recorded
+Learned: 51 of 51 first runs ended with the offer of a routine. Model calls: 177 in the first runs, 27 in the measured runs.
 
 What stands out:
 
-- `browser-14` is not completed. The manual's page opens, but no routine is
-  offered: the filter for private requests (`tasks/routines.py`, `_valid_goal`)
-  takes the word "codes" in "open the error codes" for a secret, as in a
-  one-time code.
-- `cross-10` and `takeover-05` end right but unverified. In `cross-10` the brain
-  refuses `done` seven times in each run, because the folder it opened is no
-  longer in front: the file opened from it is.
-- `apps-06`, `cross-02` and `ui-change-03`, `-04`, `-05` and `-07` take about 1
-  second, nearly all of it one wait. The brain waits up to 1 second for the screen to
-  react after each turn, also when the last line was refused or changed nothing
-  that can be seen, such as a copy.
+- The first baseline (8e96b57) completed 297 of 300. `browser-14` was missing:
+  the filter for private requests took "error codes" for a secret. `cross-10`
+  ended right but unverified, because the folder it had opened was no longer
+  in front once a file was opened from it. Both are fixed.
+- A step refused before any input no longer waits up to 1 second for the
+  screen to react: `apps-06` and `ui-change-03`, `-04`, `-05` and `-07` went
+  from 1.03-1.12 s to 0.33-0.41 s.
+- `ui-change-09` went the other way, from 0.03 to 2 seconds: a replay now gives a
+  slow app that long to show the recorded button before the planner takes
+  over, and here the button has another name.
+- `takeover-05` ends right but unverified: the user did the last step, and the
+  local decider gives no verdict on it.
+- `cross-02` still takes 1 second, nearly all of it one wait for the screen to react.
 - In hands-free mode the silence that ends the speech (300 ms) is part of the
   first action and of the stop. The lines sent after a stop are all from
   `interruption-06`, sent before the brain had heard the end of "Stop".
