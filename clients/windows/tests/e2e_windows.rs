@@ -570,7 +570,24 @@ fn open_starts_an_app_by_name_and_refuses_command_lines() {
 /// Gives the fixture keyboard focus, as the user's last click would. Windows
 /// lets a background process take focus only sometimes, so when asking is not
 /// enough this clicks the window's title bar for real.
+/// On a busy desktop (a CI runner's console, an app a test before this one
+/// started) another window can take the front right after: this asks again
+/// until the fixture has kept it for a moment.
 fn bring_to_front(target: TargetBinding) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut kept = 0;
+    while kept < 3 && Instant::now() < deadline {
+        if focused() == Some(target) {
+            kept += 1;
+            std::thread::sleep(Duration::from_millis(150));
+        } else {
+            kept = 0;
+            ask_for_front(target);
+        }
+    }
+}
+
+fn ask_for_front(target: TargetBinding) {
     use glidepath_client_core::backend::Input;
     use glidepath_client_core::{lines, plan};
     use windows::Win32::UI::WindowsAndMessaging::{SW_RESTORE, SetForegroundWindow, ShowWindow};
@@ -601,7 +618,34 @@ fn bring_to_front(target: TargetBinding) {
 }
 
 fn focused() -> Option<TargetBinding> {
-    win::backends(None, false).unwrap().capture.foreground()
+    // SAFETY: reads the current foreground window handle; no ownership taken.
+    let hwnd = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    if hwnd.0.is_null() {
+        return None;
+    }
+    let (pid, _) = win::probe::owner_of(hwnd);
+    Some(TargetBinding {
+        pid,
+        start_time: win::probe::start_time(pid)?,
+    })
+}
+
+/// What is on screen, topmost first, for a failure message.
+fn on_screen() -> String {
+    win::probe::windows()
+        .into_iter()
+        .filter(|(_, w)| w.on_screen)
+        .map(|(_, w)| {
+            let image = win::probe::image_path(w.owner.pid).unwrap_or_default();
+            format!(
+                "{} {} {:?}",
+                w.owner.pid,
+                image.rsplit('\\').next().unwrap_or(""),
+                w.rect
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 fn frontmost_now(skip: &[u32]) -> Option<TargetBinding> {
@@ -630,7 +674,9 @@ fn whole_screen_preview_sends_the_frontmost_apps_table_to_the_brain() {
     assert_eq!(
         frontmost_now(&skip),
         Some(target),
-        "the fixture must be the frontmost window for this test"
+        "the fixture must be the frontmost window for this test; in front {:?}, on screen: {}",
+        focused(),
+        on_screen()
     );
 
     let mut b = win::backends(None, false).unwrap();
@@ -701,7 +747,9 @@ fn whole_screen_take_over_types_and_presses_by_number() {
     assert_eq!(
         frontmost_now(&skip),
         Some(target),
-        "the fixture must be the frontmost window for this test"
+        "the fixture must be the frontmost window for this test; in front {:?}, on screen: {}",
+        focused(),
+        on_screen()
     );
 
     let mut cfg = ClientConfig::new(CLIENT_NAME);
