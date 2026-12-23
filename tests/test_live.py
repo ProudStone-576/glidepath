@@ -62,6 +62,28 @@ def test_match_ax_targets_and_ordinals():
     assert get("send button") is None
 
 
+# The same screen as the Windows and Linux clients report it (uia.rs `role`).
+SHORT_ROLES = {"AXStaticText": "text", "AXTextField": "field", "AXButton": "button"}
+
+
+def test_match_ax_knows_the_role_names_of_the_windows_and_linux_clients():
+    screen = [dict(c, role=SHORT_ROLES[c["role"]]) for c in FIXTURE]
+    screen += [
+        dict(role="link", title="Desk lamp", id="lamp", x=907, y=672, w=90, h=16),
+        dict(role="checkbox", title="Night light", id="night", x=907, y=692, w=90, h=16),
+        dict(role="tab", title="YouTube", id="youtube", x=907, y=20, w=90, h=16),
+    ]
+    get = lambda t: (match_ax(t, screen) or ({},))[0].get("id")  # noqa: E731
+    assert get("search field") == "search-field"
+    assert get("the Search button") == "search-button"
+    assert get("second result") == "result-2"
+    assert get("last result") == "result-3"
+    assert get("desk lamp link") == "lamp"
+    assert get("night light checkbox") == "night"
+    assert get("youtube tab") == "youtube"
+    assert get("send button") is None
+
+
 def test_voiced_and_resample():
     assert voiced(tone(0.04)) and not voiced(silence(0.04))
     out = resample_pcm16(tone(0.1), 24000, 16000)
