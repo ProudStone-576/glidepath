@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 
 from ..brain.loop import RunResult
 from ..clock import ActionTiming
+from ..commands import Command, parse_line
 from ..tasks.routines import Routine
 from .dispatch import recoverable, reported_focus
 
@@ -23,6 +24,7 @@ OFF = "off"  # switched off after failures: the planner runs the request
 # `app_response_timeout_s`; the replay goes on the moment it does.
 STEP_WAITS = 2
 TABLE_S = 0.3  # the client reads the first table right after its frame
+FOCUS_S = 0.6  # a client that focuses the field it types into has said so by then
 
 
 @dataclass(frozen=True)
@@ -84,7 +86,17 @@ def match(routines: dict[str, Routine], text: str, *, exact: bool = False) -> Ro
     # Speech transcription often adds a final period. Prefer the exact name.
     if exact or name in routines:
         return routines.get(name)
-    return routines.get(name.removesuffix("."))
+    return routines.get(name.removesuffix(".")) or _with_words(routines, text.strip().removesuffix("."))
+
+
+def _with_words(routines: dict[str, Routine], text: str) -> Routine | None:
+    """ "run <name> with <words>": the routine, typing those words of the user
+    where it typed words of its own request."""
+    said = text.split()[1:]
+    for i in range(len(said) - 1, 0, -1):
+        if said[i].casefold() == "with" and (routine := routines.get(_key(" ".join(said[:i])))):
+            return routine.filled(" ".join(said[i + 1 :]))
+    return None
 
 
 async def replay(brain, routine: Routine) -> Replay:
@@ -122,6 +134,53 @@ async def _screen(brain, after: int, ready, limit: float):
         await brain.elements.news(left)
 
 
+async def _post(brain, index: int, cmd, frame) -> ActionTiming:
+    """One command through the gate, the user's confirmation and the client."""
+    now = brain.clock.now()
+    timing = ActionTiming(1, index, cmd.raw, frame.t, now, now, now, now)
+    await brain._dispatch(cmd, timing, frame)
+    return timing
+
+
+async def _focus_field(brain, step, index: int, after: int, here) -> int | Replay:
+    """Typing by number can fill a field and leave the focus elsewhere
+    (UI Automation), and Return goes where the focus is. So a submit first
+    focuses the very field that was typed into, unless the client says it is.
+    Not in the background: focusing would take the front from the user.
+    Returns the frame that the next table must be newer than, or how the
+    replay ends."""
+    session = brain.executor.s
+    if session.mode != "drive" or brain.cfg.dry_run:
+        return after
+    frame, table = await _screen(brain, after, lambda t: here(t) and submit_focus(session, step), FOCUS_S)
+    if table is None or not here(table) or submit_focus(session, step) or _halted(brain):
+        return after
+    n = step.matches(table)[0][0]
+    cmd = parse_line(f"press #{n}", width=table.width, height=table.height, elements=table)
+    if not isinstance(cmd, Command):
+        return after
+    brain.table = table
+    timing = await _post(brain, index, cmd, frame)
+    timing.extra["focus_only"] = True  # not one of the routine's steps
+    return _ended(brain, timing, index) or frame.seq
+
+
+def _ended(brain, timing, index: int) -> Replay | None:
+    """How the replay ends when a command did not go through; None: it did."""
+    error, verdict = timing.extra.get("error"), timing.extra.get("verdict")
+    if brain.killswitch.stopped or verdict not in ("allow", "confirm"):
+        refused = verdict == "deny" and not timing.extra.get("repeat_skipped")
+        why = REFUSED if refused else FAILED if error or verdict == "deny" else STOPPED
+        return Replay(RunResult("stopped", "routine action refused"), why, index)
+    if not error:
+        return None
+    # The ordinary dispatcher waits for a newer frame on stale_target.
+    # Only explicit, unposted refusals can hand off to the planner.
+    if error == "stale_target" or recoverable(error, brain.executor.s.mode):
+        return Replay(None, FAILED, index)
+    return Replay(RunResult("stopped", "routine action failed"), FAILED, index)
+
+
 def _unready(step, table) -> str:
     """Why a step cannot run on this complete table."""
     matches = step.matches(table)
@@ -146,13 +205,28 @@ async def _replay(brain, routine: Routine) -> Replay:
         if step.action == "plan":
             return Replay(None, PLANNED, index)
 
-        def ready(table, step=step):
-            return step.resolve(table, routine.request) is not None and (
-                step.action != "submit" or submit_focus(session, step)
-            )
+        def here(table, step=step):
+            return step.resolve(table, routine.request) is not None
 
-        # The first step starts from the screen as it is: only its own table can be late.
-        frame, table = await _screen(brain, after, ready if after >= 0 else lambda _: True, limit if acts else TABLE_S)
+        def ready(table, step=step):
+            return here(table) and (step.action != "submit" or submit_focus(session, step))
+
+        def starts(table):
+            return ready(table) and not routine.conditions.missing(table)
+
+        if step.action == "submit":
+            focused = await _focus_field(brain, step, index, after, here)
+            if isinstance(focused, Replay):
+                return focused
+            after = focused
+            if why := _halted(brain):
+                return Replay(RunResult("stopped"), why, index)
+        # The first step starts from the screen as it is. Nothing is awaited
+        # there but the app's own list of controls: a browser builds the one
+        # of its page only when it is first asked, and answers without it.
+        first_s = brain.cfg.app_response_timeout_s if acts else TABLE_S
+        wait = (ready, limit if acts else TABLE_S) if after >= 0 else (starts, first_s)
+        frame, table = await _screen(brain, after, *wait)
         if why := _halted(brain):
             return Replay(RunResult("stopped"), why, index)
         if table is None:
@@ -165,20 +239,9 @@ async def _replay(brain, routine: Routine) -> Replay:
         if cmd is None or not ready(table):
             return Replay(None, _unready(step, table), index)
         brain.table = table
-        now = brain.clock.now()
-        timing = ActionTiming(1, index, cmd.raw, frame.t, now, now, now, now)
-        await brain._dispatch(cmd, timing, frame)
-        error, verdict = timing.extra.get("error"), timing.extra.get("verdict")
-        if brain.killswitch.stopped or verdict not in ("allow", "confirm"):
-            refused = verdict == "deny" and not timing.extra.get("repeat_skipped")
-            why = REFUSED if refused else FAILED if error or verdict == "deny" else STOPPED
-            return Replay(RunResult("stopped", "routine action refused"), why, index)
-        if error:
-            # The ordinary dispatcher waits for a newer frame on stale_target.
-            # Only explicit, unposted refusals can hand off to the planner.
-            if error == "stale_target" or recoverable(error, session.mode):
-                return Replay(None, FAILED, index)
-            return Replay(RunResult("stopped", "routine action failed"), FAILED, index)
+        timing = await _post(brain, index, cmd, frame)
+        if ended := _ended(brain, timing, index):
+            return ended
         if acts:
             # A changed or unchanged table must correspond to a subsequent frame.
             after = frame.seq
@@ -196,7 +259,7 @@ async def _replay(brain, routine: Routine) -> Replay:
 
 
 def handoff(brain, routine: Routine) -> str:
-    completed = sum(not t.extra.get("error") for t in brain.timings)
+    completed = sum(not t.extra.get("error") and not t.extra.get("focus_only") for t in brain.timings)
     done = f"Saved routine: {completed} of {len(routine.steps)} actions already completed. "
     if completed == len(routine.steps):
         return done + (
