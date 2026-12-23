@@ -184,11 +184,13 @@ jobs:
         run: |
           mkdir -p .scratch
           measure() { # <checkout> <name>
-            GLIDEPATH_RT_OUT="$(cygpath -w "$PWD/.scratch/realtime-$2.json")" CARGO_TARGET_DIR=clients/target \
+            GLIDEPATH_RT_OUT="$(cygpath -w "$PWD/.scratch/realtime-$2.json")" \
               rustup run "$RUST_TOOLCHAIN" cargo test --release --locked --manifest-path "$1/clients/Cargo.toml" -p glidepath-windows --test realtime_windows -- --nocapture
           }
           # An earlier commit on the same machine, before and after this one:
-          # what differs between its two runs is the machine's noise.
+          # what differs between its two runs is the machine's noise. Each
+          # checkout has its own build folder: in a shared one cargo takes
+          # the other's program for this one's.
           if [ -n "$COMPARE" ]; then
             git fetch --depth 1 origin "$COMPARE"
             git worktree add .scratch/earlier FETCH_HEAD
