@@ -1127,6 +1127,7 @@ fn drive_with_table(nodes: Vec<AxNode>) -> (Client<MemTransport>, Brain, FakeHan
     let (client_end, brain_end) = mem_pair();
     let (mut backends, h) = fakes::backends(None);
     let mut capture = fakes::FakeCapture::new();
+    capture.drawn = h.drawn.clone();
     capture.windows = vec![WindowInfo {
         owner: APP,
         rect: [0.0, 0.0, 1280.0, 800.0],
@@ -1663,11 +1664,17 @@ fn element_tables_follow_their_frames_and_stale_reads_are_dropped() {
     assert_eq!(table["frame_seq"], json!(1));
     assert_eq!(table["elements"][0]["title"], json!("Search"));
 
-    // Nothing changed since: the next frame does not read again.
+    // Nothing changed since: the next frame does not read again, and says
+    // so at once (the brain waits for a table of the frame it plans from).
     assert!(c.capture_once().unwrap());
     brain.expect("media");
     brain.expect("media.frame.meta");
     assert_eq!(*h.ax_asked.borrow(), vec![1]);
+    let same = brain.expect("ax.elements");
+    assert_eq!(
+        same,
+        json!({"table": table["table"], "frame_seq": 3, "frame": table["frame"], "unchanged": true})
+    );
     assert!(brain.idle());
 
     // The window moves: a new read; it moves again before that read is
@@ -1692,6 +1699,88 @@ fn element_tables_follow_their_frames_and_stale_reads_are_dropped() {
         "{:?}",
         c.log
     );
+}
+
+/// The elements are read again as soon as they may differ: with the first
+/// frame after input (even while a read from before it still runs), and,
+/// without input, when the picture changed.
+#[test]
+fn elements_are_read_again_after_input_and_when_the_picture_changes() {
+    let (mut c, mut brain, h) = drive_with_table(vec![button("Send", [600, 300, 80, 30], true)]);
+    while !brain.idle() {}
+    *h.ax_background.borrow_mut() = true;
+    let mut frame = |c: &mut Client<MemTransport>, brain: &mut Brain| {
+        assert!(c.capture_once().unwrap());
+        brain.expect("media");
+        brain.expect("media.frame.meta");
+    };
+    let finish = |c: &mut Client<MemTransport>, h: &FakeHandles, seq: u32| {
+        h.ax_finished.borrow_mut().push(seq);
+        assert!(c.pump(Duration::ZERO).unwrap().is_none());
+    };
+    frame(&mut c, &mut brain);
+    let first = *h.ax_asked.borrow().last().unwrap();
+    // A click while that read still runs, then the frame that follows it.
+    command(&mut brain, &mut c, json!([cmd("c1", "press enter")]));
+    frame(&mut c, &mut brain);
+    assert_eq!(*h.ax_asked.borrow(), vec![first], "one read at a time");
+    // The old read ends: what it found is sent, and the new frame's is read
+    // at once.
+    finish(&mut c, &h, first);
+    assert_eq!(brain.expect("ax.elements")["frame_seq"], json!(first));
+    assert_eq!(*h.ax_asked.borrow(), vec![first, first + 1]);
+    h.tree.borrow_mut()[0].title = Some("Sent".into());
+    finish(&mut c, &h, first + 1);
+    let sent = brain.expect("ax.elements");
+    assert_eq!(
+        (&sent["frame_seq"], &sent["elements"][0]["title"]),
+        (&json!(first + 1), &json!("Sent"))
+    );
+
+    // Still the same picture: no read, now or after the shortest gap.
+    std::thread::sleep(Duration::from_millis(210));
+    frame(&mut c, &mut brain);
+    assert_eq!(brain.expect("ax.elements")["unchanged"], json!(true));
+    assert_eq!(h.ax_asked.borrow().len(), 2);
+    // Another picture: read.
+    h.drawn.borrow_mut().push(1);
+    frame(&mut c, &mut brain);
+    assert_eq!(h.ax_asked.borrow().len(), 3);
+    finish(&mut c, &h, first + 3);
+    assert_eq!(
+        brain.expect("ax.elements")["unchanged"],
+        json!(true),
+        "the same elements after all"
+    );
+    // A picture that keeps changing over the same elements (a video) is
+    // read less and less often.
+    std::thread::sleep(Duration::from_millis(210));
+    h.drawn.borrow_mut().push(1);
+    frame(&mut c, &mut brain);
+    assert_eq!(h.ax_asked.borrow().len(), 3, "not before twice the gap");
+    std::thread::sleep(Duration::from_millis(210));
+    h.drawn.borrow_mut().push(1);
+    frame(&mut c, &mut brain);
+    assert_eq!(h.ax_asked.borrow().len(), 4);
+}
+
+/// The brain's stop is already here when a batch comes up: none of it runs,
+/// and the next task's commands do.
+#[test]
+fn a_stop_that_has_arrived_comes_before_the_commands_ahead_of_it() {
+    let (mut c, mut brain, h) = drive_session();
+    brain.say(
+        "computer.commands",
+        json!({"cmds": [cmd("c1", "type \"a\""), cmd("c2", "press b")]}),
+    );
+    brain.say("computer.label.updated", json!({"label": "Paused"}));
+    for _ in 0..3 {
+        c.pump(Duration::ZERO).unwrap();
+    }
+    assert!(h.posted.borrow().is_empty(), "{:?}", h.posted.borrow());
+    assert!(brain.idle());
+    let r = command(&mut brain, &mut c, json!([cmd("c3", "press c")]));
+    assert_eq!(r[0]["ok"], json!(true));
 }
 
 /// A slow planner (ChatGPT through Codex takes seconds per turn) refers to

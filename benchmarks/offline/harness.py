@@ -245,8 +245,10 @@ class Bench:
             async def observe():
                 nonlocal seq
                 seq += 1
-                await ws.send(HEADER.pack(1, time.monotonic() - t0 + 0.001, seq) + desk.render())
+                # The capture time is before the frame's own, as the real
+                # client stamps them: the brain ignores one that is later.
                 now = time.monotonic() - t0
+                await ws.send(HEADER.pack(1, now + 0.001, seq) + desk.render())
                 await event(
                     "media.frame.meta",
                     seq=seq,

@@ -326,6 +326,12 @@ def _address_bar(text: str, mac: bool) -> list[Intent]:
     ]
 
 
+def opens_app(text: str) -> bool:
+    """`text` is only "open <app or folder>": not a link, nor more than that."""
+    intent = match(text)
+    return intent is not None and intent.kind == "open" and ":" not in intent.text
+
+
 def match_one(
     text: str,
     *,

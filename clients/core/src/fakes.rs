@@ -27,6 +27,8 @@ pub struct FakeCapture {
     pub foreground: Rc<RefCell<Option<TargetBinding>>>,
     /// Image names by process id (`app_name`).
     pub names: Vec<(u32, String)>,
+    /// Appended to the fixture JPEG: another value is another picture.
+    pub drawn: Rc<RefCell<Vec<u8>>>,
 }
 
 impl FakeCapture {
@@ -45,6 +47,7 @@ impl FakeCapture {
             popups: Rc::new(RefCell::new(Vec::new())),
             foreground: Rc::new(RefCell::new(None)),
             names: Vec::new(),
+            drawn: Rc::default(),
         }
     }
 }
@@ -93,7 +96,7 @@ impl Capture for FakeCapture {
         // frames report the owner the test set.
         let owner = if plan.keep.is_some() { self.owner } else { None };
         Ok(Frame {
-            jpeg: FIXTURE_JPEG.to_vec(),
+            jpeg: [FIXTURE_JPEG, self.drawn.borrow().as_slice()].concat(),
             width: FIXTURE_SIZE[0],
             height: FIXTURE_SIZE[1],
             owner,
@@ -324,6 +327,7 @@ impl ProcessProbe for FakeProbe {
 pub struct FakeHandles {
     pub grabs: Rc<RefCell<u32>>,
     pub popups: Rc<RefCell<Vec<WindowInfo>>>,
+    pub drawn: Rc<RefCell<Vec<u8>>>,
     pub tree: Rc<RefCell<Vec<AxNode>>>,
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub ax_reads: Rc<RefCell<Vec<TargetBinding>>>,
@@ -363,6 +367,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
     let handles = FakeHandles {
         grabs: capture.grabs.clone(),
         popups: capture.popups.clone(),
+        drawn: capture.drawn.clone(),
         tree: ax.tree.clone(),
         acted: ax.acted.clone(),
         ax_reads: ax.reads.clone(),

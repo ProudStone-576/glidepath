@@ -12,6 +12,7 @@ use glidepath_client_core::backend::Input;
 use glidepath_client_core::plan::{Held, PlannedEvent};
 use glidepath_client_core::privacy::TargetBinding;
 use glidepath_client_core::protocol::Mode;
+use glidepath_client_core::transport::Halts;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -35,6 +36,8 @@ pub struct WinInput {
     held: Held,
     /// Pixels per second; None: the pointer goes where it acts at once.
     pointer_speed: Option<f64>,
+    /// The brain's stops: one ends an action under way.
+    halts: Halts,
 }
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
@@ -186,6 +189,17 @@ fn send(records: &[Record]) -> usize {
     unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) as usize }
 }
 
+/// A mouse record that moves and presses nothing: this process then sent the
+/// last input, which is what lets it set the front window.
+pub(super) fn touch() {
+    send(&[Record::Mouse {
+        dx: 0,
+        dy: 0,
+        data: 0,
+        flags: 0,
+    }]);
+}
+
 /// The virtual screen and the foreground thread's keyboard layout.
 fn screen_and_layout() -> (keys::VirtualScreen, HKL) {
     // SAFETY: system metrics and the foreground thread's layout are plain reads.
@@ -255,7 +269,8 @@ impl WinInput {
         // SAFETY: a plain read.
         let front = || unsafe { GetForegroundWindow() }.0 as isize;
         let on_target = |w: isize| target.is_none_or(|t| owned_by(HWND(w as *mut _), t));
-        let mut watch = keys::TypingWatch::new(&user_input, &modifiers, &front, &on_target);
+        let halted = || self.halts.pending();
+        let mut watch = keys::TypingWatch::new(&user_input, &halted, &modifiers, &front, &on_target);
         keys::drive(
             events,
             screen,
@@ -278,7 +293,11 @@ impl Input for WinInput {
     }
 
     fn open(&mut self, name: &str) -> Result<glidepath_client_core::backend::Opened, String> {
-        super::launch::open(name)
+        super::launch::open_unless(name, &|| self.halts.pending())
+    }
+
+    fn watch_halts(&mut self, halts: Halts) {
+        self.halts = halts;
     }
 
     fn post(
@@ -318,7 +337,8 @@ impl Input for WinInput {
             |held: &Held| keys::modifier_guard(&|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0, &keys::held_vks(held));
         // Which window is in front does not matter yet: nothing is pressed on
         // the way, and what the click lands on is checked after it.
-        let mut watch = keys::TypingWatch::new(&user_input, &modifiers, &|| 0, &|_| true);
+        let halted = || self.halts.pending();
+        let mut watch = keys::TypingWatch::new(&user_input, &halted, &modifiers, &|| 0, &|_| true);
         let (screen, layout) = screen_and_layout();
         let start = std::time::Instant::now();
         let held = &mut self.held;

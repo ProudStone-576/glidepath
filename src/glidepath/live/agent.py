@@ -26,6 +26,7 @@ from typing import Any
 from PIL import Image, ImageChops
 
 from .. import draw
+from ..audio.utterance import is_stop
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
@@ -34,7 +35,7 @@ from .resolve import Found, Resolver
 
 LIVE_PROMPT = f"""You are Glidepath, a voice and screen assistant on the user's {"Windows PC" if sys.platform == "win32" else "Mac"}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
 
-Act with tools as soon as the request is clear, even mid-sentence; harmless steps need no permission. Keep spoken replies to a few words and never read out coordinates.
+Act with tools as soon as the request is clear, even mid-sentence, but only on steps that are easy to undo (open, scroll, focus): what sends, submits, deletes, buys or overwrites waits until the user has finished speaking. Harmless steps need no permission. Keep spoken replies to a few words and never read out coordinates.
 
 Tools:
 - act(lines): run Glidepath command lines in order, one per item:
@@ -444,6 +445,11 @@ class LiveAgent:
             self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
             self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
             await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
+            # "Stop" while something runs ends it here and now, on the words
+            # so far: the model's own `task stop` comes a round trip later.
+            if s.turn_busy() and is_stop(self.user_text):
+                self.trace.append({"t": round(s.clock.now(), 3), "stopped": "heard stop"})
+                await s.stop()
         elif ev.kind == "transcript_out":
             self.agent_text += ev.text
             await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=False)

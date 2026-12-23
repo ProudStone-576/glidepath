@@ -10,7 +10,7 @@ import pytest
 from glidepath.audio.early import EarlyTranscriber, early_enabled
 from glidepath.audio.voice import VoicePipeline
 from glidepath.config import Config
-from test_server import HEADER, client, send, until
+from test_server import HEADER, client, frame, send, until
 
 RATE = 24000
 
@@ -313,6 +313,118 @@ def test_nothing_is_planned_or_run_before_push_to_talk_is_released(monkeypatch):
             assert len(stt.calls) == 1
 
     asyncio.run(run())
+
+
+async def speak(ws, *chunks, seq=1):
+    for chunk in chunks:
+        for i in range(0, len(chunk), 960):
+            await ws.send(HEADER.pack(2, 0, seq) + chunk[i : i + 960])
+            seq += 1
+    return seq
+
+
+def handsfree(monkeypatch, run, *texts, delay=0.0):
+    """`run(ws, s, stt)` with a client whose recordings silence ends, and a
+    speech-to-text that hears `texts` one after the other."""
+
+    class Hears(CountingSTT):
+        async def transcribe(self, pcm, rate):
+            self.text = texts[min(len(self.calls), len(texts) - 1)]
+            return await super().transcribe(pcm, rate)
+
+    stt = Hears(delay=delay)
+    monkeypatch.setattr("glidepath.server.session.make_stt", lambda *a, **kw: stt)
+
+    async def main():
+        async with client() as (ws, s):
+            s.cfg.stt_early = "on"
+            s.capabilities.add("voice.handsfree")
+            await run(ws, s, stt)
+
+    asyncio.run(main())
+
+
+def test_hands_free_an_app_begins_to_open_while_the_silence_is_still_awaited(monkeypatch):
+    async def run(ws, s, stt):
+        seq = await speak(ws, voiced(600), quiet(300))
+        assert (await until(ws, "task.updated"))["title"] == "open notepad"  # no input.audio.end yet
+        await speak(ws, quiet(450), seq=seq)
+        await send(ws, "input.audio.end")
+        await asyncio.sleep(0.2)
+        assert [t.title for t in s.tasks.list()] == ["open notepad"], "not a second time"
+        assert len(stt.calls) == 1
+
+    handsfree(monkeypatch, run, "open notepad")
+
+
+def test_hands_free_more_words_after_the_pause_are_the_whole_request(monkeypatch):
+    async def run(ws, s, stt):
+        seq = await speak(ws, voiced(600), quiet(300))
+        await until(ws, "task.updated", title="open notepad")
+        await speak(ws, voiced(500), quiet(750), seq=seq)
+        await send(ws, "input.audio.end")
+        opened = []
+        async with asyncio.timeout(3):
+            while True:
+                event = json.loads(await ws.recv())
+                if event["type"] == "computer.commands":  # the app opens while they go on talking
+                    opened += [c["line"] for c in event["data"]["cmds"]]
+                    done = [{"cmd_id": c["cmd_id"], "ok": True, "at": 1.0} for c in event["data"]["cmds"]]
+                    await send(ws, "computer.command.results", results=done)
+                if event["type"] == "task.updated" and "poem" in event["data"]["title"]:
+                    break
+        assert opened == ['open "notepad"']
+        assert [t.title for t in s.tasks.list()] == ["open notepad", "open notepad and write a poem about the sea"]
+
+    handsfree(monkeypatch, run, "open notepad", "open notepad and write a poem about the sea")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "click the send button",
+        "press enter",
+        "type hello",
+        "scroll down",
+        "close the window",
+        "delete everything",
+        "open https://example.com/unsubscribe",
+        "go to example.com",
+        "open mail and send it",
+        "open notepad and",
+        "stop",  # nothing runs: nothing to stop
+    ],
+)
+def test_hands_free_nothing_else_begins_before_the_request_is_over(monkeypatch, text):
+    async def run(ws, s, stt):
+        await speak(ws, voiced(600), quiet(400))
+        await asyncio.sleep(0.15)
+        assert len(stt.calls) == 1 and s.early._task.done()
+        assert s.job is None and not s.tasks.list() and s.status == "Listening"
+
+    handsfree(monkeypatch, run, text)
+
+
+def test_hands_free_stop_works_in_the_pause_and_says_nothing_at_the_end(monkeypatch):
+    async def run(ws, s, stt):
+        s.job = asyncio.create_task(asyncio.sleep(60))  # a task at work
+        s.status = "Working"
+        seq = await speak(ws, voiced(400), quiet(300))
+        assert (await until(ws, "computer.label.updated"))["label"] == "Paused"
+        assert s.job.cancelled()
+        # The silence that ends the recording is not "No speech heard".
+        await speak(ws, quiet(450), seq=seq)
+        await send(ws, "input.audio.end")
+        await asyncio.sleep(0.1)
+        assert s.transcription is None and not s.audio
+        # The next request is a new recording. (Nothing acts after a stop
+        # before a new frame.)
+        await ws.send(frame(seq=900))
+        await speak(ws, voiced(400), seq=seq + 100)
+        await send(ws, "input.audio.end")
+        await until(ws, "task.updated", title="open notepad")
+
+    handsfree(monkeypatch, run, "stop", "open notepad")
 
 
 def test_a_dropped_recording_never_uses_its_early_transcript(monkeypatch):

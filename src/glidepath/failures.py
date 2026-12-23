@@ -5,7 +5,8 @@ the retry budget, the wait for a fresh frame and the planner's hint come
 from one table, and the trace names the class (`failure` events).
 
 Only a class whose failure posted nothing may retry: the client refused the
-line before any input, or the read before it timed out. A safety denial, an
+line before any input, the read before it timed out, or the app `open` started
+is not in front yet. A safety denial, an
 action that may have run, and anything unknown stop the task.
 """
 
@@ -18,6 +19,7 @@ CONTEXT_CHANGED = "context_changed"  # the approved window or focus is no longer
 SCREEN_MOVED = "screen_moved"  # the window under the point is not the one the planner saw
 SLOW_READ = "slow_read"  # the app did not answer the element read (before any input)
 NOT_INSTALLED = "not_installed"  # open found no installed app of that name
+NOT_IN_FRONT = "not_in_front"  # open ran, but the app's window did not come to the front in time
 CLIENT_REFUSED = "client_refused"  # a refusal with a hint (Background and dry-run only)
 SAFETY_DENIED = "safety_denied"  # the gate or the user said no
 FAILED = "failed"  # anything else: it may have run, or nobody knows
@@ -42,6 +44,7 @@ POLICIES = {
     SCREEN_MOVED: Policy(retry=True, group=REFUSALS, budget=2, fresh_frame=True),
     SLOW_READ: Policy(retry=True, group=REFUSALS, budget=2),
     NOT_INSTALLED: Policy(retry=True, group=REFUSALS, budget=2),
+    NOT_IN_FRONT: Policy(retry=True, group=REFUSALS, budget=2, fresh_frame=True),
     CLIENT_REFUSED: Policy(retry=True, group=REFUSALS, budget=2),
     SAFETY_DENIED: Policy(retry=False),
     FAILED: Policy(retry=False),
@@ -85,6 +88,8 @@ def classify(error, verdict: str | None, mode: str) -> str:
         return SLOW_READ
     if error.endswith(NOT_INSTALLED_SUFFIX):
         return NOT_INSTALLED
+    if code(error) == NOT_IN_FRONT:
+        return NOT_IN_FRONT
     if mode in ("background", "dry-run") and code(error) in HINTED:
         return CLIENT_REFUSED
     return FAILED

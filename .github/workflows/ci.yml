@@ -1,7 +1,7 @@
 # The merge gate. Every pull request and every push to main runs the same
 # checks as `make ci` (CONTRIBUTING.md), one job per part, so each job name is
 # a short, stable required check: lint, schema, python-*, rust-*, linux-e2e,
-# msi, gitleaks, audit, workflows, leak-scan, dependency-review.
+# windows-desktop, msi, gitleaks, audit, workflows, leak-scan, dependency-review.
 # Read-only token, no secrets, no pull_request_target, actions pinned by commit.
 name: CI
 
@@ -10,12 +10,22 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      only:
+        description: "all: the merge gate. windows: only the client on a real Windows desktop (tests and the desktop benchmark), for quick tries. A merge always needs all."
+        type: choice
+        options: [all, windows]
+        default: all
+      compare:
+        description: "A commit whose Windows client the reaction benchmark also times, on the same machine (it must hold clients/windows/tests/realtime_windows.rs)."
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ inputs.only || 'all' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -26,6 +36,7 @@ env:
 jobs:
   lint:
     name: lint
+    if: inputs.only != 'windows'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -42,6 +53,7 @@ jobs:
 
   schema:
     name: schema
+    if: inputs.only != 'windows'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -56,6 +68,7 @@ jobs:
 
   python:
     name: python-${{ matrix.name }}
+    if: inputs.only != 'windows'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -85,6 +98,7 @@ jobs:
 
   rust:
     name: rust-${{ matrix.name }}
+    if: inputs.only != 'windows'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     strategy:
@@ -119,8 +133,28 @@ jobs:
           export GLIDEPATH_PYTHON
           rustup run "$RUST_TOOLCHAIN" cargo clippy --locked --manifest-path clients/Cargo.toml --workspace --all-targets -- -D warnings
           rustup run "$RUST_TOOLCHAIN" cargo test --locked --manifest-path clients/Cargo.toml
+
+  # The Windows client on the runner's real desktop: its own capture, UI
+  # Automation, hooks and input against real windows.
+  windows-desktop:
+    name: windows-desktop
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Rust toolchain (pinned) and the brain
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          python -m pip install --disable-pip-version-check -e ".[dev]"
       - name: Windows end to end on the runner's desktop (fixture app, UI Automation, capture, hooks)
-        if: runner.os == 'Windows'
         env:
           GLIDEPATH_WINDOWS_E2E: "1"
         # One process per test, as the client runs: win::init and win::backends
@@ -140,11 +174,57 @@ jobs:
             e2e --exact "$t" --test-threads=1 --nocapture || failed="$failed $t"
           done
           [ -z "$failed" ] || { echo "failed:$failed"; exit 1; }
+      # Times on a shared runner: compared only with other runs of this same
+      # step, never a pass mark.
+      - name: How fast the host reacts (stop, takeover, element tables, idle CPU)
+        if: ${{ !cancelled() }}
+        env:
+          GLIDEPATH_WINDOWS_E2E: "1"
+          COMPARE: ${{ inputs.compare }}
+        run: |
+          mkdir -p .scratch
+          measure() { # <checkout> <name>
+            GLIDEPATH_RT_OUT="$(cygpath -w "$PWD/.scratch/realtime-$2.json")" \
+              rustup run "$RUST_TOOLCHAIN" cargo test --release --locked --manifest-path "$1/clients/Cargo.toml" -p glidepath-windows --test realtime_windows -- --nocapture
+          }
+          # An earlier commit on the same machine, before and after this one:
+          # what differs between its two runs is the machine's noise. Each
+          # checkout has its own build folder: in a shared one cargo takes
+          # the other's program for this one's.
+          if [ -n "$COMPARE" ]; then
+            git fetch --depth 1 origin "$COMPARE"
+            git worktree add .scratch/earlier FETCH_HEAD
+            measure .scratch/earlier earlier-1
+          fi
+          measure . this
+          if [ -n "$COMPARE" ]; then
+            measure .scratch/earlier earlier-2
+          fi
+      # The shipped host and brain on this machine's own Notepad, File
+      # Explorer, Calculator and Edge; only the model is a stand-in.
+      - name: Whole tasks on the runner's own apps, with a stand-in model
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p .scratch
+          rustup run "$RUST_TOOLCHAIN" cargo build --release --locked --manifest-path clients/Cargo.toml -p glidepath-windows --bin desktop
+          python benchmarks/desktop/run.py --yes --host clients/target/release/desktop.exe --out .scratch/desktop-tasks.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: windows-desktop-times
+          path: |
+            .scratch/*.json
+            .scratch/*.png
+            .scratch/*.log
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 30
 
   # The Linux client's real backends against a virtual display, and the
   # AppImage build (never uploaded). Linux only, so no make target.
   linux-e2e:
     name: linux-e2e
+    if: inputs.only != 'windows'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -179,6 +259,7 @@ jobs:
 
   gitleaks:
     name: gitleaks
+    if: inputs.only != 'windows'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -194,6 +275,7 @@ jobs:
 
   audit:
     name: audit
+    if: inputs.only != 'windows'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -208,6 +290,7 @@ jobs:
 
   workflows:
     name: workflows
+    if: inputs.only != 'windows'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -222,6 +305,7 @@ jobs:
 
   leak-scan:
     name: leak-scan
+    if: inputs.only != 'windows'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -257,6 +341,7 @@ jobs:
   # menu entry, the installed brain) and removed (check-msi.ps1).
   msi:
     name: msi
+    if: inputs.only != 'windows'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -288,3 +373,10 @@ jobs:
           $msi = @(Get-ChildItem clients/windows/packaging/out -Filter "Glidepath-*-x64.msi")
           if ($msi.Count -ne 1) { throw "expected one built MSI, found $($msi.Count)" }
           clients/windows/packaging/check-msi.ps1 -Msi $msi[0].FullName
+      # Not signed and not a release: a build of this commit to try.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: glidepath-msi-unsigned
+          path: clients/windows/packaging/out/Glidepath-*-x64.msi
+          if-no-files-found: error
+          retention-days: 14

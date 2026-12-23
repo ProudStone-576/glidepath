@@ -91,6 +91,9 @@ ADOPT_NEVER = frozenset(
     }
 )
 RETARGET_POLL_S = 0.05
+# How long the screen gets to react to a turn that only copied: it shows
+# nothing, so a frame that a slow app does change is all there is to catch.
+COPY_SETTLE_S = 0.3
 
 # Roles that keep keyboard focus once clicked or pressed (Return there
 # submits the field's form or does nothing; it presses no button).
@@ -111,6 +114,12 @@ def moves_focus(cmd: Command) -> bool:
     # Every press but plain modifiers: arrows move through a list or a
     # dialog's buttons, Escape closes a sheet, Cmd+N opens a window.
     return v == "press" and not set(a["keys"]) <= MODIFIER_KEYS
+
+
+def is_copy(cmd: Command) -> bool:
+    """A line that only puts the selection on the clipboard."""
+    keys = set(cmd.args.get("keys", ())) if cmd.verb == "press" else set()
+    return cmd.verb == "copy" or keys in ({"cmd", "c"}, {"control", "c"})
 
 
 def sends_keys(cmd: Command) -> bool:
@@ -366,6 +375,7 @@ class Brain:
         self._last_dispatch_client_t: float | None = None  # the client's own clock (ack `at`)
         self._last_posted_client_t: float | None = None  # same, for _last_mutating_cmd only
         self._last_mutating_cmd: Command | None = None
+        self._last_was_copy = False  # since the last settle, only copies were sent
         self._changes_at_mutation: int | None = None  # the ring's change count before that command
         self._seq_at_mutation: int | None = None  # the ring's newest frame seq before that command
         self._watchers: list[asyncio.Task] = []  # app-response clocks, outlive their turn
@@ -1316,6 +1326,8 @@ class Brain:
             # post time, seq and change count always describe that one line.
             self._last_dispatch_t = timing.dispatched_t
             self._last_dispatch_client_t = res.posted_client_t
+            # Right after another line, that line's effect is still to come.
+            self._last_was_copy = is_copy(cmd) and (self._last_mutating_cmd is None or self._last_was_copy)
             if res.error is None:
                 self._last_mutating_cmd, self._changes_at_mutation = cmd, changes0
                 self._seq_at_mutation = seq0
@@ -1904,8 +1916,11 @@ class Brain:
         when each frame was captured, that frame counts (ring.shows_after)."""
         no_change = False
         if not self.cfg.dry_run and self._last_dispatch_t is not None:
+            wait = self.cfg.app_response_timeout_s
+            if self._last_was_copy:
+                wait = min(wait, COPY_SETTLE_S)
             changed = await self.ring.wait_change_after(
-                self._last_dispatch_t, self.cfg.app_response_timeout_s, client_t=self._last_dispatch_client_t
+                self._last_dispatch_t, wait, client_t=self._last_dispatch_client_t
             )
             moved = self._moved_since_mutation(self._last_posted_client_t)
             if changed is None and not moved and self._last_mutating_cmd is not None:

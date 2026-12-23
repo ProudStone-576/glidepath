@@ -280,6 +280,12 @@ class Session:
         # (audio/early.py); one per recording, handed to listen() at the end.
         # It only transcribes: nothing is planned or run before the release.
         self.early = None
+        # Hands-free (capability voice.handsfree) there is no release, only
+        # the silence the client waits for: what the recording has already
+        # begun by then (act_early), the text of an "open" or a stop.
+        self.opened_early = None
+        self.stopped_early = False
+        self.acting_early = None
         self.warming = None  # the chosen provider getting ready (warm_provider)
         self.display = 0
         self.live = None
@@ -560,10 +566,45 @@ class Session:
             try:
                 if not early_enabled(self.cfg):
                     return
-                self.early = EarlyTranscriber(make_stt(self.cfg.stt, self.cfg), 24000)
+                early = EarlyTranscriber(make_stt(self.cfg.stt, self.cfg), 24000)
+                if "voice.handsfree" in self.capabilities:
+                    early.on_start = lambda: self._begin_early(early)
+                self.early = early
             except Exception:
                 return  # a bad setting or STT: transcribe at release as before
         self.early.feed(payload, self.audio)
+
+    def _begin_early(self, early):
+        self.acting_early = asyncio.create_task(self.act_early(early))
+
+    async def act_early(self, early):
+        """Hands-free: what can begin while the client still waits for silence
+        to end the request: "stop" while something runs, and opening an app or
+        folder by name. Opening is safe to begin on half a sentence: it changes nothing
+        the user has, and "open Notepad" said again as part of a longer
+        request only brings the same window forward. Everything else, links
+        included, waits for the whole request (listen)."""
+        text = clean_transcript(await early.peek() or "")
+        if not text or early is not self.early or self.live is not None or self.guard_tripped():
+            return
+        began = None
+        if is_stop(text):
+            if not self.turn_busy():
+                return
+            began = "stop"
+            await self.stop()  # drops the recording too: "stop" is dealt with
+            self.stopped_early = True
+        elif not self.turn_busy() and instant.opens_app(text):
+            began = "open"
+            self.opened_early = text
+            try:
+                await self.start(text, user=True)
+            except Exception as exc:  # said again at the end of the recording, with its reason
+                self.opened_early = None
+                log(f"early open: {type(exc).__name__}: {exc}")
+                return
+        if began and self.telemetry:
+            self.telemetry.event("acted_early", what=began)
 
     async def listen(self, pcm, early=None):
         try:
@@ -604,6 +645,14 @@ class Session:
                     "Say all of it again, or type it.",
                 )
                 return
+            opened, self.opened_early = self.opened_early, None
+            if opened is not None:
+                if opened == text:
+                    return  # it runs already
+                # They went on ("open Notepad" ... "and type hello"): the whole
+                # request follows what it began with.
+                if self.job is not None:
+                    await asyncio.wait({self.job})
             if not self.guard_tripped():
                 await self.start(text, user=True)  # spoken by the user
         except MissingSTTKey as exc:
@@ -687,6 +736,10 @@ class Session:
                 if self.transcription and not self.transcription.done():
                     self.drop_audio()  # never prepend it to the next utterance
                     await self.emit("error", code="audio_busy", message="Still transcribing, try again")
+                    return
+                stopped, self.stopped_early = self.stopped_early, False
+                if stopped and not heard_speech(bytes(self.audio), 24000):
+                    self.drop_audio()  # all they said was "stop"
                     return
                 if not self.audio:
                     await self.emit("error", code="audio_empty", message="No audio: hold the talk keys")
@@ -1187,6 +1240,7 @@ class Session:
         "open_scheme_refused": "only HTTP, HTTPS and mailto drafts are supported",
         "open_invalid_url": "check the link or mail address",
         "open_not_found": "no app or folder by that name",
+        "not_in_front": "its window did not come to the front",
         "off_target_app": "this session only acts in its target app",
         "stale_target": "the screen changed; try again",
         "mode_unavailable": "that mode is not available",
