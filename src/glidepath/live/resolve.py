@@ -164,6 +164,12 @@ def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) ->
     return min(s, 1.0)
 
 
+def named_share(target_words: list[str], c: dict) -> float:
+    """How much of the element's own name the description says, 0 to 1."""
+    name = next((words(str(c[k])) for k in ("title", "label", "placeholder") if c.get(k)), [])
+    return sum(w in target_words for w in name) / len(name) if name else 0.0
+
+
 def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tuple[dict, float] | None:
     """Best AX candidate for a description, with ordinals ("second result")."""
     toks = words(target)
@@ -182,8 +188,13 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
         return None
     if ordinal is None:
         # Equal matches: what sits in an open menu, popover, sheet or dialog
-        # wins (it is on top; the one behind may be covered), then the higher.
-        s, c = max(scored, key=lambda sc: (sc[0], bool(sc[1].get("layer")), -sc[1].get("y", 0)))
+        # wins (it is on top; the one behind may be covered), then the name
+        # that says little else ("Search" before the browser's "Address and
+        # search bar"), then the higher.
+        s, c = max(
+            scored,
+            key=lambda sc: (sc[0], bool(sc[1].get("layer")), named_share(content, sc[1]), -sc[1].get("y", 0)),
+        )
         return c, s
     # Ordinals: among good matches, keep the most common role (rows of
     # results rather than the heading that also says "results"), then count

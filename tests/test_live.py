@@ -85,6 +85,17 @@ def test_match_ax_knows_the_role_names_of_the_windows_and_linux_clients():
     assert get("send button") is None
 
 
+def test_match_ax_prefers_the_name_that_says_little_else():
+    # "search field" on a video page typed into the browser's address bar, only
+    # because that is higher up (benchmarks/suite100 voice-08).
+    screen = [
+        dict(role="field", title="Address and search bar", id="address", x=200, y=40, w=600, h=24),
+        dict(role="field", title="Search", id="page", x=300, y=200, w=300, h=24),
+    ]
+    assert match_ax("search field", screen)[0]["id"] == "page"
+    assert match_ax("address bar", screen)[0]["id"] == "address"
+
+
 def test_voiced_and_resample():
     assert voiced(tone(0.04)) and not voiced(silence(0.04))
     out = resample_pcm16(tone(0.1), 24000, 16000)
