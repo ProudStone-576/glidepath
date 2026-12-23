@@ -210,13 +210,65 @@ fn typed(text: String) -> Result<String, String> {
     }
 }
 
+/// The other names the brain accepts for a key (`ALIASES` in act/keys.py) and
+/// sends on unchanged. "backspace" and "delete" stay as they are: what
+/// "delete" means differs between Windows and the rest, so the OS crate says.
+const KEY_ALIASES: &[(&str, &str)] = &[
+    ("command", "cmd"),
+    ("meta", "cmd"),
+    ("super", "cmd"),
+    ("⌘", "cmd"),
+    ("rightwin", "rightcmd"),
+    ("opt", "option"),
+    ("⌥", "option"),
+    ("rightalt", "rightoption"),
+    ("ctl", "control"),
+    ("⌃", "control"),
+    ("rightctrl", "rightcontrol"),
+    ("⇧", "shift"),
+    ("ret", "return"),
+    ("↩", "return"),
+    ("bksp", "backspace"),
+    ("del", "forwarddelete"),
+    ("pgup", "pageup"),
+    ("page_up", "pageup"),
+    ("pgdn", "pagedown"),
+    ("page_down", "pagedown"),
+    ("arrowleft", "left"),
+    ("arrowright", "right"),
+    ("arrowup", "up"),
+    ("arrowdown", "down"),
+    ("spacebar", "space"),
+    ("minus", "-"),
+    ("equal", "="),
+    ("equals", "="),
+    ("comma", ","),
+    ("period", "."),
+    ("slash", "/"),
+    ("backslash", "\\"),
+    ("semicolon", ";"),
+    ("quote", "'"),
+    ("backtick", "`"),
+    ("grave", "`"),
+    ("plus", "+"),
+];
+
+/// A key by the name the OS crates know it by.
+fn key_name(key: &str) -> String {
+    let k = key.to_ascii_lowercase();
+    match KEY_ALIASES.iter().find(|(alias, _)| *alias == k) {
+        Some((_, name)) => (*name).into(),
+        None => k,
+    }
+}
+
 /// `cmd+shift+t`, `ctrl + t`, `cmd++` (cmd and "+").
 fn combo(rest: &str) -> Result<Vec<String>, String> {
     if !rest.contains('+') {
-        return Ok(vec![tokens(rest).next().ok_or("missing key")?.to_ascii_lowercase()]);
+        return Ok(vec![key_name(tokens(rest).next().ok_or("missing key")?)]);
     }
-    let text = rest.split_whitespace().collect::<String>().to_ascii_lowercase();
-    let mut keys: Vec<String> = text.split('+').map(String::from).collect();
+    let text = rest.split_whitespace().collect::<String>();
+    let mut keys: Vec<String> = text.split('+').map(key_name).collect();
     if text.ends_with("++") {
         keys.truncate(keys.len() - 2);
         keys.push("+".into());
@@ -308,7 +360,7 @@ pub fn parse(line: &str) -> Result<Line, String> {
         },
         "press" => Line::Press { keys: combo(rest)? },
         "hold" | "release" => {
-            let mut key = toks.next().ok_or("missing key")?.to_ascii_lowercase();
+            let mut key = key_name(toks.next().ok_or("missing key")?);
             if key == "mouse" {
                 // hold mouse [left|right|middle] / release mouse [...]: a button, left by default.
                 let button = toks
@@ -412,6 +464,23 @@ mod tests {
         );
         assert_eq!(parse("drag 1 2 3 4").unwrap().point(), Some((1, 2)));
         assert_eq!(parse("hold Control").unwrap(), Line::Hold { key: "control".into() });
+        assert_eq!(
+            parse("hold rightCtrl").unwrap(),
+            Line::Hold {
+                key: "rightcontrol".into()
+            }
+        );
+        for (line, keys) in [
+            ("press del", vec!["forwarddelete"]),
+            ("press shift+PgDn", vec!["shift", "pagedown"]),
+            ("press command+plus", vec!["cmd", "+"]),
+            // The OS crate decides what these two are.
+            ("press delete", vec!["delete"]),
+            ("press backspace", vec!["backspace"]),
+        ] {
+            let keys = keys.into_iter().map(String::from).collect();
+            assert_eq!(parse(line).unwrap(), Line::Press { keys }, "{line}");
+        }
         assert_eq!(
             parse("hold mouse").unwrap(),
             Line::Hold {

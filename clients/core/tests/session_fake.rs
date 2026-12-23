@@ -1996,6 +1996,52 @@ fn an_approved_line_runs_only_in_the_window_it_was_approved_in() {
     assert_eq!(h.posted.borrow().len(), posted, "nothing posted in another window");
 }
 
+#[test]
+fn a_window_the_user_brings_forward_is_reported_without_a_command() {
+    // Found on a real desktop: the next approval was bound to the window that
+    // had been in front after the last command, and refused.
+    let (client_end, brain_end) = mem_pair();
+    let (backends, h) = fakes::backends(None);
+    *h.foreground.borrow_mut() = Some(TargetBinding { pid: 10, start_time: 1 });
+    let mut cfg = ClientConfig::new("glidepath-test/0.1");
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "glidepath/0.2"}));
+    let mut c = Client::new(cfg, client_end, backends);
+    c.start(Duration::from_secs(1)).unwrap();
+    brain.expect("session.create");
+    // Frames for a while, as the host sends them; every front reported.
+    let fronts = |c: &mut Client<MemTransport>, brain: &mut Brain| {
+        let end = Instant::now() + Duration::from_millis(900);
+        while Instant::now() < end {
+            c.capture_once().unwrap();
+            c.pump(Duration::from_millis(20)).unwrap();
+        }
+        let mut seen = Vec::new();
+        while let Some(m) = brain.0.recv(Duration::ZERO).unwrap() {
+            if let Incoming::Text(t) = m {
+                let v: Value = serde_json::from_str(&t).unwrap();
+                if v["type"] == "client.state" {
+                    seen.push(v["data"]["front"].as_str().map(str::to_string));
+                }
+            }
+        }
+        seen
+    };
+    brain.say("computer.commands", json!({ "cmds": [cmd("c1", "press return")] }));
+    let first = fronts(&mut c, &mut brain);
+    let old = first.last().expect("a report after the command").clone();
+    assert!(old.is_some());
+    assert_eq!(fronts(&mut c, &mut brain), [], "the same window: nothing to report");
+
+    *h.foreground.borrow_mut() = Some(TargetBinding { pid: 11, start_time: 1 });
+    let after = fronts(&mut c, &mut brain);
+    assert!(!after.is_empty(), "the brain must hear of the new window");
+    assert!(after.iter().all(|f| f.is_some() && *f != old), "{after:?}");
+    assert_eq!(fronts(&mut c, &mut brain), [], "and only once it changed");
+}
+
 /// A whole-screen session with an overlay: what it was told to show is in the
 /// returned list. `window`: the app's window, on top of the desktop.
 type Shown = Rc<RefCell<Vec<Change>>>;

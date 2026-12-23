@@ -34,7 +34,6 @@ pub const WHEEL_DELTA: i64 = 120;
 pub const MODIFIER_VKS: [u16; 8] = [0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C];
 
 const NAMED: &[(&str, u16)] = &[
-    ("delete", 0x08),
     ("backspace", 0x08),
     ("tab", 0x09),
     ("return", 0x0D),
@@ -52,6 +51,8 @@ const NAMED: &[(&str, u16)] = &[
     ("right", 0x27),
     ("down", 0x28),
     ("forwarddelete", 0x2E),
+    // The key named Delete, as the brain reads it on Windows (act/keys.py).
+    ("delete", 0x2E),
     ("help", 0x2F),
     ("cmd", 0x5B),
     ("win", 0x5B),
@@ -79,6 +80,7 @@ const EXTENDED: &[&str] = &[
     "right",
     "down",
     "forwarddelete",
+    "delete",
     "cmd",
     "win",
     "rightcmd",
@@ -658,6 +660,10 @@ mod tests {
     fn named_letters_function_and_layout_keys() {
         assert_eq!(virtual_key("return").unwrap(), Vk::Code(0x0D));
         assert_eq!(virtual_key("cmd").unwrap(), Vk::Code(0x5B));
+        // Not the macOS "delete": that took Explorer up a folder instead of
+        // deleting the file the user had said yes to.
+        assert_eq!(virtual_key("delete").unwrap(), Vk::Code(0x2E));
+        assert_eq!(virtual_key("backspace").unwrap(), Vk::Code(0x08));
         assert_eq!(virtual_key("a").unwrap(), Vk::Code(0x41));
         assert_eq!(virtual_key("7").unwrap(), Vk::Code(0x37));
         assert_eq!(virtual_key("F12").unwrap(), Vk::Code(0x7B));

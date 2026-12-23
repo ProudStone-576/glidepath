@@ -226,6 +226,8 @@ pub struct Client<T: Transport> {
     input_seq: u32,
     /// When commands last ran, and how many state reports went out since.
     state_due: Option<(Instant, usize)>,
+    /// The window in front as last reported.
+    front_told: Option<String>,
     /// The id of the last command this client ran.
     last_cmd: Option<String>,
     focus_seen: Option<FocusSeen>,
@@ -304,6 +306,7 @@ impl<T: Transport> Client<T> {
             follow_up: None,
             input_seq: 0,
             state_due: Some((Instant::now(), 0)),
+            front_told: None,
             last_cmd: None,
             focus_seen: None,
             front_name: None,
@@ -588,6 +591,15 @@ impl<T: Transport> Client<T> {
         }
         self.follow_windows(&windows)?;
         self.table_for_frame(seq, plan.region, size, &windows)?;
+        // The user may have changed windows since the last command. The brain
+        // binds a yes to the window it was told is in front, so it must know.
+        if self.state_due.is_none()
+            && matches!(self.cfg.scope, CaptureScope::FullScreen { .. })
+            && self.front_token() != self.front_told
+        {
+            self.state_due = Some((Instant::now(), 0));
+            self.focus_seen = None;
+        }
         self.report_state()?;
         Ok(true)
     }
@@ -1808,12 +1820,14 @@ impl<T: Transport> Client<T> {
             (Some((x, y)), Some((_, m))) => m.to_frame(x, y),
             _ => Point { x: 0.0, y: 0.0 },
         };
+        let front = self.front_token();
+        self.front_told.clone_from(&front);
         let state = ClientState {
             held: self.b.input.held(),
             frontmost_app: self.frontmost_app(),
             pointer,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
-            front: self.front_token(),
+            front,
             ax_focus,
         };
         self.send(ev::CLIENT_STATE, &state)
