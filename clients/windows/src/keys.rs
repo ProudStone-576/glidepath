@@ -436,6 +436,43 @@ pub fn drive(
     Ok(())
 }
 
+/// Between two steps of the pointer on its way.
+pub const GLIDE_STEP_MS: u64 = 8;
+/// A trip never takes longer than this, however far and slow.
+const GLIDE_LONGEST: f64 = 1.2;
+/// Closer than this the pointer just goes there.
+const GLIDE_LEAST_PX: f64 = 12.0;
+/// The pointer this far from where it was put: the user has the mouse.
+pub const HAND_ON_MOUSE_PX: f64 = 24.0;
+
+/// How long the pointer travels at `speed` pixels per second; None: it goes
+/// there at once.
+pub fn glide_seconds(from: (f64, f64), to: (f64, f64), speed: Option<f64>) -> Option<f64> {
+    let distance = (to.0 - from.0).hypot(to.1 - from.1);
+    let speed = speed.filter(|s| s.is_finite() && *s > 0.0)?;
+    (distance >= GLIDE_LEAST_PX).then(|| (distance / speed).min(GLIDE_LONGEST))
+}
+
+/// Move the pointer from one point to another, easing in and out. `clock`:
+/// seconds since the start, so a slow machine takes fewer steps, not more
+/// time. `step` puts the pointer somewhere, waits and says whether to go on.
+pub fn glide(
+    from: (f64, f64),
+    to: (f64, f64),
+    seconds: f64,
+    clock: &mut dyn FnMut() -> f64,
+    step: &mut dyn FnMut((f64, f64)) -> Result<(), String>,
+) -> Result<(), String> {
+    loop {
+        let t = clock() / seconds;
+        if t >= 1.0 {
+            return step(to);
+        }
+        let eased = t * t * (3.0 - 2.0 * t);
+        step((from.0 + (to.0 - from.0) * eased, from.1 + (to.1 - from.1) * eased))?;
+    }
+}
+
 /// Records that let go of everything in `held`.
 pub fn release_records(held: &Held, screen: VirtualScreen, layout: &dyn Fn(char) -> Option<i16>) -> Vec<Record> {
     records_each(&held.release_events(), screen, layout)
@@ -848,6 +885,57 @@ mod tests {
                 PlannedEvent::Sleep { ms: 5 },
             ]
         );
+    }
+
+    #[test]
+    fn the_pointer_glides_there_in_time_and_stops_when_told() {
+        assert_eq!(
+            glide_seconds((0.0, 0.0), (900.0, 0.0), None),
+            None,
+            "at once by default"
+        );
+        assert_eq!(
+            glide_seconds((0.0, 0.0), (5.0, 5.0), Some(800.0)),
+            None,
+            "already there"
+        );
+        assert_eq!(glide_seconds((0.0, 0.0), (400.0, 300.0), Some(1000.0)), Some(0.5));
+        assert_eq!(
+            glide_seconds((0.0, 0.0), (9000.0, 0.0), Some(800.0)),
+            Some(GLIDE_LONGEST)
+        );
+        for bad in [0.0, -5.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(glide_seconds((0.0, 0.0), (900.0, 0.0), Some(bad)), None, "{bad}");
+        }
+        let mut now = -0.1;
+        let mut path = Vec::new();
+        glide(
+            (100.0, 100.0),
+            (300.0, 0.0),
+            0.5,
+            &mut || {
+                now += 0.1;
+                now
+            },
+            &mut |p| {
+                path.push(p);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!((path[0], *path.last().unwrap()), ((100.0, 100.0), (300.0, 0.0)));
+        assert!(
+            path.windows(2).all(|p| p[0].0 <= p[1].0 && p[0].1 >= p[1].1),
+            "{path:?}"
+        );
+        assert!((5..=7).contains(&path.len()), "{path:?}");
+        // The user's hand on the mouse ends it there.
+        let mut steps = 0;
+        let r = glide((0.0, 0.0), (900.0, 0.0), 0.5, &mut || 0.2, &mut |_| {
+            steps += 1;
+            if steps == 3 { Err("interrupted".into()) } else { Ok(()) }
+        });
+        assert_eq!((r, steps), (Err("interrupted".to_string()), 3));
     }
 
     #[test]

@@ -189,6 +189,7 @@ impl Accessibility for FakeAccessibility {
                 role: n.role.clone(),
                 name: n.title.clone().unwrap_or_default(),
                 rect: r,
+                secure: n.secure,
             };
             out.push((n.owner.map_or(0, |o| o.pid), part));
             for c in n.children.iter().rev() {
@@ -219,6 +220,10 @@ pub struct FakeInput {
     /// Every release, with what it let go of.
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
     pub fail_after: Rc<RefCell<Option<usize>>>,
+    /// Where the pointer was brought first, with how many events were posted
+    /// by then; and the reason the next trip is cut short.
+    pub approached: Rc<RefCell<Vec<(f64, f64, usize)>>>,
+    pub approach_error: Rc<RefCell<Option<String>>>,
 }
 
 impl Input for FakeInput {
@@ -249,6 +254,11 @@ impl Input for FakeInput {
         } else {
             "hid-events"
         })
+    }
+    fn approach(&mut self, x: f64, y: f64, _target: Option<TargetBinding>) -> Result<(), String> {
+        let posted = self.posted.borrow().len();
+        self.approached.borrow_mut().push((x, y, posted));
+        self.approach_error.borrow_mut().take().map_or(Ok(()), Err)
     }
     /// Opens at once and is ready, except an app whose name starts with
     /// "slow" (started, never ready within the limit).
@@ -312,6 +322,8 @@ pub struct FakeHandles {
     pub held: Rc<RefCell<Held>>,
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
     pub fail_after: Rc<RefCell<Option<usize>>>,
+    pub approached: Rc<RefCell<Vec<(f64, f64, usize)>>>,
+    pub approach_error: Rc<RefCell<Option<String>>>,
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
 }
 
@@ -348,6 +360,8 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         held: input.held.clone(),
         released: input.released.clone(),
         fail_after: input.fail_after.clone(),
+        approached: input.approached.clone(),
+        approach_error: input.approach_error.clone(),
         alive: probe.alive.clone(),
     };
     (

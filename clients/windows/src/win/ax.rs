@@ -314,6 +314,8 @@ impl Uia {
                         (r.right - r.left) as f64,
                         (r.bottom - r.top) as f64,
                     ],
+                    // Unknown counts as secret, as in the tree.
+                    secure: e.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(true),
                 });
                 match walker.GetParentElement(&e) {
                     Ok(p) if p.CurrentProcessId().ok() == Some(pid as i32) => e = p,

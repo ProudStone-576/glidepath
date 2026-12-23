@@ -14,10 +14,12 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::backend::{AxAction, Backends};
+use crate::draw::{self, Board, Change, Scene, Touched};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, AxNode, CaptureScope, FrameGuard, TargetBinding};
+use crate::protocol::brain::{DrawBy, DrawEvent, DrawKind};
 use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
 use crate::transport::{Incoming, Transport};
@@ -78,6 +80,9 @@ pub type FocusEvents = Box<dyn FnMut() -> Option<u64>>;
 pub type WindowEvents = Box<dyn FnMut() -> Option<u64>>;
 pub type Confirmation = Box<dyn FnMut(&ConfirmRequest) -> bool>;
 pub type StepObserver = Box<dyn FnMut(&str, Option<(f64, f64)>)>;
+/// Shows drawings on the user's screen (an overlay that takes no input and
+/// stays out of the captured frames).
+pub type Drawer = Box<dyn FnMut(&Change)>;
 /// Live mode's agent voice: PCM16, 24 kHz, mono, as it streams in.
 pub type VoiceSink = Box<dyn FnMut(&[u8])>;
 
@@ -108,15 +113,27 @@ const WINDOW_FRAME_GAP: Duration = Duration::from_millis(150);
 /// A focus read while it settles: what, unchanged since when, read when.
 type FocusSeen = (Option<(String, String, Option<bool>)>, Instant, Instant);
 const TABLE_LIMIT: Duration = Duration::from_millis(2500);
+/// A list of password fields older than this is read again before drawing.
+const SECURE_REFRESH: Duration = Duration::from_millis(2500);
 
 /// A background element-table read in flight: what it was asked for.
 struct PendingTable {
     seq: u32,
     target: TargetBinding,
+    region: [f64; 4],
     size: [u32; 2],
     /// The app's window rects when it was asked: moved windows make it stale.
     rects: Vec<[f64; 4]>,
     asked: Instant,
+}
+
+/// Where one app's password fields are (global points): the app, its window
+/// rects then, when they were read, and the fields.
+struct SecureFields {
+    target: TargetBinding,
+    windows: Vec<[f64; 4]>,
+    at: Instant,
+    fields: Vec<[f64; 4]>,
 }
 
 /// A web or mail link, not an app name (`open "https://..."`).
@@ -198,6 +215,12 @@ pub struct Client<T: Transport> {
     window_mark: Option<(Option<u64>, Instant)>,
     pub confirmation: Option<Confirmation>,
     pub observer: Option<StepObserver>,
+    /// Shows drawings. Some offers the `draw` capability; without one draw
+    /// lines are acknowledged and nothing is shown.
+    pub drawer: Option<Drawer>,
+    board: Board,
+    secure: Option<SecureFields>,
+    text_scale: f64,
     /// Plays Live mode's agent voice; without one the audio is dropped.
     pub voice: Option<VoiceSink>,
     /// Local-only notes (never sent to the brain or a model).
@@ -245,6 +268,10 @@ impl<T: Transport> Client<T> {
             window_mark: None,
             confirmation: None,
             observer: None,
+            drawer: None,
+            board: Board::default(),
+            secure: None,
+            text_scale: 1.0,
             voice: None,
             log: Vec::new(),
             said: Vec::new(),
@@ -293,6 +320,9 @@ impl<T: Transport> Client<T> {
         }
         if self.cfg.routines.is_some() {
             capabilities.push("routines".to_string());
+        }
+        if self.drawer.is_some() {
+            capabilities.push("draw".to_string());
         }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
@@ -468,6 +498,7 @@ impl<T: Transport> Client<T> {
             self.frames.pop_front();
             self.frame_windows.pop_front();
         }
+        self.follow_windows(&windows)?;
         self.table_for_frame(seq, plan.region, size, &windows)?;
         self.report_state()?;
         Ok(true)
@@ -540,6 +571,7 @@ impl<T: Transport> Client<T> {
         self.pending = Some(PendingTable {
             seq,
             target,
+            region,
             size,
             rects,
             asked: Instant::now(),
@@ -562,6 +594,7 @@ impl<T: Transport> Client<T> {
             }
             match result {
                 Ok(tree) => {
+                    self.note_secure(p.target, p.region, p.size, &tree, p.rects.clone());
                     self.send_tree(p.target, p.seq, p.size, &tree)?;
                     self.table_basis = Some((p.target, p.rects, Instant::now()));
                 }
@@ -573,6 +606,8 @@ impl<T: Transport> Client<T> {
 
     fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
         let tree = self.b.ax.tree(target, region, size)?;
+        let rects = rects_of(&self.b.capture.windows(), target);
+        self.note_secure(target, region, size, &tree, rects);
         self.send_tree(target, seq, size, &tree)
     }
 
@@ -797,6 +832,7 @@ impl<T: Transport> Client<T> {
         let seq = c.frame_seq.or(c.seq);
         let (_, map) = self.frames.iter().rev().find(|(s, _)| seq.is_none_or(|n| *s == n))?;
         let (x, y) = match lines::parse(&c.line).ok()? {
+            Line::Draw => return None, // the overlay has the drawing's own place
             Line::Move { x, y } | Line::Click { x, y, .. } | Line::Double { x, y } | Line::Scroll { x, y, .. } => {
                 (x, y)
             }
@@ -820,6 +856,9 @@ impl<T: Transport> Client<T> {
             return Err("bad_command: stopped by the user".into());
         }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
+        if line == Line::Draw && self.drawer.is_some() {
+            return self.draw(c);
+        }
         if !line.posts_input() {
             return Ok(json!({ "via": "noop" }));
         }
@@ -860,6 +899,10 @@ impl<T: Transport> Client<T> {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
         }
+        if let Some((x, y)) = line.point() {
+            let (gx, gy) = mapping.to_global(x, y)?;
+            self.approach(gx, gy, target)?;
+        }
         if self.cfg.mode == Mode::Drive && target.is_none() {
             self.check_point(&line, &mapping, seq)?;
         }
@@ -878,6 +921,208 @@ impl<T: Transport> Client<T> {
                 Err(e)
             }
         }
+    }
+
+    /// A draw line: worked out from the frame it was planned on, kept off
+    /// password fields, then shown. It posts nothing, so it runs in every
+    /// mode, Guide and dry-run included.
+    fn draw(&mut self, c: &WireCommand) -> Result<Value, String> {
+        let seq = c.frame_seq.or(c.seq);
+        let frame = self.frames.iter().rev().find(|(s, _)| seq.is_none_or(|n| *s == n));
+        let (seq, map) = *frame.ok_or("no_frame_mapping")?;
+        let elements = match &c.element {
+            Some(r) => {
+                let (_, target, table) = self
+                    .tables
+                    .iter()
+                    .find(|(id, _, _)| *id == r.table)
+                    .ok_or("stale_target")?;
+                if self.binding().is_some_and(|b| b != *target) {
+                    return Err("off_target_app".into());
+                }
+                table.clone()
+            }
+            None => Vec::new(),
+        };
+        let table = c.element.as_ref().map_or("", |r| r.table.as_str());
+        let cmd = draw::parse(&c.line, map.frame, table, &elements)?;
+        let now = Instant::now();
+        let changes = match self.board.erase(&cmd, &map, now) {
+            Some(changes) => changes,
+            None => {
+                let windows = self.b.capture.windows();
+                let then = self.frame_windows.iter().find(|(s, _, _)| *s == seq);
+                let scene = Scene {
+                    map,
+                    then: then.map_or(&[], |(_, _, w)| w),
+                    now: &windows,
+                    skip: &self.cfg.skip_pids,
+                    text_scale: self.text_scale,
+                };
+                // An answer without a place may take any free corner.
+                let corners = if draw::floats(&cmd) { 4 } else { 1 };
+                let drafts: Vec<_> = (0..corners)
+                    .map(|corner| self.board.draft(&cmd, &scene, corner, now))
+                    .collect::<Result<_, _>>()?;
+                let free = drafts
+                    .into_iter()
+                    .find(|d| !self.over_secure_field(d, &windows))
+                    .ok_or(draw::SECURE_FIELD)?;
+                self.board.add(free, now)?
+            }
+        };
+        self.show(&changes);
+        Ok(json!({ "via": "overlay" }))
+    }
+
+    fn show(&mut self, changes: &[Change]) {
+        if let Some(drawer) = self.drawer.as_mut() {
+            changes.iter().for_each(drawer);
+        }
+    }
+
+    /// Where the password fields of an app are, from a tree just read. Only
+    /// their frames are kept: no name, no value.
+    fn note_secure(
+        &mut self,
+        target: TargetBinding,
+        region: [f64; 4],
+        size: [u32; 2],
+        tree: &[AxNode],
+        windows: Vec<[f64; 4]>,
+    ) {
+        if self.drawer.is_none() {
+            return;
+        }
+        fn walk(n: &AxNode, out: &mut Vec<[i64; 4]>) {
+            if n.secure {
+                out.push(n.rect);
+            }
+            n.children.iter().for_each(|c| walk(c, out));
+        }
+        let mut found = Vec::new();
+        tree.iter().for_each(|n| walk(n, &mut found));
+        let (sx, sy) = (region[2] / size[0] as f64, region[3] / size[1] as f64);
+        let fields = found
+            .iter()
+            .map(|r| {
+                [
+                    region[0] + r[0] as f64 * sx,
+                    region[1] + r[1] as f64 * sy,
+                    r[2] as f64 * sx,
+                    r[3] as f64 * sy,
+                ]
+            })
+            .collect();
+        self.secure = Some(SecureFields {
+            target,
+            windows,
+            at: Instant::now(),
+            fields,
+        });
+    }
+
+    /// Would this drawing touch a password field? The app's list from the
+    /// last element read when its windows have not moved since, else a new
+    /// read. A window of another app, or an app too slow to read whole, is
+    /// hit-tested across the drawing instead.
+    fn over_secure_field(&mut self, draft: &draw::Draft, windows: &[privacy::WindowInfo]) -> bool {
+        let areas: Vec<[f64; 4]> = draft.covers().collect();
+        let Some(target) = self.readable_app() else {
+            return self.secure_at(&areas);
+        };
+        if draft.on().is_some_and(|app| app != target) && self.secure_at(&areas) {
+            return true;
+        }
+        let rects = rects_of(windows, target);
+        let fresh = |s: &SecureFields| s.target == target && s.windows == rects && s.at.elapsed() < SECURE_REFRESH;
+        if !self.secure.as_ref().is_some_and(fresh) {
+            let Some((_, m)) = self.frames.back().copied() else {
+                return self.secure_at(&areas);
+            };
+            match self.b.ax.tree(target, m.region, m.frame) {
+                Ok(tree) => self.note_secure(target, m.region, m.frame, &tree, rects),
+                Err(e) => {
+                    self.log.push(format!("password fields: {e}; checked by hit test"));
+                    return self.secure_at(&areas);
+                }
+            }
+        }
+        let fields = self.secure.as_ref().map_or(&[][..], |s| &s.fields);
+        let touches = |f: &[f64; 4]| areas.iter().any(|a| privacy::intersect(*f, *a).is_some());
+        fields.iter().any(touches)
+    }
+
+    /// Hit tests at the middle and near the corners of each area.
+    fn secure_at(&mut self, areas: &[[f64; 4]]) -> bool {
+        const SPOTS: [(f64, f64); 5] = [(0.5, 0.5), (0.1, 0.1), (0.9, 0.1), (0.1, 0.9), (0.9, 0.9)];
+        let spots = areas
+            .iter()
+            .flat_map(|[x, y, w, h]| SPOTS.map(|(fx, fy)| (x + w * fx, y + h * fy)));
+        for (x, y) in spots {
+            let hit = self.b.ax.hit_chain(x, y);
+            if hit.is_some_and(|(_, chain)| chain.iter().any(|p| p.secure)) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Global points per text point: the screen's scale times the user's
+    /// text size for what is written on it.
+    pub fn set_text_scale(&mut self, scale: f64) {
+        self.text_scale = scale;
+    }
+
+    /// Drive with a pointer speed: bring the pointer there first, so that the
+    /// last checks see the screen as it is when the click lands.
+    fn approach(&mut self, x: f64, y: f64, target: Option<TargetBinding>) -> Result<(), String> {
+        if self.cfg.mode != Mode::Drive {
+            return Ok(());
+        }
+        self.b.input.approach(x, y, target).inspect_err(|_| {
+            self.release_input();
+        })
+    }
+
+    /// Drawings go with the window they sit on, and off with one that closed
+    /// or changed size. The brain hears about both.
+    fn follow_windows(&mut self, windows: &[privacy::WindowInfo]) -> Result<(), String> {
+        if self.board.is_empty() {
+            return Ok(());
+        }
+        let (changes, shifted, lost) = self.board.follow(windows, Instant::now());
+        self.show(&changes);
+        self.draw_event(DrawKind::Moved, shifted, DrawBy::Client)?;
+        self.draw_event(DrawKind::Dismissed, lost, DrawBy::Client)
+    }
+
+    fn draw_event(&mut self, kind: DrawKind, what: Touched, by: DrawBy) -> Result<(), String> {
+        if what.count == 0 {
+            return Ok(());
+        }
+        let event = DrawEvent {
+            kind,
+            ids: (!what.ids.is_empty()).then_some(what.ids),
+            by: Some(by),
+        };
+        self.send(ev::DRAW_EVENT, &event)
+    }
+
+    /// The user pressed Esc: every drawing goes, and the brain is told so it
+    /// does not draw them again.
+    fn wipe_drawings(&mut self) -> Result<(), String> {
+        self.board.expire(Instant::now());
+        let Some((change, what)) = self.board.clear() else {
+            return Ok(());
+        };
+        self.show(&[change]);
+        self.draw_event(DrawKind::Cleared, what, DrawBy::User)
+    }
+
+    /// How fast the pointer travels in Drive (points per second); None: at once.
+    pub fn set_pointer_speed(&mut self, points_per_s: Option<f64>) {
+        self.b.input.set_pointer_speed(points_per_s);
     }
 
     /// `client.state.front`: the window in front as an opaque token.
@@ -1046,6 +1291,7 @@ impl<T: Transport> Client<T> {
         let want = [left, top, el.w as f64 * sx, el.h as f64 * sy];
         let slack = 2.0f64.max(2.0 * sx.max(sy));
         let same_place = |r: [f64; 4]| (0..4).all(|i| (r[i] - want[i]).abs() <= slack);
+        self.approach(gx, gy, None)?;
         match self.b.ax.hit_chain(gx, gy) {
             Some((pid, chain)) if pid == target.pid => {
                 if !chain
@@ -1230,6 +1476,9 @@ impl<T: Transport> Client<T> {
     /// guide mode (the user keeps working elsewhere there). Esc twice applies
     /// in every mode. Both let go of whatever the agent holds.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
+        if e.tag != safety::EVENT_TAG && e.kind == (safety::UserEventKind::KeyDown { escape: true }) {
+            self.wipe_drawings()?;
+        }
         let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
         let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
         let d = self.arbiter.observe(e, busy);

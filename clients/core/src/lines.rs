@@ -15,11 +15,11 @@
 //! `type hello` arrive like that and must mean here what the brain checked.
 //! Element lines always arrive in the form above.
 //!
-//! TODO(draw): drawing on screen (box, circle, arrow, step, label, card, pen,
-//! marker, erase, clear, answer; `x-draw` in protocol/glidepath-protocol.v1.json
-//! and docs/draw.md) is not implemented on Windows and Linux yet. These clients
-//! do not send the `draw` capability, so the brain sends them only `point` and
-//! the v1 ink lines; an overlay per display, the checks and `draw.event` come later.
+//! Drawing lines (box, circle, arrow, step, label, card, pen, marker, erase,
+//! clear, answer; `x-draw` in protocol/glidepath-protocol.v1.json) are parsed
+//! and placed by [`crate::draw`]. A client with an overlay (`Client::drawer`,
+//! the Windows app) sends the `draw` capability and shows them; one without
+//! (Linux so far) gets only `point` and the v1 ink lines, acknowledged as noop.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Button {
@@ -86,6 +86,8 @@ pub enum Line {
     Open {
         target: String,
     },
+    /// A drawing on the overlay (`crate::draw` reads the whole line): nothing is posted.
+    Draw,
     /// say, done, note, task, inspect, point: nothing is posted.
     NoInput {
         verb: String,
@@ -114,7 +116,7 @@ impl Line {
         }
     }
     pub fn posts_input(&self) -> bool {
-        !matches!(self, Line::NoInput { .. } | Line::Wait { .. })
+        !matches!(self, Line::NoInput { .. } | Line::Draw | Line::Wait { .. })
     }
 }
 
@@ -257,6 +259,9 @@ pub fn parse(line: &str) -> Result<Line, String> {
     let rest = rest.trim();
     if verb == "focus" || (matches!(verb, "press" | "click" | "type") && rest.starts_with('#')) {
         return element(verb, right, rest);
+    }
+    if crate::draw::is_draw_line(verb) {
+        return Ok(Line::Draw);
     }
     let quoted = rest.strip_prefix(':').unwrap_or(rest); // `type: "text"` is accepted too
     let mut toks = tokens(rest);

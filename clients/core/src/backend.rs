@@ -83,6 +83,8 @@ pub struct HitPart {
     pub role: String,
     pub name: String,
     pub rect: [f64; 4],
+    /// A password or other protected field.
+    pub secure: bool,
 }
 
 pub trait Accessibility {
@@ -166,6 +168,16 @@ pub trait Input {
     /// fire. Backends that hold a button override it.
     fn let_go(&mut self) -> Result<Vec<String>, String> {
         self.release_all()
+    }
+    /// How fast the pointer travels to where it acts, in points per second;
+    /// None (the default) puts it there at once. Backends without a pointer
+    /// of their own ignore it.
+    fn set_pointer_speed(&mut self, _points_per_s: Option<f64>) {}
+    /// Drive: bring the pointer to a point at that speed, before the last
+    /// checks and the post. Nothing is pressed; the user's own input or
+    /// hand on the mouse stops it with an error. At once: does nothing.
+    fn approach(&mut self, _x: f64, _y: f64, _target: Option<TargetBinding>) -> Result<(), String> {
+        Ok(())
     }
     /// `open "name"` outside dry-run: start an app by name, or open an http,
     /// https or mailto link the brain has checked. Returns `observed.via`.

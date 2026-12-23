@@ -1,12 +1,15 @@
 //! A whole client session against a scripted brain in memory, with the fake
 //! OS backends. Nothing on this machine is captured or touched.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use glidepath_client_core::backend::{AxAction, Focused};
+use glidepath_client_core::draw::Change;
 use glidepath_client_core::fakes::{self, FakeHandles};
 use glidepath_client_core::media;
-use glidepath_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
+use glidepath_client_core::privacy::{AxNode, CaptureScope, TargetBinding, WindowInfo};
 use glidepath_client_core::protocol::*;
 use glidepath_client_core::safety::{ConfirmPolicy, Decision, UserEvent, UserEventKind};
 use glidepath_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
@@ -72,6 +75,25 @@ impl Brain {
             }
         }
     }
+}
+
+/// Pump (and `step` before each time) until the client reports its state, so
+/// a busy machine that stalls for a moment changes nothing.
+fn next_state(c: &mut Client<MemTransport>, brain: &mut Brain, mut step: impl FnMut()) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        step();
+        c.pump(Duration::from_millis(10)).unwrap();
+        while let Some(m) = brain.0.recv(Duration::from_millis(1)).unwrap() {
+            if let Incoming::Text(t) = m
+                && let Ok(v) = serde_json::from_str::<Value>(&t)
+                && v["type"] == "client.state"
+            {
+                return v["data"].clone();
+            }
+        }
+    }
+    panic!("the client never reported its state");
 }
 
 fn session(mode: Mode, private: bool) -> (Client<MemTransport>, Brain, FakeHandles) {
@@ -968,21 +990,21 @@ fn a_focus_that_keeps_changing_is_reported_unsettled_then_again_later() {
         &mut c,
         json!([{"cmd_id": "c_000000000001", "line": "press tab", "frame_seq": 1, "mode": "dry-run"}]),
     );
-    let until = Instant::now() + Duration::from_millis(1100);
-    let mut n = 0;
-    while Instant::now() < until {
+    let (ran, mut n) = (Instant::now(), 0);
+    let unsettled = next_state(&mut c, &mut brain, || {
         n += 1;
         *h.focus.borrow_mut() = focus(APP.pid, "field", &format!("Field {n}"));
-        c.pump(Duration::from_millis(10)).unwrap();
         std::thread::sleep(Duration::from_millis(30));
-    }
-    let unsettled = brain.state();
+    });
+    assert!(
+        ran.elapsed() >= Duration::from_millis(900),
+        "only once it gave up waiting"
+    );
     assert!(
         unsettled["ax_focus"]["settled_ms"].as_u64().unwrap() < 200,
         "{unsettled}"
     );
-    pump_for(&mut c, 400);
-    let again = brain.state();
+    let again = next_state(&mut c, &mut brain, || {});
     assert!(again["ax_focus"].get("settled_ms").is_none(), "{again}");
 }
 
@@ -1803,4 +1825,243 @@ fn an_approved_line_runs_only_in_the_window_it_was_approved_in() {
         "{other:?}"
     );
     assert_eq!(h.posted.borrow().len(), posted, "nothing posted in another window");
+}
+
+/// A whole-screen session with an overlay: what it was told to show is in the
+/// returned list. `window`: the app's window, on top of the desktop.
+type Shown = Rc<RefCell<Vec<Change>>>;
+
+fn drawing_session(mode: Mode, tree: Vec<AxNode>) -> (Client<MemTransport>, Brain, FakeHandles, Shown) {
+    let (client_end, brain_end) = mem_pair();
+    let (backends, handles) = fakes::backends(None);
+    handles.popups.borrow_mut().push(window_at(100.0, 100.0));
+    *handles.foreground.borrow_mut() = Some(APP);
+    *handles.tree.borrow_mut() = tree;
+    let mut cfg = ClientConfig::new("glidepath-test/0.1");
+    cfg.mode = mode;
+    cfg.drive_consent = mode == Mode::Drive;
+    cfg.screen_elements = true;
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "glidepath/0.2"}));
+    let mut c = Client::new(cfg, client_end, backends);
+    let shown = Shown::default();
+    let sink = shown.clone();
+    c.drawer = Some(Box::new(move |change| sink.borrow_mut().push(change.clone())));
+    c.start(Duration::from_secs(1)).unwrap();
+    let create = brain.expect("session.create");
+    assert!(create["capabilities"].as_array().unwrap().contains(&json!("draw")));
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+    (c, brain, handles, shown)
+}
+
+fn window_at(x: f64, y: f64) -> WindowInfo {
+    WindowInfo {
+        owner: APP,
+        rect: [x, y, 800.0, 500.0],
+        on_screen: true,
+    }
+}
+
+fn draw_line(id: &str, line: &str, mode: Mode) -> Value {
+    json!({"cmd_id": id, "line": line, "frame_seq": 1, "mode": mode.as_str()})
+}
+
+fn errors(results: &[Value]) -> Vec<String> {
+    results
+        .iter()
+        .map(|r| r["error"].as_str().unwrap_or("").to_string())
+        .collect()
+}
+
+#[test]
+fn drawings_reach_the_overlay_in_every_mode_and_post_nothing() {
+    for mode in [Mode::Guide, Mode::DryRun, Mode::Drive] {
+        let (mut c, mut brain, h, shown) = drawing_session(mode, vec![button("Send", [300, 300, 80, 30], true)]);
+        let mut on_element = draw_line("c2", "circle #1 \"Press this\"", mode);
+        on_element["element"] = json!({"table": "t1", "n": 1});
+        let r = command(
+            &mut brain,
+            &mut c,
+            json!([
+                draw_line("c1", "box 200 200 100 50 \"Here\" @a keep", mode),
+                on_element,
+                draw_line("c3", "answer \"**Done**\"", mode),
+                draw_line("c4", "erase @a", mode),
+            ]),
+        );
+        assert_eq!(errors(&r), ["", "", "", ""], "{mode:?}");
+        assert!(r.iter().all(|r| r["observed"]["via"] == json!("overlay")), "{r:?}");
+        let shown = shown.borrow();
+        let shapes: Vec<String> = shown
+            .iter()
+            .map(|c| match c {
+                Change::Add(m) => m.shape.clone(),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(shapes, ["box", "circle", "answer", "Remove([1])"]);
+        assert!(h.posted.borrow().is_empty());
+        assert!(h.approached.borrow().is_empty(), "the pointer stays put");
+    }
+}
+
+#[test]
+fn a_client_without_an_overlay_acknowledges_the_old_ink_lines_and_shows_nothing() {
+    let (mut c, mut brain, _h) = drive_session();
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            cmd("c1", "circle 100 100 20"),
+            cmd("c2", "arrow 1 1 50 50"),
+            cmd("c3", "clear")
+        ]),
+    );
+    assert!(
+        r.iter()
+            .all(|r| r["ok"] == json!(true) && r["observed"]["via"] == json!("noop")),
+        "{r:?}"
+    );
+}
+
+#[test]
+fn nothing_is_drawn_over_a_password_field() {
+    let password = AxNode {
+        role: "field".into(),
+        secure: true,
+        enabled: true,
+        owner: Some(APP),
+        rect: [300, 300, 200, 30],
+        ..Default::default()
+    };
+    // Read with the app's elements, or hit-tested when the app is too slow to read.
+    for slow in [false, true] {
+        let (mut c, mut brain, h, shown) = drawing_session(Mode::Guide, vec![password.clone()]);
+        if slow {
+            *h.tree_error.borrow_mut() = Some("uia_timeout: slow".into());
+            h.popups.borrow_mut()[0].rect[0] = 101.0; // the list read before is out of date
+        }
+        let r = command(
+            &mut brain,
+            &mut c,
+            json!([
+                draw_line("c1", "box 290 290 220 50", Mode::Guide),
+                draw_line(
+                    "c2",
+                    "card 290 292 \"Your session expired, please sign in again now\"",
+                    Mode::Guide
+                ),
+                draw_line("c3", "box 600 400 50 20 \"Fine here\"", Mode::Guide),
+            ]),
+        );
+        let e = errors(&r);
+        assert!(e[0].starts_with("draw_secure_field"), "slow={slow}: {e:?}");
+        assert!(
+            e[1].starts_with("draw_secure_field"),
+            "text covers it too, slow={slow}: {e:?}"
+        );
+        assert_eq!(e[2], "");
+        assert_eq!(shown.borrow().len(), 1);
+    }
+}
+
+#[test]
+fn one_escape_clears_the_drawings_and_the_brain_hears_it() {
+    let (mut c, mut brain, _h, shown) = drawing_session(Mode::Guide, vec![]);
+    command(
+        &mut brain,
+        &mut c,
+        json!([draw_line("c1", "box 200 200 100 50 @a keep", Mode::Guide)]),
+    );
+    while !brain.idle() {}
+    assert_eq!(
+        c.on_user_event(esc(1.0)).unwrap(),
+        Decision::Ignore,
+        "one Esc stops nothing in Guide"
+    );
+    assert_eq!(
+        brain.expect("draw.event"),
+        json!({"kind": "cleared", "ids": ["a"], "by": "user"})
+    );
+    assert_eq!(shown.borrow().last(), Some(&Change::Remove(vec![1])));
+    // Nothing left: another Esc says nothing about drawings.
+    c.on_user_event(esc(9.0)).unwrap();
+    assert!(brain.idle());
+}
+
+#[test]
+fn drawings_move_with_their_window_and_leave_with_it() {
+    let (mut c, mut brain, h, shown) = drawing_session(Mode::Guide, vec![]);
+    command(
+        &mut brain,
+        &mut c,
+        json!([draw_line("c1", "box 200 200 100 50 @a keep", Mode::Guide)]),
+    );
+    while !brain.idle() {}
+    let events = |brain: &mut Brain| {
+        let mut found = Vec::new();
+        while let Some(Incoming::Text(t)) = brain
+            .0
+            .recv(Duration::from_millis(20))
+            .unwrap()
+            .or(None)
+            .map(|m| match m {
+                Incoming::Binary(_) => Incoming::Text("{}".into()),
+                other => other,
+            })
+        {
+            let v: Value = serde_json::from_str(&t).unwrap();
+            if v["type"] == "draw.event" {
+                found.push(v["data"].clone());
+            }
+        }
+        found
+    };
+    h.popups.borrow_mut()[0] = window_at(130.0, 90.0);
+    c.capture_once().unwrap();
+    assert_eq!(
+        events(&mut brain),
+        [json!({"kind": "moved", "ids": ["a"], "by": "client"})]
+    );
+    assert_eq!(
+        shown.borrow().last(),
+        Some(&Change::Move {
+            keys: vec![1],
+            dx: 30.0,
+            dy: -10.0
+        })
+    );
+    h.popups.borrow_mut().clear();
+    c.capture_once().unwrap();
+    assert_eq!(
+        events(&mut brain),
+        [json!({"kind": "dismissed", "ids": ["a"], "by": "client"})]
+    );
+    assert_eq!(shown.borrow().last(), Some(&Change::Remove(vec![1])));
+}
+
+#[test]
+fn the_pointer_travels_before_the_last_checks_and_the_user_can_cut_it_short() {
+    let (mut c, mut brain, h, _shown) = drawing_session(Mode::Drive, vec![]);
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([cmd("c1", "click 300 300"), cmd("c2", "press a")]),
+    );
+    assert!(r.iter().all(|r| r["ok"] == json!(true)), "{r:?}");
+    assert_eq!(
+        *h.approached.borrow(),
+        [(300.5, 300.5, 0)],
+        "once, and before anything was posted"
+    );
+    // The user grabs the mouse while the agent drags: it lets go, clicks nothing.
+    command(&mut brain, &mut c, json!([cmd("c3", "hold mouse")]));
+    let before = h.posted.borrow().len();
+    *h.approach_error.borrow_mut() = Some("interrupted: the user moved the mouse".into());
+    let r = command(&mut brain, &mut c, json!([cmd("c4", "move 500 300")]));
+    assert!(errors(&r)[0].starts_with("interrupted"), "{r:?}");
+    assert!(h.held.borrow().is_empty());
+    let after: Vec<String> = h.posted.borrow()[before..].iter().map(|(_, e)| e.to_string()).collect();
+    assert_eq!(after.last().map(String::as_str), Some("mouse_up left"), "{after:?}");
 }

@@ -35,6 +35,7 @@ mod host {
         time::{Duration, Instant},
     };
     use windows::{
+        Win32::UI::HiDpi::GetDpiForSystem,
         Win32::UI::WindowsAndMessaging::{
             IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MessageBoxW,
         },
@@ -169,12 +170,43 @@ mod host {
             let verb = line.split_whitespace().next().unwrap_or("");
             emit(json!({"step":verb, "point":point}));
         }));
+        // The panel's overlay shows drawings unless the user turned them off.
+        if config["draw"] == true {
+            client.drawer = Some(Box::new(|change| emit(json!({ "draw": change }))));
+        }
+        apply(&mut client, config);
         Ok(client)
+    }
+
+    /// What the user set in the panel, at the start or by asking for it in
+    /// the middle of a session: how fast the pointer moves (pixels per
+    /// second; null: at once) and how large text on the screen is.
+    fn apply(client: &mut Client<WsTransport>, look: &Value) {
+        client.set_pointer_speed(look["pointer"].as_f64());
+        // SAFETY: a plain read of the system's scale.
+        let screen = unsafe { GetDpiForSystem() } as f64 / 96.0;
+        let size = look["text_size"].as_f64().unwrap_or(1.0).clamp(0.75, 2.5);
+        client.set_text_scale(screen.max(1.0) * size);
+    }
+
+    /// How loud 50 ms of PCM16 is, 0 to 1, for the panel's level meter.
+    fn loudness(pcm: &[u8]) -> f64 {
+        let n = (pcm.len() / 2).max(1) as f64;
+        let sum: f64 = pcm
+            .chunks_exact(2)
+            .map(|b| (i16::from_le_bytes([b[0], b[1]]) as f64 / 32768.0).powi(2))
+            .sum();
+        ((sum / n).sqrt() * 6.0).min(1.0)
     }
 
     fn deliver(client: &mut Client<WsTransport>, data: &[u8], seq: &mut u32) -> Result<(), String> {
         match data[0] {
             1 => client.send_text(std::str::from_utf8(&data[1..]).map_err(|e| e.to_string())?),
+            4 => {
+                let look: Value = serde_json::from_slice(&data[1..]).map_err(|e| e.to_string())?;
+                apply(client, &look);
+                Ok(())
+            }
             2 if data.len() > 1 && data.len() % 2 == 1 => {
                 *seq += 1;
                 client.send_audio(*seq, &data[1..])
@@ -276,6 +308,7 @@ mod host {
         let mut frame = Instant::now();
         let mut every = Duration::from_millis(650);
         let mut seq = 0;
+        let (mut level, mut metered) = (0.0f64, Instant::now());
         while live || client.now() < 180.0 {
             let user = client.poll_user()?;
             // In Live the user's own mouse or keys pause what the agent is
@@ -293,11 +326,16 @@ mod host {
                 for chunk in mic.drain()? {
                     seq += 1;
                     client.send_audio(seq, &chunk)?;
+                    level = level.max(loudness(&chunk));
+                }
+                if metered.elapsed() >= Duration::from_millis(100) {
+                    emit(json!({"level": (level * 100.0).round()}));
+                    (level, metered) = (0.0, Instant::now());
                 }
             }
             for data in rx.try_iter().take(8) {
                 // In Live the host records the microphone itself.
-                if live_model.is_none() || data[0] == 1 {
+                if live_model.is_none() || matches!(data[0], 1 | 4) {
                     deliver(&mut client, &data, &mut seq)?;
                 }
             }
@@ -357,6 +395,20 @@ mod host {
         client.release_input();
         emit(json!({"state":"Stopped"}));
         Ok(())
+    }
+
+    #[test]
+    fn loudness_runs_from_silence_to_full() {
+        assert_eq!(loudness(&[0; 2400]), 0.0);
+        assert_eq!(loudness(&[]), 0.0);
+        let square = |a: i16| -> Vec<u8> {
+            (0..1200)
+                .flat_map(|i| if i % 2 == 0 { a } else { -a }.to_le_bytes())
+                .collect()
+        };
+        assert_eq!(loudness(&square(20000)), 1.0);
+        let quiet = loudness(&square(600));
+        assert!(quiet > 0.05 && quiet < 0.3, "{quiet}");
     }
 
     #[test]

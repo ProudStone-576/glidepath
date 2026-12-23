@@ -33,6 +33,8 @@ use crate::winlist;
 #[derive(Default)]
 pub struct WinInput {
     held: Held,
+    /// Pixels per second; None: the pointer goes where it acts at once.
+    pointer_speed: Option<f64>,
 }
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
@@ -294,6 +296,67 @@ impl Input for WinInput {
 
     fn held(&self) -> Vec<String> {
         self.held.names()
+    }
+
+    fn set_pointer_speed(&mut self, points_per_s: Option<f64>) {
+        self.pointer_speed = points_per_s;
+    }
+
+    fn approach(&mut self, x: f64, y: f64, target: Option<TargetBinding>) -> Result<(), String> {
+        let place = || {
+            let mut p = POINT::default();
+            // SAFETY: a plain read into a local.
+            unsafe { GetCursorPos(&mut p) }.ok().map(|_| (p.x as f64, p.y as f64))
+        };
+        let Some(from) = place() else { return Ok(()) };
+        let Some(seconds) = keys::glide_seconds(from, (x, y), self.pointer_speed) else {
+            return Ok(());
+        };
+        let user_input = monitor::user_input_count;
+        // SAFETY: GetAsyncKeyState only reads key state.
+        let modifiers =
+            |held: &Held| keys::modifier_guard(&|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0, &keys::held_vks(held));
+        // Which window is in front does not matter yet: nothing is pressed on
+        // the way, and what the click lands on is checked after it.
+        let mut watch = keys::TypingWatch::new(&user_input, &modifiers, &|| 0, &|_| true);
+        let (screen, layout) = screen_and_layout();
+        let start = std::time::Instant::now();
+        let held = &mut self.held;
+        keys::glide(
+            from,
+            (x, y),
+            seconds,
+            &mut || start.elapsed().as_secs_f64(),
+            &mut |(x, y)| {
+                let on_target = |t| {
+                    let at = POINT {
+                        x: x.floor() as i32,
+                        y: y.floor() as i32,
+                    };
+                    // SAFETY: a plain query; the window is checked against the target.
+                    owned_by(unsafe { WindowFromPoint(at) }, t)
+                };
+                if !target.is_none_or(on_target) {
+                    return Ok(()); // private mode: the pointer stays on the bound app
+                }
+                let to = PlannedEvent::MouseMove { x, y };
+                let records = keys::records_with(std::slice::from_ref(&to), screen, &layout_fn(layout))?;
+                if send(&records) < records.len() {
+                    return Err("input: SendInput was blocked (UIPI or a secure desktop)".into());
+                }
+                held.apply(&to);
+                std::thread::sleep(Duration::from_millis(keys::GLIDE_STEP_MS));
+                watch
+                    .check(held)
+                    .map_err(|e| e.replace("while typing", "while the pointer moved"))?;
+                match place() {
+                    Some((px, py)) if (px - x).hypot(py - y) > keys::HAND_ON_MOUSE_PX => {
+                        Err("interrupted: the user moved the mouse".into())
+                    }
+                    _ => Ok(()),
+                }
+            },
+        )
     }
 
     fn release_all(&mut self) -> Result<Vec<String>, String> {
