@@ -1751,7 +1751,7 @@ fn elements_are_read_again_after_input_and_when_the_picture_changes() {
     let (mut c, mut brain, h) = drive_with_table(vec![button("Send", [600, 300, 80, 30], true)]);
     while !brain.idle() {}
     *h.ax_background.borrow_mut() = true;
-    let mut frame = |c: &mut Client<MemTransport>, brain: &mut Brain| {
+    let frame = |c: &mut Client<MemTransport>, brain: &mut Brain| {
         assert!(c.capture_once().unwrap());
         brain.expect("media");
         brain.expect("media.frame.meta");
