@@ -94,6 +94,7 @@ class OpenAICompatibleProvider:
         if not self.base_url:
             raise ProviderError(f"no base URL for {self.vendor}")
         self.timing = StreamTiming()
+        thought = cut = False
         async for ev in sse_json(
             f"{self.base_url}/chat/completions",
             headers=self.headers(),
@@ -106,7 +107,10 @@ class OpenAICompatibleProvider:
                 msg = err.get("message", "") if isinstance(err, dict) else str(err)
                 raise ProviderError(f"{self.vendor} error: {redact_provider_text(msg)[:200]}")
             for choice in ev.get("choices") or []:
-                text = (choice.get("delta") or {}).get("content")
+                delta = choice.get("delta") or {}
+                thought = thought or bool(delta.get("reasoning") or delta.get("reasoning_content"))
+                cut = cut or choice.get("finish_reason") == "length"
+                text = delta.get("content")
                 if text:
                     self.timing.mark_token()
                     yield text
@@ -115,6 +119,13 @@ class OpenAICompatibleProvider:
                 self.timing.input_tokens = usage.get("prompt_tokens")
                 self.timing.output_tokens = usage.get("completion_tokens")
         self.timing.mark_done()
+        # A thinking build that ignores "think: false" (measured: qwen3-vl:2b
+        # on Ollama 0.40) spends the whole reply on thoughts, every turn.
+        if thought and cut and self.timing.first_token_at is None:
+            raise ProviderError(
+                f"{self.name} used its whole reply ({max_tokens} tokens) for thinking and wrote no command. "
+                "Choose a model that answers directly, for example ollama:qwen3-vl:2b-instruct."
+            )
 
 
 def is_ollama(vendor: str, base_url: str) -> bool:

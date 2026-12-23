@@ -169,9 +169,10 @@ def pump(stream, into: queue.Queue) -> None:
 class Brain:
     """`glidepath serve`, started as the Windows app starts it."""
 
-    def __init__(self, model_url: str, scratch: Path):
+    def __init__(self, model_url: str, scratch: Path, provider: str = "ollama:stand-in", env: dict | None = None):
+        """env: what a real provider needs (its key, longer limits); keys never go to a log."""
         self.port, self.owner = free_port(), secrets.token_urlsafe(32)
-        env = {k: v for k, v in os.environ.items() if not k.endswith("_API_KEY")}
+        extra, env = env or {}, {k: v for k, v in os.environ.items() if not k.endswith("_API_KEY")}
         env |= {
             "GLIDEPATH_OLLAMA_BASE_URL": model_url,
             "GLIDEPATH_OWNER_TOKEN": self.owner,
@@ -179,8 +180,10 @@ class Brain:
             "GLIDEPATH_DATA_DIR": str(scratch / "data"),
             "PYTHONPATH": str(HERE.parent.parent / "src"),
             "PYTHONUTF8": "1",
+            **extra,
         }
-        args = ["serve", "--decider", "local", "--provider", "ollama:stand-in", "--port", str(self.port)]
+        self.provider = provider
+        args = ["serve", "--decider", "local", "--provider", provider, "--port", str(self.port)]
         self.runs = scratch / "runs"
         self.log = open(scratch / "brain.log", "w", encoding="utf-8")  # noqa: SIM115
         self.process = subprocess.Popen(
@@ -222,7 +225,7 @@ class Host:
         threading.Thread(target=self._answer, daemon=True).start()
         config = {
             "mode": "drive",
-            "model": "stand-in",
+            "model": brain.provider,
             "url": f"ws://127.0.0.1:{brain.port}/v1/session",
             "owner": brain.owner,
             "live": True,

@@ -34,7 +34,7 @@ Preview and Teach me never click or type. One app requires an open target and ca
 
 ## Drive and voice
 
-Select a real provider. For local planning, install Ollama and run `ollama pull qwen3-vl:2b`, then select Local · Qwen3 VL 2B. The model is separate from the ZIP. In Take over with Whole screen, try `open chrome`. Simple launches of Chrome, Edge, Firefox, Calculator, Notepad, Paint and Explorer go straight to Windows without asking the planner. This path accepts no arguments.
+Select a real provider. For local planning, install Ollama and run `ollama pull qwen3-vl:2b-instruct`, then select Local · Qwen3 VL 2B. The model is separate from the ZIP. In Take over with Whole screen, try `open chrome`. Simple launches of Chrome, Edge, Firefox, Calculator, Notepad, Paint and Explorer go straight to Windows without asking the planner. This path accepts no arguments.
 
 In Take over with Whole screen, “Turn on dark mode in Windows” and “Switch Windows to light mode” check both Windows and app preferences locally. If needed Glidepath updates both preferences for the current Windows user and reads them back. Applications with their own theme settings may look different.
 

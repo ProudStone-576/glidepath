@@ -64,7 +64,7 @@ static class HardwareTest {
                     foreach(var key in new[]{"step","state","ok","reason","warning","say"})
                         if (item.ContainsKey(key)) Console.WriteLine(key + " " + item[key]);
                 })) {
-                    var task = session.Run(new Request { Model = "ollama:qwen3-vl:2b",
+                    var task = session.Run(new Request { Model = "ollama:qwen3-vl:2b-instruct",
                         Text = null, Transcriber = null, Mode = drive ? "drive" : "background",
                         Target = Path.GetFileNameWithoutExtension(fixture), ProcessId = app.Id });
                     if (await Task.WhenAny(connected.Task,task,Task.Delay(90000)) != connected.Task) {

@@ -38,8 +38,8 @@ sealed partial class Desktop {
         new ModelChoice { Name = "OpenAI", Spec = "openai:gpt-6-luna", About = "Needs an OpenAI key." },
         new ModelChoice { Name = "Google Gemini", Spec = "gemini:gemini-3.5-flash-lite", About = "Needs a Google AI Studio key (it has a free tier)." },
         new ModelChoice { Name = "OpenRouter (many AIs, one key)", Spec = "openrouter:anthropic/claude-haiku-5.5", About = "One key for models from many companies." },
-        new ModelChoice { Name = "Local · Qwen3 VL 2B", Spec = "ollama:qwen3-vl:2b", About = "Runs on this PC through Ollama. Suitable for laptops." },
-        new ModelChoice { Name = "Local · Qwen3 VL 8B", Spec = "ollama:qwen3-vl:8b", About = "Requires the larger 8B model in Ollama." },
+        new ModelChoice { Name = "Local · Qwen3 VL 2B", Spec = "ollama:qwen3-vl:2b-instruct", About = "Runs on this PC through Ollama. Suitable for laptops." },
+        new ModelChoice { Name = "Local · Qwen3 VL 8B", Spec = "ollama:qwen3-vl:8b-instruct", About = "Requires the larger 8B model in Ollama." },
         new ModelChoice { Name = "Other model (advanced)", Spec = Custom, About = "Type any vendor:model, for example anthropic:claude-opus-5-5." },
     };
     static readonly Dictionary<string,string> KeyPages = new Dictionary<string,string> {
@@ -136,7 +136,7 @@ sealed partial class Desktop {
         Click("History", () => Toggle("Recent"));
         Click("Run", async () => await Run());
         Click("UseLocal", () => {
-            Provider.SelectedItem = Choices.First(c => c.Spec == "ollama:qwen3-vl:2b");
+            Provider.SelectedItem = Choices.First(c => c.Spec == "ollama:qwen3-vl:2b-instruct");
             Get<Border>("Settings").Visibility = Visibility.Collapsed;
             Prompt.Focus();
         });
@@ -309,7 +309,7 @@ sealed partial class Desktop {
     void UpdateModel() {
         bool demo = Model == "fake:demo";
         Target.Visibility = demo ? Visibility.Collapsed : Visibility.Visible;
-        Get<Button>("UseLocal").Visibility = demo || Model == "ollama:qwen3-vl:8b" ? Visibility.Visible : Visibility.Collapsed;
+        Get<Button>("UseLocal").Visibility = demo || Model == "ollama:qwen3-vl:8b-instruct" ? Visibility.Visible : Visibility.Collapsed;
         KeyBox.IsEnabled = !demo;
         Get<Button>("ForgetKey").IsEnabled = !demo && settings.Keys.ContainsKey(Settings.Vendor(Model));
         Label("Model", FriendlyName(Model));
@@ -431,8 +431,8 @@ sealed partial class Desktop {
             try {
                 var desktop = new Desktop(settingsPath);
                 if (test) return desktop.RunTest(app, recognition, chromeTest, voiceTest);
-                if (args.Contains("--local") && desktop.Model == "ollama:qwen3-vl:8b")
-                    desktop.Provider.SelectedItem = Choices.First(c => c.Spec == "ollama:qwen3-vl:2b");
+                if (args.Contains("--local") && desktop.Model == "ollama:qwen3-vl:8b-instruct")
+                    desktop.Provider.SelectedItem = Choices.First(c => c.Spec == "ollama:qwen3-vl:2b-instruct");
                 desktop.AttachTray();
                 ThreadPool.RegisterWaitForSingleObject(showRequest, delegate {
                     app.Dispatcher.BeginInvoke(new Action(desktop.Show));

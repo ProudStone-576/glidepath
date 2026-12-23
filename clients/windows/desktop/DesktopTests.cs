@@ -20,7 +20,7 @@ sealed partial class Desktop {
         Prompt.Text = "open chrome";
         await Run();
         if (!Log.Text.Contains("demo only works in Preview")) throw new InvalidOperationException("Demo acted");
-        Provider.SelectedItem = Choices.First(c => c.Spec == "ollama:qwen3-vl:2b");
+        Provider.SelectedItem = Choices.First(c => c.Spec == "ollama:qwen3-vl:2b-instruct");
         warmup.Stop();
         var watch = Stopwatch.StartNew();
         await Run();
@@ -291,6 +291,7 @@ sealed partial class Desktop {
                 { "vendor parsing", Settings.Vendor("ollama:qwen3-vl:8b") == "ollama" && Settings.Vendor("nothing") == "" },
                 { "receipt lines", ReceiptCheck() },
                 { "retired model moves on", Settings.Current("gemini:gemini-2.5-flash") == "gemini:gemini-3.5-flash-lite" &&
+                    Settings.Current("ollama:qwen3-vl:2b") == "ollama:qwen3-vl:2b-instruct" &&
                     Settings.Current("openai:gpt-6-luna") == "openai:gpt-6-luna" },
                 { "routine name", Settings.RoutineName("  open\tmail \n inbox ") == "open mail inbox" &&
                     Settings.RoutineName(new string('a', 90)).Length == Settings.RoutineNameLimit },

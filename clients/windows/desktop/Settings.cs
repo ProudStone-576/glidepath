@@ -255,6 +255,9 @@ sealed class Settings {
     // Models the provider has retired, and the one its error names instead.
     static readonly Dictionary<string,string> Retired = new Dictionary<string,string> {
         { "gemini:gemini-2.5-flash", "gemini:gemini-3.5-flash-lite" },
+        // Now thinking builds in Ollama: they write thoughts and no commands.
+        { "ollama:qwen3-vl:2b", "ollama:qwen3-vl:2b-instruct" },
+        { "ollama:qwen3-vl:8b", "ollama:qwen3-vl:8b-instruct" },
     };
 
     public static string Current(string model) {
