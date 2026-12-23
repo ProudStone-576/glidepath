@@ -667,9 +667,11 @@ fn whole_screen_preview_sends_the_frontmost_apps_table_to_the_brain() {
     std::fs::write(&script, "done \"nothing yet\"\n").unwrap();
     let Some((_brain, url)) = brain(&script) else { return };
     win::init().unwrap();
+    // Before the fixture starts: it lives in this test's build folder, so
+    // afterwards it would count as one of the client's own windows.
+    let skip = win::own_processes();
     let _fx = fixture();
     let target = win::find_target("glidepath-fixture").unwrap();
-    let skip = win::own_processes();
     bring_to_front(target);
     assert_eq!(
         frontmost_now(&skip),
@@ -740,9 +742,9 @@ fn whole_screen_take_over_types_and_presses_by_number() {
     }
     use glidepath_client_core::transport::{Incoming, Transport, mem_pair};
     win::init().unwrap();
+    let skip = win::own_processes(); // before the fixture: see the test above
     let fx = fixture();
     let target = win::find_target("glidepath-fixture").unwrap();
-    let skip = win::own_processes();
     bring_to_front(target);
     assert_eq!(
         frontmost_now(&skip),

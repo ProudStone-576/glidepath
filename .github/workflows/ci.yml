@@ -1,7 +1,7 @@
 # The merge gate. Every pull request and every push to main runs the same
 # checks as `make ci` (CONTRIBUTING.md), one job per part, so each job name is
 # a short, stable required check: lint, schema, python-*, rust-*, linux-e2e,
-# msi, gitleaks, audit, workflows, leak-scan, dependency-review.
+# windows-desktop, msi, gitleaks, audit, workflows, leak-scan, dependency-review.
 # Read-only token, no secrets, no pull_request_target, actions pinned by commit.
 name: CI
 
@@ -10,12 +10,18 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      only:
+        description: "all: the merge gate. windows: only the client on a real Windows desktop (tests and the desktop benchmark), for quick tries. A merge always needs all."
+        type: choice
+        options: [all, windows]
+        default: all
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ inputs.only || 'all' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -26,6 +32,7 @@ env:
 jobs:
   lint:
     name: lint
+    if: inputs.only != 'windows'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -42,6 +49,7 @@ jobs:
 
   schema:
     name: schema
+    if: inputs.only != 'windows'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -56,6 +64,7 @@ jobs:
 
   python:
     name: python-${{ matrix.name }}
+    if: inputs.only != 'windows'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -85,6 +94,7 @@ jobs:
 
   rust:
     name: rust-${{ matrix.name }}
+    if: inputs.only != 'windows'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     strategy:
@@ -119,8 +129,28 @@ jobs:
           export GLIDEPATH_PYTHON
           rustup run "$RUST_TOOLCHAIN" cargo clippy --locked --manifest-path clients/Cargo.toml --workspace --all-targets -- -D warnings
           rustup run "$RUST_TOOLCHAIN" cargo test --locked --manifest-path clients/Cargo.toml
+
+  # The Windows client on the runner's real desktop: its own capture, UI
+  # Automation, hooks and input against real windows.
+  windows-desktop:
+    name: windows-desktop
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Rust toolchain (pinned) and the brain
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          python -m pip install --disable-pip-version-check -e ".[dev]"
       - name: Windows end to end on the runner's desktop (fixture app, UI Automation, capture, hooks)
-        if: runner.os == 'Windows'
         env:
           GLIDEPATH_WINDOWS_E2E: "1"
         # One process per test, as the client runs: win::init and win::backends
@@ -145,6 +175,7 @@ jobs:
   # AppImage build (never uploaded). Linux only, so no make target.
   linux-e2e:
     name: linux-e2e
+    if: inputs.only != 'windows'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -179,6 +210,7 @@ jobs:
 
   gitleaks:
     name: gitleaks
+    if: inputs.only != 'windows'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -194,6 +226,7 @@ jobs:
 
   audit:
     name: audit
+    if: inputs.only != 'windows'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -208,6 +241,7 @@ jobs:
 
   workflows:
     name: workflows
+    if: inputs.only != 'windows'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -222,6 +256,7 @@ jobs:
 
   leak-scan:
     name: leak-scan
+    if: inputs.only != 'windows'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -257,6 +292,7 @@ jobs:
   # menu entry, the installed brain) and removed (check-msi.ps1).
   msi:
     name: msi
+    if: inputs.only != 'windows'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -288,3 +324,10 @@ jobs:
           $msi = @(Get-ChildItem clients/windows/packaging/out -Filter "Glidepath-*-x64.msi")
           if ($msi.Count -ne 1) { throw "expected one built MSI, found $($msi.Count)" }
           clients/windows/packaging/check-msi.ps1 -Msi $msi[0].FullName
+      # Not signed and not a release: a build of this commit to try.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: glidepath-msi-unsigned
+          path: clients/windows/packaging/out/Glidepath-*-x64.msi
+          if-no-files-found: error
+          retention-days: 14
