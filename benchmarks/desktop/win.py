@@ -35,6 +35,12 @@ kernel.QueryFullProcessImageNameW.argtypes = (w.HANDLE, w.DWORD, w.LPWSTR, ctype
 WM_CLOSE, WM_COMMAND = 0x0010, 0x0111
 IDYES, IDNO = 6, 7
 CONSENT = "Glidepath · Confirm action"
+AGENT_TAG = 0x05C7D1FE  # what the client marks its own input with (clients/core/src/safety.rs)
+# Windows' own surfaces and the host: never closed after a task.
+SHELL = {
+    *("textinputhost", "shellexperiencehost", "startmenuexperiencehost", "searchhost", "systemsettings"),
+    *("applicationframehost", "desktop"),
+}
 
 
 @dataclass(frozen=True)
@@ -89,7 +95,7 @@ def close_new(before: set[int]) -> None:
     """Close every window that is not in `before`: a File Explorer window is
     asked to (the desktop is Explorer too), any other app is ended."""
     for x in windows():
-        if x.hwnd in before or x.pid == os.getpid():
+        if x.hwnd in before or x.pid == os.getpid() or x.image in SHELL:
             continue
         if x.image == "explorer":
             user.PostMessageW(x.hwnd, WM_CLOSE, 0, 0)
@@ -118,19 +124,41 @@ class _Key(ctypes.Structure):
         ("flags", w.DWORD),
         ("time", w.DWORD),
         ("extra", ctypes.c_size_t),
-        ("pad", ctypes.c_byte * 8),  # INPUT is as large as its largest member
     ]
 
 
+class _Mouse(ctypes.Structure):
+    _fields_ = [
+        *(("dx", w.LONG), ("dy", w.LONG), ("data", w.DWORD), ("flags", w.DWORD), ("time", w.DWORD)),
+        ("extra", ctypes.c_size_t),
+    ]
+
+
+class _Either(ctypes.Union):
+    _fields_ = [("ki", _Key), ("mi", _Mouse)]
+
+
 class _Input(ctypes.Structure):
-    _fields_ = [("type", w.DWORD), ("ki", _Key)]
+    _anonymous_ = ("u",)
+    _fields_ = [("type", w.DWORD), ("u", _Either)]
+
+
+def send(*inputs: _Input) -> None:
+    n = user.SendInput(len(inputs), (_Input * len(inputs))(*inputs), ctypes.sizeof(_Input))
+    if n != len(inputs):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
+def to_front(hwnd: int) -> None:
+    """Setup only: the process that sent the last input may set the front."""
+    send(_Input(0, _Either(mi=_Mouse(0, 0, 0, 0, 0, AGENT_TAG))))
+    user.SetForegroundWindow(hwnd)
 
 
 def user_key(vk: int) -> None:
     """A key press without the agent's tag: to Glidepath, the user's own."""
     for flags in (0, 2):
-        one = _Input(1, _Key(vk, 0, flags, 0, 0))
-        user.SendInput(1, ctypes.byref(one), ctypes.sizeof(one))
+        send(_Input(1, _Either(ki=_Key(vk, 0, flags, 0, 0))))
 
 
 def clipboard() -> str:

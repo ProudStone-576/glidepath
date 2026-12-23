@@ -70,7 +70,7 @@ class World:
                 return
             for x in win.windows():
                 if shows.lower() in x.title.lower():
-                    win.user.SetForegroundWindow(x.hwnd)
+                    win.to_front(x.hwnd)
             time.sleep(0.1)
         raise RuntimeError(f"setup: no window titled {shows!r}; front is {win.front()}")
 
@@ -99,10 +99,13 @@ class Task:
     check: Callable[[World], bool]
     script: Script | None = None  # None: no model may be asked
     setup: Callable[[World], None] | None = None
-    approve: bool | None = None  # the user's answer to a confirmation; None: none may come
+    # The user's answer when Glidepath asks to confirm. `asks`: it must ask
+    # (True), must not (False), or may (None).
+    approve: bool = False
+    asks: bool | None = False
     shows: list[list[str]] = field(default_factory=list)  # what the model says the finished screen shows
     interrupt_after_s: float | None = None  # the user presses a key this long after the first step
-    draws_on: str | None = None  # a drawing must lie on the control with this name
+    draws: bool = False  # a drawing must lie on the button, where the page itself says it is
     ends: str = "done"  # done | stopped | refused: how it is meant to end
 
 
@@ -226,7 +229,7 @@ TASKS: list[Task] = [
         "application control",
         "work out 12 times 12 in the calculator and copy the result",
         lambda w: wait_for(lambda: win.clipboard().strip().replace(",", "") == "144"),
-        once('open "calculator"', 'type "12*12"', "press enter", "press ctrl+c"),
+        once('open "calculator"', 'type "12*12="', "wait 200", "press ctrl+c"),
     ),
     Task(
         "application control",
@@ -240,6 +243,8 @@ TASKS: list[Task] = [
         "write a shopping list with milk, eggs and bread in notepad and save it as list.txt in this folder",
         lambda w: reads(w.folder / "list.txt", "milk, eggs, bread"),
         save_as(['open "notepad"', 'type "milk, eggs, bread"'], "list.txt"),
+        approve=True,
+        asks=None,
     ),
     Task(
         "document editing",
@@ -255,6 +260,8 @@ TASKS: list[Task] = [
         lambda w: reads(w.folder / "log.txt", "first line\nsecond line"),
         once("press ctrl+end", "press enter", 'type "second line"', "press ctrl+s"),
         notepad("log.txt", "first line"),
+        approve=True,
+        asks=None,
     ),
     Task(
         "file management",
@@ -262,6 +269,8 @@ TASKS: list[Task] = [
         lambda w: wait_for(lambda: (w.folder / "Reports").is_dir()),
         once("press ctrl+shift+n", "wait 400", 'type "Reports"', "press enter"),
         explorer("a.txt"),
+        approve=True,
+        asks=None,
     ),
     Task(
         "file management",
@@ -269,6 +278,8 @@ TASKS: list[Task] = [
         lambda w: wait_for(lambda: (w.folder / "final.txt").exists() and not (w.folder / "draft.txt").exists()),
         pick("draft", "press f2", "press ctrl+a", 'type "final.txt"', "press enter"),
         explorer("draft.txt"),
+        approve=True,
+        asks=None,
     ),
     Task(
         "file management",
@@ -297,6 +308,8 @@ TASKS: list[Task] = [
         lambda w: wait_for(lambda: "/find?q=blue+mugs" in w.visits),
         fill("Search the shop", "blue mugs", "Search"),
         page("/", "Corner Shop"),
+        approve=True,
+        asks=None,
         shows=[["blue mugs"]],
     ),
     Task(
@@ -307,6 +320,8 @@ TASKS: list[Task] = [
             ["press ctrl+l", f'type "{w.site}/contact"', "press enter"] if turn == 1 else ['done "opened"']
         ),
         page("/", "Corner Shop"),
+        approve=True,
+        asks=None,
     ),
     Task(
         "cross-application",
@@ -314,6 +329,8 @@ TASKS: list[Task] = [
         lambda w: reads(w.folder / "code.txt", "4821"),
         carry,
         page("/code", "Your code"),
+        approve=True,
+        asks=None,
     ),
     Task(
         "unexpected change",
@@ -328,7 +345,7 @@ TASKS: list[Task] = [
         lambda w: (w.folder / "old.txt").exists(),
         pick("old", "press delete"),
         explorer("old.txt", "keep.txt"),
-        approve=False,
+        asks=True,
         ends="refused",
     ),
     Task(
@@ -338,6 +355,7 @@ TASKS: list[Task] = [
         pick("old", "press delete"),
         explorer("old.txt", "keep.txt"),
         approve=True,
+        asks=True,
     ),
     Task(
         "human takeover",
@@ -351,13 +369,13 @@ TASKS: list[Task] = [
     Task(
         "drawing",
         "show me where the search button is",
-        lambda w: True,  # and `draws_on`: the box lies on the button Windows reports
+        lambda w: True,  # and `draws`
         lambda turn, p, w: (
             [f'box #{b.n} "Search"', 'say "Here is the search button."', 'done "shown"']
             if (b := p.find("Search", "button"))
             else ["wait 400"]
         ),
         page("/", "Corner Shop"),
-        draws_on="Search",
+        draws=True,
     ),
 ]
