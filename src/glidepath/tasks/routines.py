@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from itertools import takewhile
 from typing import Any
@@ -77,8 +78,14 @@ def _span(request: str, text: str) -> int:
     raise ValueError("not the user's words")
 
 
+# Codes that are no secret: "open the error codes in this manual".
+PLAIN_CODES = re.compile(r"\b(error|status|exit|source|sample|example)[ -]codes?\b", re.I)
+
+
 def _valid_goal(request: str, target: str) -> bool:
-    return _public_line(request, 512) and _public_line(target, 256) and not private_name(request)
+    return (
+        _public_line(request, 512) and _public_line(target, 256) and not private_name(PLAIN_CODES.sub("page", request))
+    )
 
 
 @dataclass(frozen=True)

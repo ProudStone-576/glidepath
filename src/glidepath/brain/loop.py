@@ -53,6 +53,7 @@ from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
 from ..elements import requested_button
+from ..failures import nothing_ran
 from .prompt import build_context, system_prompt
 from .stream_guard import StreamGuard
 
@@ -91,9 +92,10 @@ ADOPT_NEVER = frozenset(
     }
 )
 RETARGET_POLL_S = 0.05
-# How long the screen gets to react to a turn that only copied: it shows
-# nothing, so a frame that a slow app does change is all there is to catch.
-COPY_SETTLE_S = 0.3
+# How long the screen gets to react to a turn that only copied, or whose
+# lines were refused before any input: it shows nothing, so a frame that a
+# slow app does change is all there is to catch.
+QUIET_SETTLE_S = 0.3
 
 # Roles that keep keyboard focus once clicked or pressed (Return there
 # submits the field's form or does nothing; it presses no button).
@@ -375,7 +377,8 @@ class Brain:
         self._last_dispatch_client_t: float | None = None  # the client's own clock (ack `at`)
         self._last_posted_client_t: float | None = None  # same, for _last_mutating_cmd only
         self._last_mutating_cmd: Command | None = None
-        self._last_was_copy = False  # since the last settle, only copies were sent
+        self._last_was_quiet = False  # since the last settle, only copies and refused lines
+        self._undone: str | None = None  # the last action, when it was refused before any input
         self._changes_at_mutation: int | None = None  # the ring's change count before that command
         self._seq_at_mutation: int | None = None  # the ring's newest frame seq before that command
         self._watchers: list[asyncio.Task] = []  # app-response clocks, outlive their turn
@@ -831,14 +834,17 @@ class Brain:
         finally:
             self._releasing = False
 
+    def _let_go_limit(self) -> float:
+        return LET_GO_TIMEOUT_S
+
     async def _let_go_bounded(self, why: str) -> None:
-        """`_let_go_before_exit` within LET_GO_TIMEOUT_S, for a run or a
+        """`_let_go_before_exit` within `_let_go_limit`, for a run or a
         batch that is ending on an error, a cancel or a closed connection.
         When the move back stalls (a slow client), the release still goes
         out after it: the client runs lines in order, so it lets go where the
         move left the pointer, not over the control the drag ended on."""
         try:
-            async with asyncio.timeout(LET_GO_TIMEOUT_S):
+            async with asyncio.timeout(self._let_go_limit()):
                 await self._let_go_before_exit(why)
         except (Exception, asyncio.CancelledError) as exc:
             self._log("pointer_restore_failed", error=type(exc).__name__)
@@ -1271,6 +1277,7 @@ class Brain:
         refocus_error = refocus_error or await self._still_in_front(cmd)
         changes0 = getattr(self.ring, "changes", None)  # counted, not timed: see _settle
         seq0 = getattr(self.ring, "seq", None)
+        in_opened = self._opened is not None and self.frontmost_app() is not None and self._app_check() is None
         if refocus_error:
             res = ExecResult(cmd, error=refocus_error)
         else:
@@ -1327,7 +1334,13 @@ class Brain:
             self._last_dispatch_t = timing.dispatched_t
             self._last_dispatch_client_t = res.posted_client_t
             # Right after another line, that line's effect is still to come.
-            self._last_was_copy = is_copy(cmd) and (self._last_mutating_cmd is None or self._last_was_copy)
+            unsent = res.error is not None and nothing_ran(res.error)
+            self._last_was_quiet = (is_copy(cmd) or unsent) and (
+                self._last_mutating_cmd is None or self._last_was_quiet
+            )
+            self._undone = f"{cmd.as_written} ({res.error})" if unsent else None
+            if res.error is None and in_opened:
+                self._opened = None  # it was in front and used: what comes next may be another app
             if res.error is None:
                 self._last_mutating_cmd, self._changes_at_mutation = cmd, changes0
                 self._seq_at_mutation = seq0
@@ -1917,8 +1930,8 @@ class Brain:
         no_change = False
         if not self.cfg.dry_run and self._last_dispatch_t is not None:
             wait = self.cfg.app_response_timeout_s
-            if self._last_was_copy:
-                wait = min(wait, COPY_SETTLE_S)
+            if self._last_was_quiet:
+                wait = min(wait, QUIET_SETTLE_S)
             changed = await self.ring.wait_change_after(
                 self._last_dispatch_t, wait, client_t=self._last_dispatch_client_t
             )
@@ -2162,6 +2175,23 @@ class Brain:
                 break
             if self._done_summary is not None:
                 summary = self._done_summary
+                if self._undone and not self.cfg.dry_run:
+                    # Its last action never ran, and nothing ran after it.
+                    undone, self._undone = self._undone, None
+                    self.print("done refused: the last action did not run")
+                    self._log("done_check", ok=False, reason="the last action did not run")
+                    self.feedback.append(
+                        f"You wrote done, but your last action did not run: {undone}. If the task still needs "
+                        "it, do it now; if everything asked for is already there, reply with done alone."
+                    )
+                    if self._after_repeat(changes0, result):
+                        break
+                    if turn < self.cfg.max_turns:
+                        self._done_summary = None
+                        continue
+                    result.status, result.summary = "unverified", summary
+                    result.error = "model said done but its last action did not run (no turns left)"
+                    break
                 acted = self._last_mutating_cmd is not None
                 if (self.cfg.verify_done or acted) and await self._settle():
                     # The done turn's own action changed nothing on screen

@@ -108,10 +108,12 @@ const KEEP_FRAMES: usize = 240;
 /// Input was posted, the app or its windows changed: with the next frame.
 /// The picture changed: no sooner than TABLE_GAP after the last read, and
 /// twice as long each time such a read finds the same elements (a video),
-/// up to TABLE_REFRESH. The picture is the same: after TABLE_IDLE, for what
-/// pixels do not show.
+/// up to TABLE_REFRESH. The picture is the same: after TABLE_SETTLE, for what
+/// pixels do not show (a browser builds a page's elements once someone reads
+/// them), and twice as long each time nothing is new, up to TABLE_IDLE.
 const TABLE_GAP: Duration = Duration::from_millis(200);
 const TABLE_REFRESH: Duration = Duration::from_millis(1500);
+const TABLE_SETTLE: Duration = Duration::from_millis(300);
 const TABLE_IDLE: Duration = Duration::from_millis(5000);
 /// After input is posted, frames follow at these delays (then the host's
 /// usual pace), so the planner sees the app's reaction without waiting a
@@ -210,6 +212,8 @@ pub struct Client<T: Transport> {
     pending: Option<PendingTable>,
     table_basis: Option<TableBasis>,
     table_gap: Duration,
+    /// The least time to the next read while the picture stays the same.
+    table_idle: Duration,
     /// Counts the frames whose picture differs from the one before, and the
     /// last picture itself.
     picture: u64,
@@ -293,6 +297,7 @@ impl<T: Transport> Client<T> {
             pending: None,
             table_basis: None,
             table_gap: TABLE_GAP,
+            table_idle: TABLE_SETTLE,
             picture: 0,
             last_jpeg: Vec::new(),
             halts,
@@ -493,6 +498,7 @@ impl<T: Transport> Client<T> {
         // The elements known so far are from before it.
         self.table_basis = None;
         self.table_gap = TABLE_GAP;
+        self.table_idle = TABLE_SETTLE;
         if let Some(p) = &mut self.pending {
             p.outdated = true;
         }
@@ -602,7 +608,7 @@ impl<T: Transport> Client<T> {
                 .then(|| privacy::frontmost(windows, region, &self.cfg.skip_pids, self.b.capture.foreground()))?
         });
         let Some(target) = table_target else { return Ok(()) };
-        if self.pending.is_none() && self.table_holds(target, &rects_of(windows, target), size, TABLE_IDLE, None) {
+        if self.pending.is_none() && self.table_holds(target, &rects_of(windows, target), size, self.table_idle, None) {
             // The same picture, and nothing done since: say so at once, so
             // the brain does not wait for a table that will not come.
             return self.send_unchanged(seq, size);
@@ -662,7 +668,7 @@ impl<T: Transport> Client<T> {
             self.pending = None;
         }
         let rects = rects_of(windows, target);
-        if self.table_holds(target, &rects, size, TABLE_IDLE, Some(self.table_gap)) {
+        if self.table_holds(target, &rects, size, self.table_idle, Some(self.table_gap)) {
             return true; // too soon to read again
         }
         if !self.b.ax.begin_tree(seq, target, region, size) {
@@ -706,10 +712,16 @@ impl<T: Transport> Client<T> {
                         continue;
                     }
                     let moved = self.table_basis.as_ref().is_some_and(|b| b.picture != p.picture);
-                    self.table_gap = if moved && table == self.table_serial {
+                    let same = table == self.table_serial;
+                    self.table_gap = if moved && same {
                         (self.table_gap * 2).min(TABLE_REFRESH)
                     } else {
                         TABLE_GAP
+                    };
+                    self.table_idle = if moved || !same {
+                        TABLE_SETTLE
+                    } else {
+                        (self.table_idle * 2).min(TABLE_IDLE)
                     };
                     self.table_basis = Some(TableBasis {
                         target: p.target,

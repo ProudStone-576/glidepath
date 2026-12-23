@@ -355,6 +355,8 @@ def run_task(task: Task, host: Host, model: Model, world: World) -> dict:
             drawn.append(e["draw"])
     if any("Task stopped" in p for p in problems) and ended_as == "done":
         ended_as = "failed"
+    if world.gave_up and ended_as == "done":
+        ended_as = "gave up"  # the stand-in never saw what it needed, and said so
     worked = task.check(world)
     if task.draws:
         worked = worked and on_the_button(drawn, world.visits[visits:] or world.visits)

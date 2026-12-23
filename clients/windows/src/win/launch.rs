@@ -304,6 +304,34 @@ fn bring_forward(w: &RawWindow) {
     }
 }
 
+/// The window in front now, for `give_back`.
+pub fn front_window() -> isize {
+    foreground().0 as isize
+}
+
+/// A box of ours has closed: the front goes back to the window that had it
+/// before, where a line the user just approved is to run. Windows does so by
+/// itself, a moment later or not at all. False: it did not come back in time.
+pub fn give_back(window: isize) -> bool {
+    let started = Instant::now();
+    let mut asked: Option<Instant> = None;
+    while started.elapsed() < GIVE_BACK {
+        if foreground() == super::probe::hwnd(window) {
+            return true;
+        }
+        if started.elapsed() >= GIVE_BACK_ITSELF && asked.is_none_or(|t| t.elapsed() >= FORWARD_AGAIN) {
+            let windows = super::probe::raw_windows();
+            let Some(w) = windows.iter().find(|w| w.hwnd == window) else {
+                return false; // closed meanwhile
+            };
+            bring_forward(w);
+            asked = Some(Instant::now());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    false
+}
+
 fn window_title(hwnd: HWND) -> String {
     let mut buf = [0u16; 512];
     // SAFETY: the buffer outlives the call, which writes at most its length.
@@ -369,6 +397,10 @@ fn activate(w: &RawWindow, via: &'static str, ends: Ends) -> Result<Opened, Stri
     })
 }
 
+/// How long the front may take to come back after a box of ours, and how long
+/// Windows gets to do it by itself.
+const GIVE_BACK: Duration = Duration::from_millis(800);
+const GIVE_BACK_ITSELF: Duration = Duration::from_millis(40);
 /// How long an app already in front gets to open the request in its own window.
 const SAME_WINDOW_GRACE: Duration = Duration::from_millis(400);
 

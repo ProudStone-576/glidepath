@@ -95,6 +95,11 @@ def classify(error, verdict: str | None, mode: str) -> str:
     return FAILED
 
 
+def nothing_ran(error) -> bool:
+    """The step was refused before any input was posted."""
+    return classify(error, None, "") in (STALE_TARGET, CONTEXT_CHANGED, SCREEN_MOVED, SLOW_READ, NOT_INSTALLED)
+
+
 class Budget:
     """Failures in a row per group. A step that acts clears every count."""
 

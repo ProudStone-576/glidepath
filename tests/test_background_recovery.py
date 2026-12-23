@@ -289,7 +289,9 @@ def test_continue_after_the_user_took_over_knows_the_stopped_task(monkeypatch, m
             first = (await until(ws, "computer.commands"))["cmds"][0]
             await send(ws, "computer.input.nack", scope="user-input", cmd_ids=[first["cmd_id"]])
             await until(ws, "computer.label.updated", label="Paused")
-            # After a stop the next task waits for a newer frame.
+            # After a stop the next task waits for a newer frame (Windows'
+            # clock moves in steps of 16 ms).
+            await asyncio.sleep(0.02)
             await ws.send(HEADER.pack(1, s.clock.now() + 0.001, 18) + frame()[HEADER.size :])
             await run_tasks(ws, s, ["continue"])
 

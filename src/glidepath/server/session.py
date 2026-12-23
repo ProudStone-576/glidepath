@@ -274,6 +274,8 @@ class Session:
         self.focus_moved_t = 0.0
         self.focus_moved_serial = 0
         self.held = set()
+        self.reader = None  # the task that reads the client's messages (receive)
+        self.deaf = False  # stopping inside `reader`: the client's answers wait until it is over
         self.mouse_let_go = False  # the client let go of the button the agent held (computer.input.nack)
         # Text typed since the last Return, for the whole session: every task,
         # MCP act and Live act gets a fresh gate, and a command typed in one
@@ -696,6 +698,7 @@ class Session:
             await self.emit("error", code="audio", message=failure or _transcription_error(self.cfg.stt, exc))
 
     async def receive(self, msg):
+        self.reader = asyncio.current_task()
         if isinstance(msg, bytes):
             self.media(msg)
             return
@@ -1596,6 +1599,7 @@ class Session:
 
     async def stop(self, notify=True):
         self.stopping = True
+        self.deaf = asyncio.current_task() is self.reader
         try:
             cancelled = []
             self.drop_audio()
@@ -1620,7 +1624,7 @@ class Session:
         finally:
             # Never leave the session busy for good, even when the caller is
             # cancelled while waiting.
-            self.stopping = False
+            self.stopping = self.deaf = False
         if notify:
             await self.label("Paused")
             await self.publish_tasks()

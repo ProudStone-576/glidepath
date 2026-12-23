@@ -1806,6 +1806,44 @@ fn elements_are_read_again_after_input_and_when_the_picture_changes() {
     assert_eq!(h.ax_asked.borrow().len(), 4);
 }
 
+/// A browser builds a page's elements only once someone reads them, and
+/// draws nothing new for it: a still picture is read again soon, then less
+/// and less often.
+#[test]
+fn elements_that_come_without_a_new_picture_are_found_soon() {
+    let (mut c, mut brain, h) = drive_with_table(vec![button("Back", [10, 10, 80, 30], true)]);
+    while !brain.idle() {}
+    *h.ax_background.borrow_mut() = true;
+    let read = |c: &mut Client<MemTransport>, brain: &mut Brain| {
+        let before = h.ax_asked.borrow().len();
+        assert!(c.capture_once().unwrap());
+        brain.expect("media");
+        brain.expect("media.frame.meta");
+        let asked = h.ax_asked.borrow().clone();
+        if asked.len() > before {
+            h.ax_finished.borrow_mut().push(*asked.last().unwrap());
+            assert!(c.pump(Duration::ZERO).unwrap().is_none());
+        }
+        (asked.len() > before, brain.expect("ax.elements"))
+    };
+    assert!(read(&mut c, &mut brain).0);
+    h.tree
+        .borrow_mut()
+        .push(button("Opening hours", [30, 170, 90, 20], true));
+    assert!(!read(&mut c, &mut brain).0, "not with every frame");
+    std::thread::sleep(Duration::from_millis(610));
+    let (again, table) = read(&mut c, &mut brain);
+    assert!(again);
+    assert_eq!(table["elements"][1]["title"], json!("Opening hours"));
+    // Nothing new since: 300 ms, then 600.
+    std::thread::sleep(Duration::from_millis(310));
+    assert_eq!(read(&mut c, &mut brain).1["unchanged"], json!(true));
+    std::thread::sleep(Duration::from_millis(310));
+    assert!(!read(&mut c, &mut brain).0, "twice as long");
+    std::thread::sleep(Duration::from_millis(310));
+    assert!(read(&mut c, &mut brain).0);
+}
+
 /// The brain's stop is already here when a batch comes up: none of it runs,
 /// and the next task's commands do.
 #[test]

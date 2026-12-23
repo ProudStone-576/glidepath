@@ -50,15 +50,20 @@ mod host {
 
     fn approve(message: &str) -> bool {
         let text = HSTRING::from(message);
+        let before = win::launch::front_window();
         // SAFETY: both strings live until this modal call returns.
-        unsafe {
+        let yes = unsafe {
             MessageBoxW(
                 None,
                 &text,
                 w!("Glidepath · Confirm action"),
                 MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST,
             ) == IDYES
+        };
+        if yes {
+            win::launch::give_back(before);
         }
+        yes
     }
 
     fn packet(input: &mut impl Read) -> io::Result<Vec<u8>> {

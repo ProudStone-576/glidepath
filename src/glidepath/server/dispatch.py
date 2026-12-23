@@ -450,6 +450,7 @@ NOT_IN_FRONT_HINT = (
 # The client refused an approved line: the window in front or the focused
 # element is not the one the user approved it in (safety/authority.py).
 CONTEXT_CHANGED = "context_changed"
+DEAF_LET_GO_S = 0.05  # SessionBrain._let_go_limit
 CONTEXT_HINT = (
     "the window or the focused element changed after the user approved it, so nothing was done and that "
     "approval no longer counts. Look at the new screenshot and plan the step again."
@@ -726,6 +727,11 @@ class SessionBrain(Brain):
         if self.executor.s.mouse_let_go:
             self._held_at = None
         await super()._let_go_before_exit(why)
+
+    def _let_go_limit(self):
+        """A stop inside the receive loop cannot see the move back confirmed:
+        the move and the release go out one after the other, in that order."""
+        return DEAF_LET_GO_S if self.executor.s.deaf else super()._let_go_limit()
 
     def frontmost_app(self):
         """The client's last report (client.state); None in Private mode when
