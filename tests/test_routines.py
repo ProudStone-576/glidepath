@@ -85,7 +85,7 @@ class App:
 
 
 @asynccontextmanager
-async def app(tmp_path, monkeypatch, *, mode="dry-run", enabled=True):
+async def app(tmp_path, monkeypatch, *, mode="dry-run", enabled=True, learn=False):
     def unexpected(*args):
         pytest.fail("a clean replay must not construct a planner")
 
@@ -94,7 +94,12 @@ async def app(tmp_path, monkeypatch, *, mode="dry-run", enabled=True):
     client = App(tmp_path)
     try:
         await client.session.create(
-            dict(mode=mode, modes=[mode], target_app="FixtureApp", capabilities=["routines"] if enabled else [])
+            dict(
+                mode=mode,
+                modes=[mode],
+                target_app="FixtureApp",
+                capabilities=["routines"] * enabled + ["routines.learn"] * learn,
+            )
         )
         client.frame(FIELD, BUTTON, SEND)
         yield client

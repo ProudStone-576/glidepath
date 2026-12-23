@@ -51,6 +51,9 @@ class Outcome:
     posted_after_stop: int = 0
     trace: list[dict] = field(default_factory=list)
     routine: dict | None = None  # the save offer on a verified done (task.updated.routine)
+    # Brain time per command: from the client's answer (result, frame, table,
+    # state) to the next command, by time.perf_counter.
+    overhead_ms: list[float] = field(default_factory=list)
 
 
 class SimPlanner:
@@ -230,6 +233,7 @@ class Bench:
         last_cmd: list[str] = []
         finished: float | None = None
         states: dict[int, str] = {}
+        answered: float | None = None
 
         async with connect(f"ws://127.0.0.1:{self.port}/v1/session", max_size=8 << 20) as ws:
 
@@ -327,6 +331,8 @@ class Bench:
                             await asyncio.sleep(0.02)
                             await event("input.text.append", text=text)
                         elif kind == "computer.commands":
+                            if answered is not None:
+                                out.overhead_ms.append((time.perf_counter() - answered) * 1000)
                             results = []
                             for c in data["cmds"]:
                                 line = c["line"]
@@ -357,6 +363,7 @@ class Bench:
                                     acted += line.split()[0] in ACTING
                             await event("computer.command.results", results=results)
                             await observe()
+                            answered = time.perf_counter()
                             if interrupt_after is not None and acted >= interrupt_after and not stop_at:
                                 stop_at.append(time.monotonic())
                                 await event("computer.input.nack", scope=nack, cmd_ids=[], released=[])

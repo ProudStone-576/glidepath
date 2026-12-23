@@ -36,7 +36,7 @@ from ..safety.acting import AgentActing, LockUnavailable
 from ..safety import egress
 from ..safety.consequence import PendingContent
 from ..safety.gate import TypedLine
-from ..tasks import TaskStore
+from ..tasks import TaskStore, demonstrations
 from ..tasks.routines import Recording
 from ..elements import ElementStore
 from ..types import Frame
@@ -451,6 +451,7 @@ class Session:
             # "your voice stays on this Mac" only when its brain reports this.
             voice_local=voice_stays_local(self.cfg),
             **({"routines": True} if "routines" in self.capabilities else {}),
+            **({"routines_learn": True} if self.learns else {}),
         )
         await self.emit("computer.label.updated", label=self.status)
         if self.warming is None and split_spec(self.cfg.provider)[0] in WARM_VENDORS:
@@ -730,6 +731,7 @@ class Session:
                 if d.get("ax_focus"):
                     self.focus_reports = True  # this client reports focus (WireGate waits for it)
                 self.state_t = time.monotonic()
+                self.elements.poke()  # a replay may be waiting for this focus
                 if "drive_consent" in d:
                     self.consent = self.drive_consent(d["drive_consent"])
                     if not self.consent and self.mode == "drive":
@@ -755,6 +757,11 @@ class Session:
                     # The whole list is refused; the earlier one stays. Its own
                     # code, so the client keeps the session and says so.
                     await self.emit("error", code="routines_invalid", message=f"Saved routines not loaded: {exc}")
+            case "routine.demonstrated":
+                # Data for the user to review and save. It runs nothing.
+                if not self.learns:
+                    raise ValueError("demonstrations unavailable")
+                await self.emit("routine.review", **demonstrations.review(d, self.target_app))
             case "memory.set":
                 text = d.get("text")
                 if not isinstance(text, str) or len(text) > MAX_MEMORY_CHARS:
@@ -866,6 +873,12 @@ class Session:
         if self.local:
             return False
         return bool(self.target_app) or "ax.elements" in self.capabilities
+
+    @property
+    def learns(self):
+        """The client shows demonstrations, stores conditions with a routine
+        and keeps count of how its replays went (capability routines.learn)."""
+        return bool(self.target_app) and {"routines", "routines.learn"} <= self.capabilities and not self.local
 
     @property
     def private_capture(self):
@@ -1030,6 +1043,9 @@ class Session:
             raise DryRunOnly()
         previous = self.mode
         self.mode = mode or self.mode
+        # Switched off after failures: the planner runs the saved request, and
+        # a run that worked offers what it did as the new version.
+        relearn, routine = (routine, None) if routine and routine.off else (None, routine)
         try:
             b = self.brain(provider, decider, planning=True, model=NoModel() if routine else None)
         except Exception:
@@ -1043,8 +1059,8 @@ class Session:
         self.stopped.discard(t.id)
         self.current = t.id
         if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
-            b.recording = Recording(t.title, self.target_app)
-        self.job = asyncio.create_task(self.plan(b, t, routine))
+            b.recording = Recording(relearn.request if relearn else t.title, self.target_app)
+        self.job = asyncio.create_task(self.plan(b, t, routine, relearn))
         return self.describe(t)
 
     async def fresh(self):
@@ -1065,19 +1081,37 @@ class Session:
             await self.label("Listening")
             await self.publish_tasks()
 
-    async def plan(self, b, t, routine=None):
+    async def replayed(self, routine, outcome):
+        """Tell a client that keeps count how its routine did. A dry run
+        changes nothing on the screen, so it says nothing about the routine."""
+        if self.learns and (self.mode != "dry-run" or outcome.reason == routines.OFF):
+            await self.emit("routine.replayed", **outcome.event(routine))
+
+    async def plan(self, b, t, routine=None, relearn=None):
         candidate = None
         try:
             await self.publish_tasks()
             await self.label("Thinking")
-            async with asyncio.timeout(self.cfg.max_seconds):
+            async with asyncio.timeout(self.cfg.max_seconds) as limit:
                 await self.fresh()
                 self.planning = b
                 try:
-                    if routine is None:
+                    if relearn is not None:
+                        await self.replayed(relearn, routines.Replay(None, routines.OFF))
+                        result = await b.run(relearn.request)
+                    elif routine is None:
                         result = await b.run(t.title)
                     else:
-                        result = await routines.replay(b, routine)
+                        try:
+                            outcome = await routines.replay(b, routine)
+                        except asyncio.CancelledError:
+                            why = routines.FAILED if limit.expired() else routines.STOPPED
+                            with suppress(Exception):  # the client may be gone
+                                await self.replayed(routine, routines.Replay(None, why))
+                            raise
+                        # Before the task's own end: a one-off client leaves on that.
+                        await self.replayed(routine, outcome)
+                        result = outcome.result
                         if result is None:
                             if self.guard_tripped() or self.stopping:
                                 raise ValueError("capture stopped")
@@ -1110,7 +1144,7 @@ class Session:
                     self._receipts[t.id] = proof
                 self.tasks.note(result.summary or result.status, t.id)
                 if getattr(b, "recording", None) is not None and verified_enough(result):
-                    candidate = b.recording.candidate(result.status)
+                    candidate = b.recording.candidate(result.status, self.elements.latest if self.learns else None)
             else:
                 message = failure_message(result)
                 self.tasks.note(failure_note(result, message), t.id)

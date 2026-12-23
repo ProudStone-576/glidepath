@@ -252,6 +252,21 @@ class ElementStore:
             await self._replaced.wait()
         return self.latest
 
+    async def news(self, timeout: float) -> bool:
+        """Wait for the next report from the client: a table, or its state
+        (`poke`). False when none came in time."""
+        self._changed.clear()
+        try:
+            async with asyncio.timeout(timeout):
+                await self._changed.wait()
+        except TimeoutError:
+            return False
+        return True
+
+    def poke(self) -> None:
+        """The client reported something else a waiter may look at: the focus."""
+        self._changed.set()
+
     async def wait_for(self, seq: int, width: int, height: int, timeout: float = 0.3) -> ElementTable | None:
         """The newest table for this frame size, waiting (bounded) for one
         read at or after frame `seq` when the newest is older."""

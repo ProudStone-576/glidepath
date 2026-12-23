@@ -796,7 +796,7 @@ class SessionBrain(Brain):
                 if cmd.verb in COORD_VERBS:
                     x, y = ("x1", "y1") if cmd.verb == "drag" else ("x", "y")
                     hit = self._hit(cmd.args[x], cmd.args[y])
-                self.recording.acknowledge(cmd, hit)
+                self.recording.acknowledge(cmd, hit, self.table)
 
     async def report(self, timing):
         c = timing.clocks()
