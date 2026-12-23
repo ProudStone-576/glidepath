@@ -87,6 +87,16 @@ pub struct HitPart {
     pub secure: bool,
 }
 
+/// What one of the user's own clicks landed on, while they show a task
+/// (`demo`): as `hit_chain`, and whether a dialog holds it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shown {
+    pub pid: u32,
+    /// Empty when `pid` is not the app that was asked about.
+    pub chain: Vec<HitPart>,
+    pub dialog: bool,
+}
+
 pub trait Accessibility {
     /// The bound target's accessibility tree, rects in pixels of the frame
     /// that shows `region` at `frame` size. Reads only that process.
@@ -112,6 +122,22 @@ pub trait Accessibility {
     /// the backend cannot tell. A quick check of one control when reading
     /// the whole tree is too slow.
     fn hit_chain(&mut self, _x: f64, _y: f64) -> Option<(u32, Vec<HitPart>)> {
+        None
+    }
+    /// The control of `app` under a point the user clicked. For any other app
+    /// only its process id is read.
+    fn shown_at(&mut self, app: u32, x: f64, y: f64) -> Option<Shown> {
+        let (pid, mut chain) = self.hit_chain(x, y)?;
+        if pid != app {
+            chain.clear();
+        }
+        let dialog = chain.iter().any(|p| p.role == "dialog");
+        Some(Shown { pid, chain, dialog })
+    }
+    /// The text of the plain field of `app` under a point, for one comparison
+    /// on this device (`demo`). None for a password field, for anything that
+    /// is not a field, and where a backend cannot read it.
+    fn value_at(&mut self, _app: u32, _x: f64, _y: f64) -> Option<String> {
         None
     }
     /// Start reading `target`'s tree in the background; the result comes

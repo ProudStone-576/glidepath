@@ -261,7 +261,7 @@
       "properties": {
         "name": {"type": "string", "description": "As in routines.set."},
         "ok": {"type": "boolean", "description": "Every step ran, and the plan's after conditions held if it has any."},
-        "checked": {"const": true, "description": "The plan's after conditions were seen: a verified success."},
+        "checked": {"type": "boolean", "description": "The plan's after conditions were seen: a verified success."},
         "step": {"type": "integer", "minimum": 1, "maximum": 40, "description": "The one-based step it ended at."},
         "reason": {"enum": ["interface_changed", "precondition", "postcondition", "refused", "stopped", "planned", "failed", "off"], "description": "interface_changed: no control, or more than one, has the step's role and name. precondition: something the routine needs was not there or not ready. postcondition: every step ran and the screen did not show the result. refused: the safety gate or the user said no. stopped: the user stopped it, which is not a failure. planned: it reached a step that was always the planner's. failed: no answer or no readable screen. off: the client sent it switched off, so the planner runs the request and a verified run offers the new version."}
       },

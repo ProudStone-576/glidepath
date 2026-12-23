@@ -186,7 +186,9 @@ async def run_all() -> list[dict]:
             ms = await step_overhead(bench)
             print(f"ten presses: brain time per step median {statistics.median(ms):.1f} ms, worst {ms[-1]:.1f} ms")
             slow = await slow_app(bench)
-            print(f"an app that shows the next control late: {slow['presses']} of 2 steps, M{slow['calls']}, {slow['ms']:.0f} ms")
+            print(
+                f"an app that shows the next control late: {slow['presses']} of 2 steps, M{slow['calls']}, {slow['ms']:.0f} ms"
+            )
     return rows
 
 

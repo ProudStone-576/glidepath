@@ -35,6 +35,8 @@ pub mod ev {
     /// macOS app companion events; this skeleton does not send them yet.
     pub const MEMORY_SET: &str = "memory.set";
     pub const ROUTINES_SET: &str = "routines.set";
+    /// What the user showed (capability `routines.learn`).
+    pub const ROUTINE_DEMONSTRATED: &str = "routine.demonstrated";
     pub const ANSWER_INSERT: &str = "answer.insert";
     /// TODO(draw): drawing feedback (docs/draw.md); sent only by clients with
     /// the `draw` capability, which this client does not have yet.
@@ -55,9 +57,11 @@ pub mod ev {
     pub const LIVE_TRANSCRIPT: &str = "live.transcript";
     pub const LIVE_ACTIVITY: &str = "live.activity";
     pub const AX_QUERY: &str = "ax.query";
+    pub const ROUTINE_REVIEW: &str = "routine.review";
+    pub const ROUTINE_REPLAYED: &str = "routine.replayed";
 }
 
-pub const CLIENT_TO_BRAIN: [&str; 19] = [
+pub const CLIENT_TO_BRAIN: [&str; 20] = [
     ev::SESSION_CREATE,
     ev::INPUT_TEXT_APPEND,
     ev::INPUT_AUDIO_END,
@@ -75,10 +79,11 @@ pub const CLIENT_TO_BRAIN: [&str; 19] = [
     ev::AX_ELEMENTS,
     ev::MEMORY_SET,
     ev::ROUTINES_SET,
+    ev::ROUTINE_DEMONSTRATED,
     ev::ANSWER_INSERT,
     ev::DRAW_EVENT,
 ];
-pub const BRAIN_TO_CLIENT: [&str; 15] = [
+pub const BRAIN_TO_CLIENT: [&str; 17] = [
     ev::SESSION_CREATED,
     ev::LABEL_UPDATED,
     ev::COMMANDS,
@@ -94,6 +99,8 @@ pub const BRAIN_TO_CLIENT: [&str; 15] = [
     ev::LIVE_TRANSCRIPT,
     ev::LIVE_ACTIVITY,
     ev::AX_QUERY,
+    ev::ROUTINE_REVIEW,
+    ev::ROUTINE_REPLAYED,
 ];
 
 /// Capabilities this skeleton implements. `live` and `voice.out` come later.
@@ -353,6 +360,9 @@ pub struct SessionCreated {
     /// The brain accepts `routines.set` from this client.
     #[serde(default)]
     pub routines: bool,
+    /// The brain also takes demonstrations and reports how replays went.
+    #[serde(default)]
+    pub routines_learn: bool,
     #[serde(default)]
     pub provider: Option<String>,
     #[serde(default)]
@@ -510,6 +520,30 @@ pub struct TaskUpdated {
     pub routine: Option<Value>,
 }
 
+/// The answer to a demonstration: a routine the user may save, or in words
+/// why nothing can be saved.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct RoutineReview {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// How one replay of a saved routine ended. The client keeps the counts.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct RoutineReplayed {
+    pub name: String,
+    pub ok: bool,
+    /// The routine's own `after` conditions were seen.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub checked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 /// A decoded brain event. Events this skeleton does not act on stay `Other`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BrainEvent {
@@ -524,6 +558,8 @@ pub enum BrainEvent {
     LiveState(LiveState),
     LiveTranscript(LiveTranscript),
     LiveActivity(LiveActivity),
+    RoutineReview(RoutineReview),
+    RoutineReplayed(RoutineReplayed),
     Other(String),
 }
 
@@ -555,6 +591,8 @@ impl BrainEvent {
             ev::LIVE_STATE => BrainEvent::LiveState(data(&env)?),
             ev::LIVE_TRANSCRIPT => BrainEvent::LiveTranscript(data(&env)?),
             ev::LIVE_ACTIVITY => BrainEvent::LiveActivity(data(&env)?),
+            ev::ROUTINE_REVIEW => BrainEvent::RoutineReview(data(&env)?),
+            ev::ROUTINE_REPLAYED => BrainEvent::RoutineReplayed(data(&env)?),
             other if BRAIN_TO_CLIENT.contains(&other) => BrainEvent::Other(other.to_string()),
             other => return Err(format!("unknown event {other}")),
         })

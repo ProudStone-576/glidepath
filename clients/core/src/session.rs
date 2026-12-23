@@ -47,6 +47,9 @@ pub struct ClientConfig {
     /// Some, even empty, offers the `routines` capability: the brain then
     /// replays "run <name>" and offers a candidate after a verified task.
     pub routines: Option<Vec<Value>>,
+    /// The host stores conditions with a routine, counts its replays and can
+    /// send a demonstration (capability `routines.learn`, with `routines`).
+    pub learn: bool,
     /// The host changes the look of its on-screen text and its pointer speed
     /// itself when the user asks (capability `look`), so a Live model that
     /// hears the same words leaves it alone.
@@ -65,6 +68,7 @@ impl ClientConfig {
             screen_elements: false,
             skip_pids: Vec::new(),
             routines: None,
+            learn: false,
             look: false,
         }
     }
@@ -168,7 +172,7 @@ const KEEP_TABLES: usize = 8;
 pub struct Client<T: Transport> {
     pub cfg: ClientConfig,
     t: T,
-    b: Backends,
+    pub(crate) b: Backends,
     started: Instant,
     ids: u64,
     pub session: Option<String>,
@@ -293,7 +297,7 @@ impl<T: Transport> Client<T> {
         self.stopped
     }
 
-    fn send(&mut self, kind: &str, data: &impl Serialize) -> Result<(), String> {
+    pub(crate) fn send(&mut self, kind: &str, data: &impl Serialize) -> Result<(), String> {
         self.ids += 1;
         let text = encode(kind, self.session.as_deref(), self.now(), self.ids, data);
         self.t.send_text(text)
@@ -325,6 +329,9 @@ impl<T: Transport> Client<T> {
         }
         if self.cfg.routines.is_some() {
             capabilities.push("routines".to_string());
+            if self.cfg.learn {
+                capabilities.push("routines.learn".to_string());
+            }
         }
         if self.drawer.is_some() {
             capabilities.push("draw".to_string());
@@ -762,6 +769,8 @@ impl<T: Transport> Client<T> {
             | BrainEvent::LiveTranscript(_)
             | BrainEvent::LiveState(_)
             | BrainEvent::TaskUpdated(_)
+            | BrainEvent::RoutineReview(_)
+            | BrainEvent::RoutineReplayed(_)
             | BrainEvent::Other(_) => {}
         }
         Ok(())

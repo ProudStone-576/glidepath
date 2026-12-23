@@ -118,6 +118,8 @@ pub struct FakeAccessibility {
     pub focus_reads: Rc<RefCell<u32>>,
     /// When set, `tree` fails with it (an app too slow to read whole).
     pub tree_error: Rc<RefCell<Option<String>>>,
+    /// Where a field's text was read (`value_at`).
+    pub values_read: Rc<RefCell<Vec<(f64, f64)>>>,
 }
 
 impl Accessibility for FakeAccessibility {
@@ -207,6 +209,20 @@ impl Accessibility for FakeAccessibility {
         }
         let (pid, _) = out.last()?.clone();
         Some((pid, out.into_iter().rev().map(|(_, p)| p).collect()))
+    }
+    fn value_at(&mut self, app: u32, x: f64, y: f64) -> Option<String> {
+        fn field(n: &AxNode, r: [f64; 4]) -> Option<&AxNode> {
+            let same = n.role == "field" && (0..4).all(|i| n.rect[i] as f64 == r[i]);
+            if n.secure || same {
+                return (!n.secure).then_some(n);
+            }
+            n.children.iter().find_map(|c| field(c, r))
+        }
+        let (pid, chain) = self.hit_chain(x, y)?;
+        self.values_read.borrow_mut().push((x, y));
+        let part = chain.first().filter(|p| pid == app && !p.secure)?;
+        let tree = self.tree.borrow();
+        tree.iter().find_map(|n| field(n, part.rect))?.value.clone()
     }
 }
 
@@ -317,6 +333,7 @@ pub struct FakeHandles {
     pub focus: Rc<RefCell<Option<crate::backend::Focused>>>,
     pub focus_reads: Rc<RefCell<u32>>,
     pub tree_error: Rc<RefCell<Option<String>>>,
+    pub values_read: Rc<RefCell<Vec<(f64, f64)>>>,
     pub foreground: Rc<RefCell<Option<TargetBinding>>>,
     pub posted: Rc<RefCell<Vec<(Mode, PlannedEvent)>>>,
     pub held: Rc<RefCell<Held>>,
@@ -355,6 +372,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         focus: ax.focus.clone(),
         focus_reads: ax.focus_reads.clone(),
         tree_error: ax.tree_error.clone(),
+        values_read: ax.values_read.clone(),
         foreground: capture.foreground.clone(),
         posted: input.posted.clone(),
         held: input.held.clone(),

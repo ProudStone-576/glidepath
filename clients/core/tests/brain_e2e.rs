@@ -536,3 +536,75 @@ fn the_real_brain_draws_on_the_overlay_in_guide_mode() {
     }
     assert!(h.posted.borrow().is_empty(), "nothing was clicked or typed");
 }
+
+#[test]
+fn a_demonstration_comes_back_as_a_routine_or_in_words_why_not() {
+    use glidepath_client_core::demo::{Input, Seen};
+    let Some(b) = brain() else { return };
+    let node = |role: &str, title: &str, x: i64| AxNode {
+        role: role.into(),
+        title: Some(title.into()),
+        enabled: true,
+        owner: Some(APP),
+        rect: [x, 100, 80, 30],
+        ..Default::default()
+    };
+    let show = |clicks: &[f64]| {
+        let (backends, h) = fakes::backends(Some(APP));
+        *h.tree.borrow_mut() = vec![node("button", "Library", 0), node("field", "Search songs", 100)];
+        let mut cfg = ClientConfig::new("glidepath-test/0.1");
+        (cfg.routines, cfg.learn) = (Some(vec![]), true);
+        cfg.scope = CaptureScope::Private {
+            display: 1,
+            binding: APP,
+            name: "Player".into(),
+        };
+        let t = WsTransport::connect(&b.url, Duration::from_secs(5)).unwrap();
+        let mut c = Client::new(cfg, t, backends);
+        assert!(c.start(Duration::from_secs(5)).unwrap().routines_learn);
+        let mut d = c.demonstrate("find tame impala").unwrap();
+        for (i, x) in clicks.iter().enumerate() {
+            let t = i as f64;
+            let input = Input::Click { x: *x, y: 110.0 };
+            c.watch(&mut d, [Seen { input, t }], t);
+        }
+        h.tree.borrow_mut()[1].value = Some("tame impala".into());
+        c.watch(
+            &mut d,
+            [Seen {
+                input: Input::Typed,
+                t: 9.0,
+            }],
+            9.0,
+        );
+        h.tree.borrow_mut().push(node("button", "Shuffle", 200));
+        c.end_demonstration(d).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            match c.pump(Duration::from_millis(100)).unwrap() {
+                Some(BrainEvent::RoutineReview(r)) => return r,
+                Some(BrainEvent::Error(e)) => panic!("{e:?}"),
+                _ => {}
+            }
+        }
+        panic!("no answer: {:?}", c.log);
+    };
+    let review = show(&[10.0, 110.0]);
+    assert_eq!(review.reason, None);
+    assert_eq!(
+        review.routine.unwrap(),
+        serde_json::json!({
+            "request": "find tame impala",
+            "target": "Player",
+            "steps": [
+                {"action": "press", "role": "button", "label": "Library"},
+                {"action": "type", "role": "field", "label": "Search songs", "word": 2, "words": 2},
+            ],
+            "before": [{"role": "field", "title": "Search songs"}],
+            "after": {"appeared": [{"role": "button", "title": "Shuffle"}]},
+        })
+    );
+    let review = show(&[]);
+    assert!(review.routine.is_none());
+    assert!(review.reason.unwrap().contains("only the AI can do"));
+}
