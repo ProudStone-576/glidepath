@@ -213,6 +213,28 @@ def named(text: str) -> list[str]:
     return out
 
 
+_REPLIES = re.compile(
+    r"(?i)\s*(?:yes|yeah|yep|no|nope|ok(?:ay)?|sure|either|both|neither|none|any|i mean\w*|it'?s|that one|this one|"
+    r"the (?:\w+ )?one|the (?:first|second|third|fourth|last|other|left|right|top|bottom|upper|lower|middle)|number \d+)\b"
+)
+
+
+def answers(text: str, question: str) -> bool:
+    """Whether what the user says next answers the question a task ended
+    with, and so belongs to that request. Else it is a new request, and
+    nothing the old one allowed may count for it. Measured with qwen3-vl:4b:
+    "tidy the message tray, all 34 messages can be marked as read" was taken
+    for the answer to "which report 48 do you mean?"."""
+    if Scope.of(text).known:
+        return False
+    said = content_words(text)
+    return (
+        len(re.findall(r"\w+", text)) <= 3
+        or bool(_REPLIES.match(text))
+        or len(said & content_words(question)) * 3 >= max(1, len(said))
+    )
+
+
 def _squeezed(text: str) -> str:
     return re.sub(r"[\W_]+", "", text.casefold())
 
@@ -314,6 +336,10 @@ class Scope:
         """The request says this label: every word of it that means something."""
         own = content_words(label)
         return bool(own) and own <= self.words
+
+    def chooses(self, label: str) -> bool:
+        """The request says this label, and it is no deed: "table 12", not "Apply"."""
+        return self.names(label) and not content_words(label) & _DEEDS
 
     def speaks_of(self, *labels: str) -> bool:
         """The request and one of these labels share a word that means something,

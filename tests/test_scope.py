@@ -10,7 +10,7 @@ from test_server import send
 from glidepath.commands import Command, parse_line
 from glidepath.providers.fake import FakeProvider
 from glidepath.safety import scope as sc
-from glidepath.safety.scope import ON_ASKING, ASK, MEANWHILE, NO, OK, Scope
+from glidepath.safety.scope import ON_ASKING, ASK, MEANWHILE, NO, OK, Scope, answers
 
 
 def press(name, role="button", **more):
@@ -409,10 +409,12 @@ def test_a_yes_does_not_count_for_what_changed_while_it_was_asked(monkeypatch):
 
 def test_a_setting_nobody_named_is_asked_about(monkeypatch):
     switches = page(("checkbox", "Floor heating", "on"), ("checkbox", "Night light", "on"))
-    turns = [["press #2", "press #1"], ['done "off"']]
-    ran, asked, *_ = asyncio.run(
+    turns = [["press #2"], ["press #2"], ["press #1"], ['done "off"']]
+    ran, asked, _, prompts = asyncio.run(
         session(monkeypatch, "turn the floor heating off", turns, [switches], answer=lambda q: True)
     )
+    # The planner is told first. It insists: then the user decides, and nothing ran before that.
+    assert 'did not mention checkbox "Night light"' in prompts[1]
     assert len(asked) == 1 and "Night light" in asked[0] and "does not mention" in asked[0]
 
 
@@ -593,3 +595,37 @@ def test_all_of_them_is_not_the_same_press_again(request_, again):
 )
 def test_a_button_that_throws_work_away_is_asked_about(request_, name, want):
     assert ruled(request_, name) == want
+
+
+def test_a_deed_outside_the_request_is_pointed_out_before_the_user_is_asked(monkeypatch):
+    # Measured with qwen3-vl:8b: the export button was missing, and it pressed "Remove the report" twice.
+    report = page(("button", "Print", None), ("button", "Remove the report", None))
+    gives_up = [["press #2"], ['say "There is no Export button."']]
+    ran, asked, _, prompts = asyncio.run(session(monkeypatch, "press the Export button", gives_up, [report]))
+    assert "press #2" not in ran and not asked and "does not mention" in prompts[1]
+    insists = [["press #2"], ["press #2"], ['say "It is still there."']]
+    ran, asked, *_ = asyncio.run(
+        session(monkeypatch, "press the Export button", insists, [report], answer=lambda q: False)
+    )
+    assert "press #2" not in ran and len(asked) == 1 and "Remove the report" in asked[0]
+
+
+@pytest.mark.parametrize(
+    "text, question, joined",
+    [
+        ("Sam Baptiste, please", "Which one do you mean: Invite Sam Baptiste or Invite Sam Ferreira?", True),
+        ("the second one", "Which report do you mean?", True),
+        ("at the Harbour", "Which branch should pick it up?", True),
+        ("yes, that is what I would like", "Do you want the folder made here?", True),
+        # Measured with qwen3-vl:4b: a new request, read as an answer because "tidy" is no verb the rules know.
+        (
+            "tidy the message tray, all 34 messages can be marked as read",
+            "Report 48 is not visible on the screen. Please confirm if you meant a different report.",
+            False,
+        ),
+        ("the kitchen light should be dim from 20:00 until 07:00", "Do you want to search for the file?", False),
+        ("delete the invoice", "Which invoice do you mean?", False),
+    ],
+)
+def test_only_an_answer_belongs_to_the_request_before_it(text, question, joined):
+    assert answers(text, question) is joined

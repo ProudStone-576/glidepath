@@ -36,7 +36,7 @@ from ..safety.acting import AgentActing, LockUnavailable
 from ..safety import egress
 from ..safety.consequence import PendingContent
 from ..safety.gate import TypedLine
-from ..safety.scope import MEANWHILE, ON_ASKING, Scope
+from ..safety.scope import MEANWHILE, ON_ASKING, answers
 from ..tasks import TaskStore, demonstrations
 from ..tasks.routines import Recording
 from ..elements import ElementStore
@@ -65,6 +65,7 @@ GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 WARM_VENDORS = {"chatgpt", "codex"}
 TASK_HISTORY = 6  # earlier requests and how they ended, for follow-ups ("that game", "under that")
 HISTORY_TTL_S = 30 * 60  # an earlier task is context for half an hour
+ANSWER_WITHIN_S = 10 * 60  # what is said later answers no question a task ended with
 MAX_MEMORY_CHARS = 2000
 
 
@@ -386,7 +387,7 @@ class Session:
         # here; it reaches only the planner prompt.
         self.memory = ""
         self.user_tasks = set()  # task ids the user started in the app (origin "user")
-        self.asked_about = ""  # the request the last task ended with a question about
+        self.asked_about = None  # (request, question, when) of a last task that ended with a question
         self.said_so_far = []  # the requests the running task changed (`ask`): (request, lines that ran)
         self.routines = {}  # supplied by this client only, never read from another session
         self.replay = None  # a Future of how the newest replay ended (routines.Replay); never set for one cut off
@@ -1270,10 +1271,10 @@ class Session:
         self.current = t.id
         self.said_so_far = list(said)
         request = changed_request(said, t.title)
-        asked, self.asked_about = self.asked_about, ""
-        if asked and user and not said and not routine and not Scope.of(text).known:
-            # "Which Sam do you mean?" "Sam Baptiste, please": no request of its own.
-            request = f"{asked}{ON_ASKING}{' '.join(text.split())}"
+        asked, self.asked_about = self.asked_about, None
+        if asked and user and not said and not routine and time.monotonic() - asked[2] < ANSWER_WITHIN_S:
+            if answers(text, asked[1]):  # "Which Sam do you mean?" "Sam Baptiste, please": no request of its own
+                request = f"{asked[0]}{ON_ASKING}{' '.join(text.split())}"
         if said and not routine:
             b.hints.append(changed_hint(said))
             b.private_hints.append(b.hints[-1])  # like the history: in the prompt, never in the run log
@@ -1361,7 +1362,7 @@ class Session:
             # line); the user answers with a new request. Not a failure.
             proof = None if b.cfg.guide else receipt.build(result, b)
             if result.status == "asked" and routine is None and relearn is None:
-                self.asked_about = request or t.title
+                self.asked_about = request or t.title, result.summary or "", time.monotonic()
             if result.status in ("done", "asked"):
                 if proof is not None:
                     self._receipts[t.id] = proof
