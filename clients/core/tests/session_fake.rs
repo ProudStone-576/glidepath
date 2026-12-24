@@ -2313,3 +2313,33 @@ fn the_pointer_travels_before_the_last_checks_and_the_user_can_cut_it_short() {
     let after: Vec<String> = h.posted.borrow()[before..].iter().map(|(_, e)| e.to_string()).collect();
     assert_eq!(after.last().map(String::as_str), Some("mouse_up left"), "{after:?}");
 }
+
+#[test]
+fn a_new_click_is_held_apart_from_the_last_one_before_the_last_checks() {
+    // Measured on Windows: two clicks on one file by two tasks made a double
+    // click, which opened it.
+    let (mut c, mut brain, h, _shown) = drawing_session(Mode::Drive, vec![]);
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            cmd("c1", "click 300 300"),
+            cmd("c2", "click 300 300 left x2"),
+            cmd("c3", "move 300 300"),
+            cmd("c4", "scroll 300 300 0 3")
+        ]),
+    );
+    assert!(r.iter().all(|r| r["ok"] == json!(true)), "{r:?}");
+    let apart: Vec<_> = h.apart.borrow().iter().map(|(x, y, _)| (*x, *y)).collect();
+    assert_eq!(
+        apart,
+        [(300.5, 300.5); 2],
+        "each click once, its own two presses together"
+    );
+    // A stop while it waits: nothing is clicked.
+    let before = h.posted.borrow().len();
+    *h.apart_error.borrow_mut() = Some("interrupted: the task was stopped".into());
+    let r = command(&mut brain, &mut c, json!([cmd("c5", "click 300 300")]));
+    assert!(errors(&r)[0].starts_with("interrupted"), "{r:?}");
+    assert_eq!(h.posted.borrow().len(), before);
+}

@@ -227,6 +227,13 @@ pub trait Input {
     fn approach(&mut self, _x: f64, _y: f64, _target: Option<TargetBinding>) -> Result<(), String> {
         Ok(())
     }
+    /// Drive, before the last checks: a new click at this point must not make
+    /// a double click with the one before it. A backend whose system pairs
+    /// clicks by time and place waits that time out; a stop or the user's own
+    /// input ends the wait with an error.
+    fn apart(&mut self, _x: f64, _y: f64) -> Result<(), String> {
+        Ok(())
+    }
     /// `open "name"` outside dry-run: start an app by name, or open an http,
     /// https or mailto link the brain has checked. Returns `observed.via`.
     /// Backends without a launcher say so.

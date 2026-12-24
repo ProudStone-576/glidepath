@@ -16,12 +16,14 @@ use glidepath_client_core::transport::Halts;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyboardLayout, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS,
-    KEYBDINPUT, MAPVK_VK_TO_VSC, MOUSE_EVENT_FLAGS, MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VkKeyScanExW,
+    GetAsyncKeyState, GetDoubleClickTime, GetKeyboardLayout, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE,
+    KEYBD_EVENT_FLAGS, KEYBDINPUT, MAPVK_VK_TO_VSC, MOUSE_EVENT_FLAGS, MOUSEINPUT, MapVirtualKeyW, SendInput,
+    VIRTUAL_KEY, VkKeyScanExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GUITHREADINFO, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowThreadProcessId,
-    PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
+    PostMessageW, SM_CXDOUBLECLK, SM_CXVIRTUALSCREEN, SM_CYDOUBLECLK, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, WindowFromPoint,
 };
 
 use super::{monitor, probe};
@@ -38,6 +40,8 @@ pub struct WinInput {
     pointer_speed: Option<f64>,
     /// The brain's stops: one ends an action under way.
     halts: Halts,
+    /// Where and when a mouse button last went down (`keys::until_apart`).
+    pressed: Option<((f64, f64), std::time::Instant)>,
 }
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
@@ -308,7 +312,17 @@ impl Input for WinInput {
     ) -> Result<&'static str, String> {
         match mode {
             Mode::Background => background(events, target.ok_or("no_target_app")?),
-            Mode::Drive => self.drive(events, target),
+            Mode::Drive => {
+                let mut p = POINT::default();
+                // SAFETY: a plain read into a local.
+                let _ = unsafe { GetCursorPos(&mut p) };
+                let pressed = keys::last_press(events, (p.x as f64, p.y as f64));
+                let sent = self.drive(events, target);
+                if let Some(at) = pressed {
+                    self.pressed = Some((at, std::time::Instant::now()));
+                }
+                sent
+            }
             Mode::DryRun | Mode::Guide => Err("bad_command: nothing is posted in this mode".into()),
         }
     }
@@ -377,6 +391,37 @@ impl Input for WinInput {
                 }
             },
         )
+    }
+
+    fn apart(&mut self, x: f64, y: f64) -> Result<(), String> {
+        let Some((at, when)) = self.pressed else { return Ok(()) };
+        // SAFETY: plain reads of the user's mouse settings.
+        let (time, size) = unsafe {
+            (
+                Duration::from_millis(GetDoubleClickTime().into()),
+                (
+                    GetSystemMetrics(SM_CXDOUBLECLK).into(),
+                    GetSystemMetrics(SM_CYDOUBLECLK).into(),
+                ),
+            )
+        };
+        let left = |now: std::time::Duration| keys::until_apart((at, now), (x, y), time, size);
+        if left(when.elapsed()).is_none() {
+            return Ok(());
+        }
+        let user_input = monitor::user_input_count;
+        // SAFETY: GetAsyncKeyState only reads key state.
+        let modifiers =
+            |held: &Held| keys::modifier_guard(&|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0, &keys::held_vks(held));
+        let halted = || self.halts.pending();
+        let mut watch = keys::TypingWatch::new(&user_input, &halted, &modifiers, &|| 0, &|_| true);
+        while let Some(more) = left(when.elapsed()) {
+            std::thread::sleep(more.min(Duration::from_millis(keys::GLIDE_STEP_MS)));
+            watch
+                .check(&self.held)
+                .map_err(|e| e.replace("while typing", "before a click"))?;
+        }
+        Ok(())
     }
 
     fn release_all(&mut self) -> Result<Vec<String>, String> {

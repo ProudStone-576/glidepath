@@ -519,6 +519,62 @@ fn drive_fixture_click_type_click() {
     assert!(input.held().is_empty());
 }
 
+/// Two tasks that click one place in a row (a correction does that) make two
+/// clicks. Without `apart` Windows pairs them: the same two clicks select the
+/// word, and what is typed next replaces it. On a file they open it.
+#[test]
+fn two_clicks_on_one_spot_are_no_double_click() {
+    if !enabled() {
+        return;
+    }
+    use glidepath_client_core::backend::Input;
+    use glidepath_client_core::{lines, plan};
+    win::init().unwrap();
+    let fx = fixture();
+    let target = win::find_target("glidepath-fixture").unwrap();
+    assert_eq!(target.pid, fx.pid);
+    let (_, window) = win::probe::windows()
+        .into_iter()
+        .find(|(_, w)| w.owner == target && w.on_screen)
+        .expect("fixture window");
+    let map = plan::Mapping {
+        region: window.rect,
+        frame: [440, 200],
+    };
+    let _monitor = win::monitor::Monitor::start().unwrap();
+    let mut input = win::input::WinInput::default();
+    let mut run = |line: &str, apart: bool| {
+        if apart {
+            let (x, y) = map.to_global(164, 24).unwrap();
+            input.apart(x, y).unwrap();
+        }
+        let events = plan::plan(&lines::parse(line).unwrap(), &map).unwrap();
+        input.post(&events, Mode::Drive, Some(target)).unwrap();
+    };
+    const WORD: &str = "abcdefghijklmnopqrstuvwxyz0123456789";
+    let mut typed_after_two_clicks = |apart: bool| {
+        run("click 164 24", false);
+        run(&format!("type \"{WORD}\""), false);
+        std::thread::sleep(Duration::from_millis(900));
+        run("click 164 24", false);
+        run("click 164 24", apart);
+        std::thread::sleep(Duration::from_millis(150));
+        run("type \"+\"", false);
+        std::thread::sleep(Duration::from_millis(150));
+        run("click 160 128", false);
+        let said = fx.out.recv_timeout(Duration::from_secs(3)).unwrap();
+        std::thread::sleep(Duration::from_millis(900));
+        said
+    };
+    assert_eq!(typed_after_two_clicks(false), "pressed name=+", "Windows pairs them");
+    let said = typed_after_two_clicks(true);
+    assert_eq!(
+        said.len(),
+        "pressed name=".len() + 1 + WORD.len() + 1,
+        "nothing was replaced: {said:?}"
+    );
+}
+
 /// `open "Notepad"` in Take over starts Notepad through the Windows shell, by
 /// name only, or brings an open Notepad forward; a path or command line is
 /// refused before anything starts.

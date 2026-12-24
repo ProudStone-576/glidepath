@@ -1081,7 +1081,8 @@ impl<T: Transport> Client<T> {
         }
         if let Some((x, y)) = line.point() {
             let (gx, gy) = mapping.to_global(x, y)?;
-            self.approach(gx, gy, target)?;
+            let presses = events.iter().any(|e| matches!(e, plan::PlannedEvent::MouseDown { .. }));
+            self.approach(gx, gy, target, presses)?;
         }
         if self.cfg.mode == Mode::Drive && target.is_none() {
             self.check_point(&line, &mapping, seq)?;
@@ -1255,12 +1256,17 @@ impl<T: Transport> Client<T> {
     }
 
     /// Drive with a pointer speed: bring the pointer there first, so that the
-    /// last checks see the screen as it is when the click lands.
-    fn approach(&mut self, x: f64, y: f64, target: Option<TargetBinding>) -> Result<(), String> {
+    /// last checks see the screen as it is when the click lands. `presses`: a
+    /// button goes down there, as a click of its own (`Input::apart`).
+    fn approach(&mut self, x: f64, y: f64, target: Option<TargetBinding>, presses: bool) -> Result<(), String> {
         if self.cfg.mode != Mode::Drive {
             return Ok(());
         }
-        self.b.input.approach(x, y, target).inspect_err(|_| {
+        let mut there = self.b.input.approach(x, y, target);
+        if presses && there.is_ok() {
+            there = self.b.input.apart(x, y);
+        }
+        there.inspect_err(|_| {
             self.release_input();
         })
     }
@@ -1474,7 +1480,7 @@ impl<T: Transport> Client<T> {
         let want = [left, top, el.w as f64 * sx, el.h as f64 * sy];
         let slack = 2.0f64.max(2.0 * sx.max(sy));
         let same_place = |r: [f64; 4]| (0..4).all(|i| (r[i] - want[i]).abs() <= slack);
-        self.approach(gx, gy, None)?;
+        self.approach(gx, gy, None, true)?;
         match self.b.ax.hit_chain(gx, gy) {
             Some((pid, chain)) if pid == target.pid => {
                 if !chain
@@ -1631,6 +1637,9 @@ impl<T: Transport> Client<T> {
                         && r[0] + r[2] <= rect[0] + rect[2]
                         && r[1] + r[3] <= rect[1] + rect[3]
                 };
+                self.b.input.apart(gx, gy).inspect_err(|_| {
+                    self.release_input();
+                })?;
                 match self.b.ax.element_at(gx, gy) {
                     Some((pid, hit)) if pid == target.pid && inside(hit) => {}
                     Some(_) => return Err(COVERED.into()),

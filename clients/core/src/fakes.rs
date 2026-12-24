@@ -253,6 +253,9 @@ pub struct FakeInput {
     /// Where the pointer was brought first, with how many events were posted
     /// by then; and the reason the next trip is cut short.
     pub approached: Rc<RefCell<Vec<(f64, f64, usize)>>>,
+    /// Each new click held apart from the last one, and how much was posted before.
+    pub apart: Rc<RefCell<Vec<(f64, f64, usize)>>>,
+    pub apart_error: Rc<RefCell<Option<String>>>,
     pub approach_error: Rc<RefCell<Option<String>>>,
 }
 
@@ -289,6 +292,11 @@ impl Input for FakeInput {
         let posted = self.posted.borrow().len();
         self.approached.borrow_mut().push((x, y, posted));
         self.approach_error.borrow_mut().take().map_or(Ok(()), Err)
+    }
+    fn apart(&mut self, x: f64, y: f64) -> Result<(), String> {
+        let posted = self.posted.borrow().len();
+        self.apart.borrow_mut().push((x, y, posted));
+        self.apart_error.borrow_mut().take().map_or(Ok(()), Err)
     }
     /// Opens at once and is ready, except an app whose name starts with
     /// "slow" (started, never ready within the limit).
@@ -358,6 +366,9 @@ pub struct FakeHandles {
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
     pub fail_after: Rc<RefCell<Option<usize>>>,
     pub approached: Rc<RefCell<Vec<(f64, f64, usize)>>>,
+    /// Each new click held apart from the last one, and how much was posted before.
+    pub apart: Rc<RefCell<Vec<(f64, f64, usize)>>>,
+    pub apart_error: Rc<RefCell<Option<String>>>,
     pub approach_error: Rc<RefCell<Option<String>>>,
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
 }
@@ -400,6 +411,8 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         released: input.released.clone(),
         fail_after: input.fail_after.clone(),
         approached: input.approached.clone(),
+        apart: input.apart.clone(),
+        apart_error: input.apart_error.clone(),
         approach_error: input.approach_error.clone(),
         alive: probe.alive.clone(),
     };

@@ -445,6 +445,41 @@ pub fn drive(
     Ok(())
 }
 
+/// Where the last button in these events goes down; None: none does.
+pub fn last_press(events: &[PlannedEvent], cursor: (f64, f64)) -> Option<(f64, f64)> {
+    let mut at = cursor;
+    let mut pressed = None;
+    for e in events {
+        match e {
+            PlannedEvent::MouseMove { x, y } => at = (*x, *y),
+            PlannedEvent::MouseDown { .. } => pressed = Some(at),
+            _ => {}
+        }
+    }
+    pressed
+}
+
+/// Windows stamps input to the tick of its clock (10 to 16 ms), so the wait
+/// goes a little past the double-click time.
+const DOUBLE_CLICK_SLACK: std::time::Duration = std::time::Duration::from_millis(32);
+
+/// How long a new click must still wait so that Windows does not make a
+/// double click of it and the last one (`last`: where, and how long ago).
+/// `time` and `size` are the user's own double-click settings. Measured in
+/// benchmarks/eval: "no, call it ember" clicked the same file again half a
+/// second later, which opened it, and Return went into its text.
+pub fn until_apart(
+    last: ((f64, f64), std::time::Duration),
+    to: (f64, f64),
+    time: std::time::Duration,
+    size: (f64, f64),
+) -> Option<std::time::Duration> {
+    let ((x, y), ago) = last;
+    let near = (to.0 - x).abs() <= size.0 && (to.1 - y).abs() <= size.1;
+    near.then(|| (time + DOUBLE_CLICK_SLACK).saturating_sub(ago))
+        .filter(|left| !left.is_zero())
+}
+
 /// Between two steps of the pointer on its way.
 pub const GLIDE_STEP_MS: u64 = 8;
 /// A trip never takes longer than this, however far and slow.
@@ -655,6 +690,37 @@ pub fn records_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_click_on_the_same_spot_waits_out_the_double_click_time() {
+        use std::time::Duration;
+        let ms = Duration::from_millis;
+        let wait = |to, ago| until_apart(((603.0, 249.0), ms(ago)), to, ms(500), (4.0, 4.0));
+        // Measured: the second click came 499 ms after the first and opened the file.
+        assert_eq!(wait((603.0, 249.0), 499), Some(ms(33)));
+        assert_eq!(
+            wait((606.0, 252.0), 100),
+            Some(ms(432)),
+            "within the user's own distance"
+        );
+        assert_eq!(wait((603.0, 249.0), 532), None, "long enough ago");
+        assert_eq!(wait((603.0, 260.0), 10), None, "another place");
+        assert_eq!(wait((620.0, 249.0), 10), None);
+    }
+
+    #[test]
+    fn the_last_press_of_a_batch_is_where_the_pointer_was_then() {
+        let down = PlannedEvent::MouseDown { button: Button::Left };
+        let up = PlannedEvent::MouseUp { button: Button::Left };
+        let to = |x, y| PlannedEvent::MouseMove { x, y };
+        let press = |events: &[PlannedEvent]| last_press(events, (7.0, 8.0));
+        assert_eq!(
+            press(&[to(1.0, 2.0), down.clone(), up.clone(), to(5.0, 6.0)]),
+            Some((1.0, 2.0))
+        );
+        assert_eq!(press(&[down.clone(), up.clone()]), Some((7.0, 8.0)), "where it is now");
+        assert_eq!(press(&[to(1.0, 2.0), up]), None);
+    }
 
     #[test]
     fn named_letters_function_and_layout_keys() {
