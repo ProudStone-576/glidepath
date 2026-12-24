@@ -422,6 +422,23 @@ def test_one_answer_does_not_submit_the_same_thing_over_and_over(monkeypatch):
     assert f"already pressed {SAME_SUBMITS} times in this answer" in prompts[1]
 
 
+def test_an_answer_that_only_repeats_itself_is_cut_off(monkeypatch):
+    # Measured with qwen3-vl 2B and 4B: a minute or three of the same line.
+    import asyncio
+
+    from glidepath.brain.loop import SAME_AIMS, SAME_REFUSED
+
+    turns = [["click 10 80", "wait 1"] * 30 + ["press end"], ["press 77"] * 9 + ["press end"], ['done "x"']]
+    ran, _, prompts = asyncio.run(replay(monkeypatch, turns, every_line_changes=True, step_done=0.0))
+    assert ran.count("click 10 80") == SAME_AIMS and "press end" not in ran
+    assert "repeated 'click 10 80' and was cut off" in prompts[1]
+    assert prompts[2].count("rejected 'press 77'") == SAME_REFUSED and "was cut off" in prompts[2]
+    # Keys may be meant many times, and so may a few presses of the same button.
+    turns = [["press down"] * 30 + ["click 10 80"] * (SAME_AIMS - 1) + ["press end"], ['done "x"']]
+    ran, _, prompts = asyncio.run(replay(monkeypatch, turns, every_line_changes=True, step_done=0.0))
+    assert ran.count("press down") == 30 and "press end" in ran and "cut off" not in prompts[1]
+
+
 def test_text_a_field_already_holds_is_not_typed_again(monkeypatch):
     # Measured with qwen3-vl:4b: 2791 typed into a field that read 2791 was filed as 27912791.
     import asyncio

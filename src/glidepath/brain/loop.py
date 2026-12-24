@@ -69,6 +69,11 @@ LET_GO_TIMEOUT_S = 3.0
 # The same button, for text it already submitted, this often in one answer:
 # measured with qwen3-vl:4b, one answer pressed "Print the card" 61 times.
 SAME_SUBMITS = 3
+# An answer that only repeats itself is not read to its end. Measured with
+# qwen3-vl 2B and 4B: 120 times "press #23" took 192 s, 27 times the same
+# refused line 89 s. Keys are left out: Tab or Down may be meant twenty times.
+SAME_AIMS = 12  # the same click or press, with nothing but waits between
+SAME_REFUSED = 3
 NEW_SHOWN = 6  # more new names than this is another page, not an answer to the last step
 # The CLI input monitor's interrupt for a key the user pressed. While a
 # terminal confirmation is open it is the user's answer, not a takeover.
@@ -1716,12 +1721,16 @@ class Brain:
 
         done_queued = False
         adrift = None  # the refused line that should have picked where keys go
+        refused: dict[str, int] = {}
+        aimed, aims, runaway = "", 0, None  # the line this answer keeps repeating
 
         def handle(parsed: list, now: float, ls: float | None) -> None:
-            nonlocal n_cmds, done_queued, adrift
+            nonlocal n_cmds, done_queued, adrift, aimed, aims, runaway
             pt = getattr(self.provider, "timing", None) if action is None else None
             headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
             for p in parsed:
+                if runaway is not None:
+                    return
                 if done_queued:
                     # `done` ends the turn: lines the model wrote after it never run.
                     self.print(f"ignored after done: {p.raw}")
@@ -1735,6 +1744,9 @@ class Brain:
                     self._log("rejected", raw=p.raw, reason=p.reason)
                     if _aims(p.raw):
                         adrift = p.raw
+                    refused[p.raw] = refused.get(p.raw, 0) + 1
+                    if refused[p.raw] >= SAME_REFUSED:
+                        runaway = p.raw
                     continue
                 if adrift is not None and p.verb in ("type", "press", "hold"):
                     # Measured: a click the parser refused, and the file name
@@ -1747,6 +1759,11 @@ class Brain:
                     continue
                 if p.verb in AIMS:
                     adrift = None
+                if p.verb != "wait":
+                    aims = aims + 1 if p.verb in AIMS and p.as_written == aimed else 1
+                    aimed = p.as_written
+                    if aims >= SAME_AIMS:
+                        runaway = p.raw
                 n_cmds += 1
                 t = ActionTiming(
                     turn=turn,
@@ -1795,6 +1812,14 @@ class Brain:
                     parsed = parser.feed(chunk)
                     handle(parsed, now, line_start)
                     line_start = now if parser.buffer.strip() else None
+                    if runaway is not None:
+                        self.print(f"reply cut off: it repeats {runaway!r}")
+                        self._log("reply_cut", turn=turn, repeats=runaway)
+                        self.feedback.append(
+                            f"Your reply repeated {runaway!r} and was cut off there. "
+                            "Look at the new screenshot and do something else."
+                        )
+                        break
                 else:
                     parser.feed(chunk)
             else:
@@ -1826,7 +1851,7 @@ class Brain:
             if replan_task:
                 replan_task.cancel()
             aclose = getattr(stream, "aclose", None)
-            if stopped and aclose:
+            if (stopped or runaway is not None) and aclose:
                 try:
                     await aclose()
                 except Exception as exc:
