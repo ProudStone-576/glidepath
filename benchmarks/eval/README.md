@@ -105,7 +105,8 @@ What the runs and the controls found in Glidepath itself, all fixed since:
   and the browser's own unanswered question.
 - A click could reach the window that had just come to the front, and a model told about it
   could still press something in that window and type there. Now the user is asked first.
-- The user's own key stopped nothing when it fell between two steps.
+- The user's own key stopped nothing when it fell between two steps. It now does, 19 ms and
+  23 ms after the key (GitHub's Windows, commit da532e7).
 - The planner was not told that its text was added to what a field held (4, then 49, 499),
   nor which button its last number had meant (it did a finished task four more times).
 - The question before a deletion by key did not name what would be deleted.
