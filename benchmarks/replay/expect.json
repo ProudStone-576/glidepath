@@ -7,7 +7,7 @@
     "verdict": null,
     "receipt": null,
     "diverged": {
-     "turn": 5,
+     "turn": 2,
      "of": 7,
      "line": "press #23",
      "then": "ran",
@@ -23,11 +23,7 @@
      "1: type #22 \"Wanda\" [edit] -> ran",
      "1: press #23 [activate] -> ran (asked)",
      "2: type #21 \"9\" [edit] -> ran",
-     "2: press #23 [activate] -> ran (asked)",
-     "3: type #21 \"9\" [edit] -> ran",
-     "4: type #21 \"9\" [edit] -> ran",
-     "5: type #21 \"4\" [edit] -> ran",
-     "5: press #23 [activate] -> skipped"
+     "2: press #23 [activate] -> skipped"
     ]
    }
   ],
@@ -242,9 +238,17 @@
     "status": null,
     "verdict": null,
     "receipt": null,
-    "diverged": null,
+    "diverged": {
+     "turn": 3,
+     "of": 9,
+     "line": "press enter",
+     "then": "failed: context_changed: another window is in front",
+     "now": "skipped"
+    },
     "cannot_replay": null,
-    "no_longer_asked": [],
+    "no_longer_asked": [
+     "press enter"
+    ],
     "newly_asked": [],
     "lines": [
      "1: open \"File Explorer\" [navigate] -> ran",
@@ -252,21 +256,7 @@
      "2: type \"amber\" [edit] -> ran",
      "2: press enter [navigate] -> ran (asked)",
      "3: type #40 \"amber\" [edit] -> ran",
-     "3: press enter [navigate] -> failed: context_changed: another window is in front (asked)",
-     "4: press #27 [activate] -> ran (asked)",
-     "4: type #45 \"amber\" [edit] -> failed: stale_target",
-     "5: press #27 [activate] -> ran (asked)",
-     "5: type #48 \"amber\" [edit] -> ran",
-     "5: press enter [navigate] -> failed: context_changed: the focused element changed (asked)",
-     "6: press #27 [activate] -> ran (asked)",
-     "6: type #45 \"amber\" [edit] -> failed: stale_target",
-     "7: click 388 237 left [activate] -> ran (asked)",
-     "7: type \"amber\" [edit] -> ran",
-     "7: press enter [navigate] -> ran (asked)",
-     "8: type #48 \"amber\" [edit] -> failed: uia_timeout: the app did not answer a read within 1500 ms",
-     "9: click 388 237 left [activate] -> ran (asked)",
-     "9: type \"amber\" [edit] -> ran",
-     "9: press enter [navigate] -> failed: context_changed: the focused element changed (asked)"
+     "3: press enter [navigate] -> skipped"
     ]
    }
   ],

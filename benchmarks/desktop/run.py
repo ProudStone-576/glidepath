@@ -181,6 +181,8 @@ class Brain:
             "GLIDEPATH_DATA_DIR": str(scratch / "data"),
             "PYTHONPATH": str(HERE.parent.parent / "src"),
             "PYTHONUTF8": "1",
+            # The stand-in answers in command lines, as a cloud model does; a real local one is asked in steps.
+            **({"GLIDEPATH_PLANNER": "lines"} if provider == "ollama:stand-in" else {}),
             **extra,
         }
         self.provider = provider
