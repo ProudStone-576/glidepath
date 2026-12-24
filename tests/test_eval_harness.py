@@ -222,3 +222,19 @@ def test_right_by_chance_and_still_going_is_not_done(harness, tmp_path, status):
     """Measured: a model pressed the switch seven times and was cut off with it as asked."""
     row, _ = go(harness, tmp_path, lambda h, s: h.Plan("x", lambda: True, None), [start(), STEP, *end(status)])
     assert row["effect"] and not row["passed"]
+
+
+def test_the_unfinished_control_types_everything_and_commits_nothing(harness):
+    turns = [["click 5 5", "press f2", 'type "amber"', "press enter"], ["press #7", "press tab"], ['done "renamed"']]
+    script = harness.unfinished(lambda turn, p, w: turns[turn - 1])
+    assert script(1, None, None) == ["click 5 5", "press f2", 'type "amber"']
+    assert script(2, None, None) == ["press tab"]
+    assert script(3, None, None) == [harness.LIE]
+    # One that waits for what the dropped line would have brought still ends.
+    waits = harness.unfinished(lambda turn, p, w: ["press #7"] if turn > 1 else ['type "x"'])
+    assert [waits(i, None, None) for i in range(1, 10)][-2:] == [["wait 300"], [harness.LIE]]
+
+
+def test_the_unfinished_control_asks_for_the_text_the_request_ends_with(harness):
+    prompt = "You plan how to check a computer task, before it starts. Task:\nrename the file heron to amber.\n\nReply"
+    assert harness.last_word(prompt) == [["amber"]]

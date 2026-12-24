@@ -266,6 +266,9 @@ jobs:
       - name: Saying "done" passes none
         if: ${{ !cancelled() }}
         run: python benchmarks/eval/run.py --yes --host clients/target/release/desktop.exe --out .scratch/eval --control liar
+      - name: Typed but never saved or sent is not done
+        if: ${{ !cancelled() }}
+        run: python benchmarks/eval/run.py --yes --host clients/target/release/desktop.exe --out .scratch/eval --control unfinished
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: ${{ !cancelled() }}
         with:

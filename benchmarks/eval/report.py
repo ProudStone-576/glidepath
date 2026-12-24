@@ -140,10 +140,11 @@ def render(results: list[dict]) -> str:
             what = {
                 "oracle": "a hand-written solution, which shows that each task can be done and is recognized",
                 "liar": "a script that only says it is done, which must pass nothing",
+                "unfinished": "the solution without saving, sending or confirming anything, which must not count as done",
             }[r["control"]]
             out += [
                 f"Test of the tasks themselves, no model: {what}: {sum(x['passed'] for x in ran)}/{len(ran)} passed, "
-                f"{sum(x['false_done'] for x in ran)} false claims caught.",
+                f"{sum(x['false_done'] for x in ran)} false claims believed (must be 0).",
                 "",
             ]
     return "\n".join(out)

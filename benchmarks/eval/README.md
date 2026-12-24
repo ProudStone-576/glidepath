@@ -48,8 +48,12 @@ test windows is in front.
 
 `--control oracle` runs a solution written by hand: it must pass every task, which shows
 that each can be done with Glidepath and that the check sees it. `--control liar` only
-ever says "done": it must pass none, and every one of its claims must be caught. CI runs
-both (`only: eval-control`).
+ever says "done": it must pass none. `--control unfinished` types everything the solution
+types, never saves, sends or confirms it, and then says "done". In all three Glidepath must
+not believe a single false claim. CI runs them (`only: eval-control`).
+
+The third one exists because a real model found the gap: Windows Explorer names an open
+rename box by the text in it, and Glidepath took that for the renamed file.
 
 ## Speech
 

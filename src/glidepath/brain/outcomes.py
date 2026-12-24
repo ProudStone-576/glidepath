@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 
 from ..commands import element_name
 from ..providers.base import Message
+from .loop import TEXT_ROLES
 
 MAX_SUBGOALS = 6
 MAX_CHECKS = 4
@@ -163,7 +164,7 @@ async def plan(provider, task: str, *, browser: bool = False) -> tuple[list[Subg
 
 def screen_texts(table, typed: Iterable[str] = ()) -> list[str] | None:
     """What the screen shows as text: element names, and values except a
-    field value or window title holding text the agent typed and has not
+    field or window title holding text the agent typed and has not
     submitted (Notepad names a new note by its first line). A switch or
     checkbox shows as its name and state ("wi-fi on"). None without a
     table."""
@@ -176,7 +177,10 @@ def screen_texts(table, typed: Iterable[str] = ()) -> list[str] | None:
         out.append(title)
     for el in table.elements.values():
         name = element_name(el)
-        if name:
+        # An edit box can carry its text as its name: Explorer's open rename
+        # box read as the renamed file (measured in benchmarks/eval, the one
+        # "done" there that was not).
+        if name and not (el.get("role") in TEXT_ROLES and any(t in normalize(name) for t in typed)):
             out.append(normalize(name))
         value = el.get("value")
         if isinstance(value, str) and value:

@@ -132,7 +132,8 @@ class Model:
             return "ok"
         self.calls += 1
         if "You plan how to check a computer task" in prompt:
-            goals = [{"goal": f"part {i}", "shows": s} for i, s in enumerate(self.task.shows, 1)]
+            shows = self.task.shows(prompt) if callable(self.task.shows) else self.task.shows
+            goals = [{"goal": f"part {i}", "shows": s} for i, s in enumerate(shows, 1)]
             return json.dumps({"subgoals": goals})
         self.turn += 1
         lines = self.task.script(self.turn, Prompt(prompt), self.world) if self.task.script else ['say "no model here"']

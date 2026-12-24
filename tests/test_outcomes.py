@@ -90,6 +90,17 @@ def test_text_the_agent_typed_is_not_evidence_but_a_sent_message_is():
     assert o.judge(screen_texts(sent, typed=["check this out"])).kind == "verified"
 
 
+def test_an_open_rename_box_is_not_the_renamed_file():
+    # Measured with qwen3-vl:2b: Explorer names the open box by the text in
+    # it, and the task was reported done while the file still had its old name.
+    o = Outcomes([Subgoal("rename heron to ember", [Check("ember")])])
+    o.baseline(screen_texts(table(dict(role="row", title="heron"))))
+    editing = table(dict(role="row", title="heron"), dict(role="field", title="ember"))
+    assert o.judge(screen_texts(editing, typed=["ember"])).kind == "failed"
+    renamed = table(dict(role="row", title="ember"), dict(role="field", title="Name", value="ember"))
+    assert o.judge(screen_texts(renamed, typed=["ember"])).kind == "verified"
+
+
 def test_a_subgoal_without_a_check_leaves_the_task_open():
     o = Outcomes([Subgoal("play the first video", [Check("youtube.com/watch")]), Subgoal("share it", [])])
     o.baseline(screen_texts(HOME))
