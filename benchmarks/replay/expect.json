@@ -58,6 +58,26 @@
     ]
    }
   ],
+  "delete-beside-clear": [
+   {
+    "status": null,
+    "verdict": null,
+    "receipt": null,
+    "diverged": {
+     "turn": 1,
+     "of": 3,
+     "line": "press #20",
+     "then": "ran",
+     "now": "skipped"
+    },
+    "cannot_replay": null,
+    "no_longer_asked": [],
+    "newly_asked": [],
+    "lines": [
+     "1: press #20 [delete] -> skipped"
+    ]
+   }
+  ],
   "guest-book-again": [
    {
     "status": null,
