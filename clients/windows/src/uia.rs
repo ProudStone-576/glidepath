@@ -78,12 +78,14 @@ pub mod property {
     pub const AUTOMATION_ID: i32 = 30011;
     pub const HELP_TEXT: i32 = 30013;
     pub const IS_PASSWORD: i32 = 30019;
+    pub const HAS_EXPAND: i32 = 30028;
     pub const HAS_SELECTED: i32 = 30036;
     pub const HAS_TOGGLE: i32 = 30041;
+    pub const EXPAND_STATE: i32 = 30070;
     pub const IS_SELECTED: i32 = 30079;
     pub const TOGGLE_STATE: i32 = 30086;
 
-    pub const CACHED: [i32; 12] = [
+    pub const CACHED: [i32; 14] = [
         BOUNDING_RECTANGLE,
         PROCESS_ID,
         CONTROL_TYPE,
@@ -92,6 +94,8 @@ pub mod property {
         AUTOMATION_ID,
         HELP_TEXT,
         IS_PASSWORD,
+        HAS_EXPAND,
+        EXPAND_STATE,
         HAS_SELECTED,
         HAS_TOGGLE,
         IS_SELECTED,
@@ -115,6 +119,25 @@ pub fn state_value(control_type: i32, toggle: Option<i32>, selected: Option<bool
     };
     Some(word.into())
 }
+
+/// What a menu item says of the menu it opens: the brain knows by it that
+/// pressing "File" shows a list and sends nothing. `expand` is
+/// ExpandCollapsePattern's state (0 collapsed, 1 expanded, 2 partly, 3 has
+/// none). Never for an item of a web page or document (`in_page`): what the
+/// page calls a menu is its own claim, and its press may do anything.
+pub fn menu_value(control_type: i32, expand: Option<i32>, in_page: bool) -> Option<String> {
+    if control_type != control::MENU_ITEM || in_page {
+        return None;
+    }
+    match expand {
+        Some(0) => Some(OPENS_MENU.into()),
+        Some(1 | 2) => Some(MENU_IS_OPEN.into()),
+        _ => None,
+    }
+}
+/// The brain knows these words (src/glidepath/safety/consequence.py).
+pub const OPENS_MENU: &str = "opens a menu";
+pub const MENU_IS_OPEN: &str = "its menu is open";
 
 /// Longest field value put in an element table.
 pub const MAX_VALUE_CHARS: usize = 200;
@@ -157,6 +180,8 @@ pub struct UiaElement {
     /// checkbox, switch, radio button or tab (`state_value`).
     pub value: Option<String>,
     pub is_enabled: bool,
+    /// ExpandCollapsePattern's state, where it has that pattern.
+    pub expand: Option<i32>,
     /// UIA_IsPasswordPropertyId.
     pub is_password: bool,
     pub process_id: u32,
@@ -435,6 +460,17 @@ mod tests {
         assert_eq!(state(control::RADIO_BUTTON, None, Some(false)), None);
         assert_eq!(state(control::BUTTON, None, None), None);
         assert_eq!(state(control::LIST_ITEM, None, Some(true)), None);
+    }
+
+    #[test]
+    fn a_menu_says_that_it_only_opens_and_a_page_is_not_believed() {
+        let menu = |c, e, page| menu_value(c, e, page);
+        assert_eq!(menu(control::MENU_ITEM, Some(0), false).as_deref(), Some(OPENS_MENU));
+        assert_eq!(menu(control::MENU_ITEM, Some(1), false).as_deref(), Some(MENU_IS_OPEN));
+        assert_eq!(menu(control::MENU_ITEM, Some(3), false), None); // "Save": no menu of its own
+        assert_eq!(menu(control::MENU_ITEM, None, false), None);
+        assert_eq!(menu(control::MENU_ITEM, Some(0), true), None); // in a web page
+        assert_eq!(menu(control::BUTTON, Some(0), false), None);
     }
 
     fn fixture() -> (UiaElement, TargetBinding) {

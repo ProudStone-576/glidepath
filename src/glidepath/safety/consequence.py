@@ -178,7 +178,18 @@ def content_added(cmd: Command, held: Iterable[str] = ()) -> str | None:
     return None
 
 
+# What the Windows client says of a program's own menu item that opens a menu
+# (clients/windows/src/uia.rs). It never says so of an item in a web page.
+MENU_STATES = frozenset({"opens a menu", "its menu is open"})
+
+
+def opens_menu(el: object) -> bool:
+    return isinstance(el, dict) and el.get("role") == "menuitem" and el.get("value") in MENU_STATES
+
+
 def _cannot_submit(el: object) -> bool:
+    if opens_menu(el):
+        return True  # "File" shows a list: measured, the question about it closed the menu it had opened
     return isinstance(el, dict) and str(el.get("role") or "") in TEXT_TARGET_ROLES | SELECTING_ROLES
 
 

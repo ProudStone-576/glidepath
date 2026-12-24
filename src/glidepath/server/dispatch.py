@@ -30,6 +30,7 @@ from ..commands import (
     describe_command,
     element_describe,
     element_name,
+    element_names,
     parse_line,
     quote,
 )
@@ -39,7 +40,7 @@ from ..open_links import SCHEME
 from ..platforms import resolve_platform
 from ..act.keys import KEY_CODES, normalize_key
 from ..safety.authority import Grants, binding, expectation
-from ..safety.consequence import digest
+from ..safety.consequence import digest, opens_menu
 from ..safety.gate import MODIFIER_KEYS, UNKNOWN_FOCUS, SafetyGate, _unside, Verdict
 from ..safety.scope import (
     AGREE,
@@ -157,7 +158,10 @@ def moved_on(before: dict | None, after: dict | None) -> str:
     if before is None or after is None or before["window"] != after["window"]:
         return ""
     if (what := before["control"]) and what in before["there"] and what not in after["there"]:
-        return f"{what} is gone"
+        # An item of a menu: the question itself closed the menu. It is pressed only
+        # if the very same item is there when the menu is open again (WireSink).
+        if not (what.startswith("menuitem ") and before["menus"] & after["menus"]):
+            return f"{what} is gone"
     for name, value in after["says"].items():
         if name in before["says"] and before["says"][name] != value:
             return f"{name} now says {quote(value[:60])}" if value else f"{name} is now empty"
@@ -351,6 +355,7 @@ class WireGate(SafetyGate):
             return None
         el = command_element(cmd) or next((t for t in verdict.targets if isinstance(t, dict)), None)
         out = {"window": table.window, "control": element_describe(el) if el else "", "says": {}, "amounts": set()}
+        out["menus"] = {element_describe(e) for e in table.elements.values() if opens_menu(e)}
         there = set()
         for e in table.elements.values():
             there.add(element_describe(e))
@@ -454,6 +459,7 @@ class WireSink(Executor):
         self.opened_ready: list[str] = []
         self.opened_by: list[tuple[str, str]] = []
         self.opened_front: dict[str, str] = {}  # name opened: its window's token
+        self.menus: list[dict] = []  # the menu items pressed last that opened a menu, outermost first
 
     async def execute(self, cmd, frame):
         s = self.s
@@ -512,6 +518,10 @@ class WireSink(Executor):
             return ExecResult(cmd, error=STOPPED_BEFORE_SEND)
         s.sent_cmd_id = s.cmd_id
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
+        if reply and reply.get("error") == "stale_target" and cmd.verb == "el_press" and self.menus:
+            reply = await self._through_the_menu(cmd, item) or reply
+        if cmd.verb in MUTATING:
+            self._note_menu(cmd, bool(reply) and reply.get("ok") is True)
         if not reply or reply.get("ok") is not True:
             return ExecResult(cmd, error=(reply or {}).get("error") or "no acknowledgement")
         if cmd.verb in MUTATING:
@@ -553,6 +563,65 @@ class WireSink(Executor):
                         name = cmd.args["text"].strip().casefold()
                         self.opened_front[name] = observed["front"]
         return result
+
+    def _note_menu(self, cmd, ok: bool) -> None:
+        el = command_element(cmd) if cmd.verb == "el_press" else None
+        if not (ok and opens_menu(el)):
+            self.menus = []
+            return
+        inside = next((i for i, m in enumerate(self.menus) if same_control(m, el)), len(self.menus))
+        self.menus = [*self.menus[:inside], el]
+
+    async def _through_the_menu(self, cmd, item: dict) -> dict | None:
+        """The item was in a menu that is closed now: Glidepath's own question
+        about it takes the focus, and Windows closes a menu that loses it.
+        Measured in Notepad: "Save" was approved every time and could never be
+        pressed. The menus that were open are opened again, in the same window,
+        and the very same item is pressed, once. Nothing was posted for it yet
+        (`stale_target`). None: it is not there, and the refusal stands."""
+        s = self.s
+        el = command_element(cmd)
+        if el is None or el.get("role") != "menuitem" or s.elements is None:
+            return None
+        reply, since = None, 0
+        for step in [*self.menus, el]:
+            end = time.monotonic() + MENU_OPENS_S
+            while True:
+                found = await self._listed_again(step, since, end)
+                if found is None or self.stopping():
+                    return None
+                table, n = found
+                since = s.elements.received + 1  # the next step is looked for in a list that came after this one
+                s.serial += 1
+                again = dict(item, cmd_id=f"c_{s.serial:012d}", line=f"press #{n}", element=dict(table=table, n=n))
+                again.pop("target", None)
+                s.cmd_id = s.sent_cmd_id = again["cmd_id"]
+                reply = await s.request(again["cmd_id"], "computer.commands", 30, cmds=[again])
+                if not reply or reply.get("error") != "stale_target":
+                    break  # else the list was from before the menu opened: the next one
+            if not reply or reply.get("ok") is not True:
+                return reply
+        return reply
+
+    async def _listed_again(self, el: dict, since: int, end: float) -> tuple[str, int] | None:
+        """This control in the newest list of the screen, once `since` lists
+        have come, waited for until `end`."""
+        elements = self.s.elements
+        while True:
+            table = elements.latest
+            if table is not None and elements.received >= since:
+                for n, e in table.elements.items():
+                    if same_control(e, el) and e.get("enabled", True):
+                        return table.table, n
+            left = end - time.monotonic()
+            if left <= 0 or not await elements.news(left):
+                return None
+
+
+def same_control(a: dict, b: dict) -> bool:
+    """The same role, names and place, whatever its state says now."""
+    near = all(abs((a.get(k) or 0) - (b.get(k) or 0)) <= 2 for k in ("x", "y", "w", "h"))
+    return near and a.get("role") == b.get("role") and element_names(a) == element_names(b)
 
 
 # Client refusals the planner can work around. Nothing was posted for any of
@@ -795,6 +864,7 @@ QUIET_TURNS = 3
 WIND_DOWN_TURNS = 5
 MAX_OUTCOME_RETRIES = 2  # `done` proposals a fresh read contradicts before the run ends unverified
 TRIED_KEPT = 8
+MENU_OPENS_S = 2.5  # how long an opened menu may take to be listed
 FRESH_READ_S = 1.5
 # A `done` is judged on a read of the screen after it; a big web page can
 # take longer to read than FRESH_READ_S (the client gives up at 2.5 s).

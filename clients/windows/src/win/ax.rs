@@ -134,6 +134,9 @@ impl Uia {
                 .then(|| cached(property::TOGGLE_STATE).and_then(|v| i32::try_from(&v).ok()))
                 .flatten();
             let selected = has(property::HAS_SELECTED).then(|| has(property::IS_SELECTED));
+            let expand = has(property::HAS_EXPAND)
+                .then(|| cached(property::EXPAND_STATE).and_then(|v| i32::try_from(&v).ok()))
+                .flatten();
             UiaElement {
                 control_type,
                 name: e.CachedName().map(|s| s.to_string()).unwrap_or_default(),
@@ -146,6 +149,7 @@ impl Uia {
                 } else {
                     uia::state_value(control_type, toggle, selected)
                 },
+                expand,
                 process_id: e.CachedProcessId().unwrap_or(0) as u32,
                 // Screen rect for now; mapped to frame pixels by `tree`.
                 rect: [
@@ -160,10 +164,20 @@ impl Uia {
     }
 
     /// One cached element to the pure struct; its value read only when allowed.
-    fn read(&mut self, e: &IUIAutomationElement, under_password: bool, depth: usize) -> Result<UiaElement, String> {
+    fn read(
+        &mut self,
+        e: &IUIAutomationElement,
+        under_password: bool,
+        in_page: bool,
+        depth: usize,
+    ) -> Result<UiaElement, String> {
         let mut out = Self::own(e);
         out.handle = self.store.len();
         let (control_type, is_password) = (out.control_type, out.is_password);
+        if !is_password && !under_password && out.value.is_none() {
+            out.value = uia::menu_value(control_type, out.expand, in_page);
+        }
+        let in_page = in_page || control_type == uia::control::DOCUMENT;
         // SAFETY: reads on an element from this thread's UIA client.
         unsafe {
             self.store.push(e.clone());
@@ -184,7 +198,7 @@ impl Uia {
                         break;
                     }
                     if let Ok(c) = children.GetElement(i) {
-                        let child = self.read(&c, under_password || is_password, depth + 1)?;
+                        let child = self.read(&c, under_password || is_password, in_page, depth + 1)?;
                         out.children.push(child);
                     }
                 }
@@ -251,7 +265,7 @@ impl Uia {
                 Ok(r) => r,
                 Err(_) => continue, // closed between the list and the read
             };
-            let mut e = self.read(&root, false, 0)?;
+            let mut e = self.read(&root, false, false, 0)?;
             map_rects(&mut e, region, frame);
             self.last.push(e);
         }
