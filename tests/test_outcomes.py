@@ -433,7 +433,7 @@ def test_the_page_a_submit_leads_to_may_take_a_moment(page_comes, verdict):
     )
     o = Outcomes([Subgoal("play the first video", [Check("youtube.com/watch")])])
     o.baseline(screen_texts(HOME))
-    assert asyncio.run(SessionBrain._judge(brain, o, 0.2, last=True)).kind == verdict
+    assert asyncio.run(SessionBrain._judge(brain, o, 0.2, patient=True)).kind == verdict
 
 
 UNCHECKABLE = '{"subgoals": [{"goal": "play the first video", "shows": []}]}'
@@ -471,9 +471,9 @@ def test_the_planner_cannot_mark_the_users_request_done_itself(monkeypatch):
     # mid-turn, with no check, after the user had refused the search line.
     import asyncio
 
-    turns = [["task done 1", "press #1"], ['done "played the first video"']]
+    turns = [["task done 1"], ["press #1", 'done "played the first video"']]
     after = address("https://www.youtube.com/watch?v=abc")
-    ran, final, prompts = asyncio.run(replay(monkeypatch, turns, after_first=after))
+    ran, final, prompts = asyncio.run(replay(monkeypatch, turns, after_second=after))
     assert "is the user's request: it ends only when your done is checked" in prompts[1]
     assert final["state"] == "done" and "press #1" in ran
 
@@ -534,3 +534,18 @@ def test_a_switch_shows_as_its_name_and_state():
     o.baseline(screen_texts(before))
     assert o.judge(screen_texts(before)).kind == "failed"
     assert o.judge(screen_texts(after)).kind == "verified"
+
+
+@pytest.mark.parametrize("base_url", [None, "http://127.0.0.1:11434/v1"])
+def test_no_model_is_asked_once_the_screen_shows_it_is_done(monkeypatch, base_url):
+    """Measured on Windows: the next call was started and thrown away 3 ms later."""
+    import asyncio
+
+    calls = []
+    turns = [["press #1"], ["press #1"]]
+    after = address("https://www.youtube.com/watch?v=abc")
+    ran, final, prompts = asyncio.run(
+        replay(monkeypatch, turns, after_first=after, base_url=base_url, calls=calls, decider="local")
+    )
+    assert final["state"] == "done" and ran == ["press #1"]
+    assert sorted(calls) == ["plan", "turn"]

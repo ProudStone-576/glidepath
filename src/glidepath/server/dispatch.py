@@ -707,6 +707,7 @@ class SessionBrain(Brain):
         self._tried: list[str] = []  # acting lines since the last subgoal was met
         self._quiet = 0
         self._commits = 0  # submits that ran in this task (safety/consequence.py)
+        self._looked_after = 0  # how many of them the last check waited for
         self._unread_done_refused = False  # a done refused once for want of a screen read
         self.last_check: tuple[str, str] | None = None  # the last outcome check on a done: (verdict, detail)
         self._turn_no = 0
@@ -1186,13 +1187,13 @@ class SessionBrain(Brain):
             self.cfg.max_turns = min(self.cfg.max_turns, turn + 1)
             self._log("failure", failure=failures.NO_PROGRESS, turn=turn, attempt=self._quiet, retry=False)
 
-    async def _judge(self, o: outcomes.Outcomes, wait: float = FRESH_READ_S, last=False) -> outcomes.Verdict:
-        """`last`: no turn follows this one."""
+    async def _judge(self, o: outcomes.Outcomes, wait: float = FRESH_READ_S, patient=False) -> outcomes.Verdict:
+        """`patient`: give the page a submit leads to all of `wait` to come."""
         await self._read_browser()
         loop = asyncio.get_running_loop()
         end = loop.time() + wait
         v = o.judge(await self._screen_fresh(wait))
-        while last and v.kind == "failed" and self._commits and (left := end - loop.time()) > 0:
+        while patient and v.kind == "failed" and self._commits and (left := end - loop.time()) > 0:
             # The page a submit leads to can take a moment, and nobody can be
             # asked to look again: keep reading (measured on Windows: judged
             # on the page before it, with the results on screen a moment later).
@@ -1251,7 +1252,9 @@ class SessionBrain(Brain):
             return await self._unchecked(summary, "no plan")
         if not o.checkable:
             return await self._unchecked(summary, "no checks")
-        v = await self._judge(o, DONE_READ_S, last=self._commits > 0)
+        # One long look for each submit, not for every "done" after it.
+        patient, self._looked_after = self._commits > self._looked_after, self._commits
+        v = await self._judge(o, DONE_READ_S, patient)
         self.last_check = (v.kind, v.detail)
         self._log("outcome_check", verdict=v.kind, detail=v.detail, failures=o.failures)
         if (
@@ -1286,6 +1289,10 @@ class SessionBrain(Brain):
                 self.feedback.append(f"You wrote done, but {v.detail}. Finish that part, or say what went wrong.")
             return 0.0
         return await self._unchecked(summary, v.detail)
+
+    def _early_head_start(self):
+        # A model on this computer cannot be called back once it has begun to read the prompt.
+        return None if one_at_a_time(self.provider) else super()._early_head_start()
 
     async def _early_done(self):
         if self._plan_first and self._outcome_task is not None:

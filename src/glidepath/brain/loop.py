@@ -2070,6 +2070,11 @@ class Brain:
             return None
         return f'"{self._opened}" is not in front (the frontmost app is "{front}")'
 
+    def _early_head_start(self) -> float | None:
+        """How long the next model call waits for the check of the last turn;
+        None: until it is there."""
+        return 0.01
+
     async def _early_done(self) -> float | None:
         """step_done about the whole task on the settled frame."""
         frame = self.ring.newest()
@@ -2188,7 +2193,18 @@ class Brain:
             self._turn_actions, self._repeat_blocked = [], []
             changes0 = getattr(self.ring, "changes", None)
             self._model_failed = False
-            turn_task = asyncio.create_task(self._turn(turn))
+            if early is not None:
+                # What the screen shows may settle it at once: then the model
+                # is not asked at all.
+                try:
+                    await asyncio.wait({early}, timeout=self._early_head_start())
+                except BaseException:
+                    early.cancel()
+                    raise
+                settled = early.done() and not early.cancelled() and early.exception() is None and early.result()
+            turn_task = None
+            if early is None or not (settled and settled >= self.cfg.early_done_threshold):
+                turn_task = asyncio.create_task(self._turn(turn))
             if early is not None:
                 try:
                     p = await early
@@ -2197,8 +2213,9 @@ class Brain:
                     await asyncio.gather(turn_task, return_exceptions=True)
                     raise
                 if p is not None and p >= self.cfg.early_done_threshold:
-                    turn_task.cancel()
-                    await asyncio.gather(turn_task, return_exceptions=True)
+                    if turn_task is not None:
+                        turn_task.cancel()
+                        await asyncio.gather(turn_task, return_exceptions=True)
                     self._hold = None
                     self._log("early_done", turn=turn, p=p)
                     result.status, result.verified_p = "done", p
