@@ -111,6 +111,9 @@ What the runs and the controls found in Glidepath itself, all fixed since:
 - The question before a deletion by key did not name what would be deleted.
 - `type 20 "Noor"`, a control without its `#`, was typed as those characters.
 - Pressing the browser's address bar ended the whole task, every time.
+- A second press of a button that had already done its work was answered with "no visible
+  change, try a different control". The planner now reads what its press brought up, and that
+  it is not to be done again.
 - An answer that repeats one line was read to its end, for up to three minutes.
 
 ## Speech

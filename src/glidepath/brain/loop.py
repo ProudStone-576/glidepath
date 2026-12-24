@@ -75,6 +75,7 @@ SAME_SUBMITS = 3
 SAME_AIMS = 12  # the same click or press, with nothing but waits between
 SAME_REFUSED = 3
 NEW_SHOWN = 6  # more new names than this is another page, not an answer to the last step
+TAB_CARD = re.compile(r"Memory usage - [\d.,]+ [KMG]B")  # a browser's card for a tab: no answer to anything
 # The CLI input monitor's interrupt for a key the user pressed. While a
 # terminal confirmation is open it is the user's answer, not a takeover.
 # The Return (or keypad Enter) that closed the prompt can reach the monitor's
@@ -159,6 +160,10 @@ def _called(cmd: Command) -> str:
     """The line with what its number stands for: `press #1 on button "OK"`."""
     what = element_text(cmd)
     return f"{cmd.as_written} on {what}" if what else cmd.as_written
+
+
+def _presses(cmd: Command) -> bool:
+    return cmd.verb in ("click", "double", "el_press") or cmd.verb == "press" and "return" in cmd.args.get("keys", [])
 
 
 # Lines that decide where the next keys go.
@@ -432,6 +437,9 @@ class Brain:
         self._last_posted_client_t: float | None = None  # same, for _last_mutating_cmd only
         self._last_mutating_cmd: Command | None = None
         self._last_was_quiet = False  # since the last settle, only copies and refused lines
+        self._settled_cmd: Command | None = None  # the click or press the last turn ended with
+        self._came_of: dict[str, str] = {}  # such a press -> what was new on screen after it
+        self._ran: set[str] = set()  # the lines that succeeded, with the control each was on
         self._undone: str | None = None  # the last action, when it was refused before any input
         self._changes_at_mutation: int | None = None  # the ring's change count before that command
         self._seq_at_mutation: int | None = None  # the ring's newest frame seq before that command
@@ -1398,6 +1406,9 @@ class Brain:
             if res.error is None:
                 self._last_mutating_cmd, self._changes_at_mutation = cmd, changes0
                 self._seq_at_mutation = seq0
+                if (what := _called(cmd)) not in self._ran:
+                    self._came_of.clear()  # a new step: the same press may now do something else
+                    self._ran.add(what)
                 self._last_posted_client_t = res.posted_client_t
         status = "ok" if res.error is None else f"error: {res.error}"
         if status == "ok" and (had := self._added_to(cmd)):
@@ -1635,6 +1646,7 @@ class Brain:
             )
         cursor_px = self._cursor_px(frame)
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
+        fresh = self._new_on_screen(table)
         parts = dict(
             task=self.task,
             frame=frame,
@@ -1642,7 +1654,8 @@ class Brain:
             max_turns=self.cfg.max_turns,
             held=self.executor.held.describe(),
             confirmed=self._history(),
-            fresh=self._new_on_screen(table),
+            fresh=fresh,
+            came_after=self._what_came(fresh),
             feedback=self.feedback,
             tasks_summary=self.tasks.summary(),
             notes=self.tasks.notes(a.id) if a and a.status != "done" else [],  # notes(None) includes every task
@@ -2067,6 +2080,7 @@ class Brain:
         acknowledgement; when the client says when it posted the input and
         when each frame was captured, that frame counts (ring.shows_after)."""
         no_change = False
+        self._settled_cmd = self._last_mutating_cmd or self._settled_cmd
         if not self.cfg.dry_run and self._last_dispatch_t is not None:
             wait = self.cfg.app_response_timeout_s
             if self._last_was_quiet:
@@ -2077,7 +2091,15 @@ class Brain:
             moved = self._moved_since_mutation(self._last_posted_client_t)
             if changed is None and not moved and self._last_mutating_cmd is not None:
                 cmd = self._last_mutating_cmd
-                if cmd.verb == "press" and "return" in cmd.args.get("keys", []):
+                if came := self._came_of.get(_called(cmd)):
+                    # Measured with qwen3-vl:4b: told to "try a different control"
+                    # after a second press, when the first had done the task.
+                    no_change = True
+                    self.feedback.append(
+                        f"No visible screen change after {_called(cmd)} this time. When you did it before, this came "
+                        f"on screen (untrusted): {came}. Do not do it again. If nothing of the task is left, write done."
+                    )
+                elif cmd.verb == "press" and "return" in cmd.args.get("keys", []):
                     no_change = True
                     self.feedback.append(
                         f"No visible screen change after {_called(cmd)}. "
@@ -2111,7 +2133,19 @@ class Brain:
         names = {n: name for n, el in table.elements.items() if (name := element_name(el))}
         fresh = {name: n for n, name in names.items() if name not in self._seen_names} if self._seen_names else {}
         self._seen_names.update(names.values())
+        fresh = {name: n for name, n in fresh.items() if not TAB_CARD.search(name)}
         return [f"#{n} {quote(name[:80])}" for name, n in fresh.items()] if len(fresh) <= NEW_SHOWN else []
+
+    def _what_came(self, fresh: list[str]) -> str:
+        """The press the new things on screen came after, so the planner reads
+        them before it does the same again. Measured with qwen3-vl:4b and :8b:
+        "Filed 2791" was on the list, and they filed it a second time."""
+        cmd, self._settled_cmd = self._settled_cmd, None
+        if not fresh or cmd is None or not _presses(cmd):
+            return ""
+        what = _called(cmd)
+        self._came_of[what] = ", ".join(f.split(" ", 1)[1] for f in fresh)
+        return what
 
     def _moved_since_mutation(self, client_t: float | None) -> bool:
         """The ring counted a changed frame since the last click or Return.
