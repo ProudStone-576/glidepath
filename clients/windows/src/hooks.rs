@@ -165,6 +165,21 @@ pub fn stands_still(wparam: u32, to: (i32, i32), was: Option<(i32, i32)>) -> boo
     wparam == WM_MOUSEMOVE && was == Some(to)
 }
 
+/// How long after a UI Automation action its keys may still arrive, and how
+/// long one may take before what is injected counts as the user's again.
+pub const OWN_ACT_AFTER_MS: u64 = 250;
+pub const OWN_ACT_AT_MOST_MS: u64 = 3000;
+
+/// Input that came from the agent's own UI Automation action. For classic
+/// menus and some web controls Windows carries out a press by injecting keys
+/// or a click, without the agent's tag: "File" was opened, and the task
+/// stopped as if the user had taken over. Only injected input, and only
+/// while such an action runs or just after it (`until`). A real key or
+/// button is never marked as injected, so it always counts, and so does Esc.
+pub fn by_own_act(injected: bool, escape: bool, now_ms: u64, until_ms: u64) -> bool {
+    injected && !escape && now_ms < until_ms
+}
+
 /// The modifier keys that are down while another key goes down.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Modifiers {
@@ -418,5 +433,13 @@ mod tests {
         assert!(!stands_still(WM_MOUSEMOVE, (5, 9), None));
         assert!(!stands_still(WM_LBUTTONDOWN, (5, 9), Some((5, 9))));
         assert!(!stands_still(WM_MOUSEWHEEL, (5, 9), Some((5, 9))));
+    }
+    #[test]
+    fn keys_windows_injects_for_the_agents_own_press_are_not_the_user() {
+        assert!(by_own_act(true, false, 100, 350));
+        assert!(!by_own_act(true, false, 350, 350)); // later: another program, or the user's own tool
+        assert!(!by_own_act(false, false, 100, 350)); // a real key or button always counts
+        assert!(!by_own_act(true, true, 100, 350)); // and Esc always stops
+        assert!(!by_own_act(true, false, 100, 0)); // no press was made
     }
 }

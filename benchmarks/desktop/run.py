@@ -63,6 +63,9 @@ fetch(`/at?x=${screenX + side + r.x + r.width / 2}&y=${screenY + outerHeight - i
     "/step1": """<title>Step 1</title><h1>Step 1</h1><button id="b" onclick="go()">Next</button>
 <script>let ready = false; function go() { if (ready) location = '/step2' }
 setTimeout(() => { ready = true; b.textContent = 'Continue to step 2'; document.body.prepend('New: ') }, 1500)</script>""",
+    "/branches": """<title>Branches</title><h1>Branches</h1><table><tr><th>Branch<th>Mugs
+<tr><td>Harbour<td>12<tr><td onclick="location = '/orchard'">Orchard<td>46</table>""",
+    "/orchard": "<title>Orchard</title><h1>Orchard</h1>",
     "/step2": "<title>Step 2</title><h1>Step 2</h1>",
 }
 

@@ -26,9 +26,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GA_ROOT, GetAncestor, GetForegroundWindow, GetMessageW, GetPhysicalCursorPos,
-    GetWindowThreadProcessId, HC_ACTION, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SetWindowsHookExW,
-    TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
-    WM_QUIT,
+    GetWindowThreadProcessId, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT,
+    PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_QUIT,
 };
 
 use crate::hooks::{self, Pumped};
@@ -176,6 +176,27 @@ pub fn user_input_count() -> u64 {
     USER_INPUT.load(Ordering::SeqCst)
 }
 
+/// When input that Windows injects for the agent's own UI Automation action
+/// stops being taken for the agent's, on the `now` clock in ms.
+static OWN_ACT_UNTIL: AtomicU64 = AtomicU64::new(0);
+
+fn now_ms() -> u64 {
+    (now() * 1000.0) as u64
+}
+
+/// Run a UI Automation action; see `hooks::by_own_act`.
+pub fn during_own_act<T>(act: impl FnOnce() -> T) -> T {
+    OWN_ACT_UNTIL.store(now_ms() + hooks::OWN_ACT_AT_MOST_MS, Ordering::SeqCst);
+    let out = act();
+    let end = now_ms() + hooks::OWN_ACT_AFTER_MS;
+    OWN_ACT_UNTIL.fetch_min(end, Ordering::SeqCst);
+    out
+}
+
+fn by_own_act(injected: bool, escape: bool) -> bool {
+    hooks::by_own_act(injected, escape, now_ms(), OWN_ACT_UNTIL.load(Ordering::SeqCst))
+}
+
 fn forward(e: Option<UserEvent>) {
     if let Some(e) = &e
         && hooks::counts_as_user_input(e)
@@ -195,7 +216,9 @@ unsafe extern "system" fn keyboard(code: i32, wparam: WPARAM, lparam: LPARAM) ->
         // SAFETY: for HC_ACTION, lparam points to a KBDLLHOOKSTRUCT.
         let k = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
         let t = now();
-        forward(hooks::keyboard(wparam.0 as u32, k.vkCode, k.dwExtraInfo, t));
+        if !by_own_act(k.flags.contains(LLKHF_INJECTED), k.vkCode == hooks::VK_ESCAPE) {
+            forward(hooks::keyboard(wparam.0 as u32, k.vkCode, k.dwExtraInfo, t));
+        }
         show(|| hooks::shown_key(wparam.0 as u32, k.vkCode, k.dwExtraInfo, modifiers(), t));
     }
     // SAFETY: always pass the event on; the monitor never swallows input.
@@ -213,7 +236,9 @@ unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LR
         let was = unsafe { GetPhysicalCursorPos(&mut was) }
             .is_ok()
             .then_some((was.x, was.y));
-        if !hooks::stands_still(wparam.0 as u32, (m.pt.x, m.pt.y), was) {
+        if !hooks::stands_still(wparam.0 as u32, (m.pt.x, m.pt.y), was)
+            && !by_own_act(m.flags & LLMHF_INJECTED != 0, false)
+        {
             forward(hooks::mouse(wparam.0 as u32, m.dwExtraInfo, t));
         }
         show(|| hooks::shown_mouse(wparam.0 as u32, (m.pt.x, m.pt.y), m.dwExtraInfo, t));

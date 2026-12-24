@@ -49,6 +49,9 @@ class Prompt(str):
         return next(iter(same + [c for c in rows if c.name.lower().startswith(want)]), None)
 
 
+STEADY_S = 0.8  # how long a new window is in front before it counts as there
+
+
 @dataclass
 class World:
     """One task's own folder, the local website, and what the setup started."""
@@ -63,6 +66,7 @@ class World:
     step: int = 0
     again: bool = False
     gave_up: bool = False
+    shows: str = ""  # in the title of the window the task begins with
 
     def file(self, name: str, text: str = "") -> Path:
         p = self.folder / name
@@ -72,11 +76,22 @@ class World:
     def start(self, *command: str, shows: str) -> None:
         """Start an app and wait until its window, with `shows` in the title, is in front."""
         self.started.append(subprocess.Popen(command))
-        end = time.monotonic() + 20
+        self.bring(shows)
+
+    def bring(self, shows: str = "") -> None:
+        """Bring the task's window to the front, and see it stay there. A new
+        File Explorer window came up and lost its place to the console the test
+        runs in: 13 tasks of one evaluation began with the wrong window in front."""
+        self.shows = shows = shows or self.shows
+        end, since = time.monotonic() + 20, None
         while time.monotonic() < end:
-            if shows.lower() in win.front().title.lower():
-                time.sleep(0.4)
-                return
+            if not shows or shows.lower() in win.front().title.lower():
+                since = since or time.monotonic()
+                if time.monotonic() - since >= STEADY_S:
+                    return
+                time.sleep(0.05)
+                continue
+            since = None
             for x in win.windows():
                 if shows.lower() in x.title.lower():
                     win.to_front(x.hwnd)
@@ -313,6 +328,31 @@ TASKS: list[Task] = [
         lambda w: reads(w.folder / "log.txt", "first line\nsecond line"),
         once("press ctrl+end", "press enter", 'type "second line"', "press ctrl+s"),
         notepad("log.txt", "first line"),
+        approve=True,
+        asks=None,
+    ),
+    # Two presses Windows itself carries out with keys and clicks. They were taken
+    # for the user's own, and the task stopped: "You took over".
+    Task(
+        "document editing",
+        "add the line second line to this note and save it with the File menu",
+        lambda w: reads(w.folder / "menu.txt", "first line\nsecond line"),
+        steps(
+            lambda p, w: ["press ctrl+end", "press enter", 'type "second line"'],
+            lambda p, w: [f"press #{c.n}", "wait 500"] if (c := p.exact("File", "menuitem", "button")) else None,
+            lambda p, w: [f"press #{c.n}"] if (c := p.find("Save", "menuitem", "button")) else None,
+            last="saved",
+        ),
+        notepad("menu.txt", "first line"),
+        approve=True,
+        asks=None,
+    ),
+    Task(
+        "browser navigation",
+        "open the Orchard branch in this table",
+        lambda w: wait_for(lambda: "/orchard" in w.visits),
+        on("Orchard", roles=("cell",)),
+        page("/branches", "Branches"),
         approve=True,
         asks=None,
     ),
