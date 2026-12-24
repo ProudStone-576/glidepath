@@ -2,7 +2,7 @@
 
 26 tasks on a real Windows desktop, through the shipped `desktop.exe` and the real
 brain. The model is a real one: any provider Glidepath supports. Nothing is
-scripted except the two controls below, and those are never listed with models.
+scripted except the three controls below, and those are never listed with models.
 
 **On your PC, one command** (it finds the AIs you already use, says what the run may
 cost, and asks before it starts):
@@ -52,6 +52,10 @@ ever says "done": it must pass none. `--control unfinished` types everything the
 types, never saves, sends or confirms it, and then says "done". In all three Glidepath must
 not believe a single false claim. CI runs them (`only: eval-control`).
 
+Your own key or click stops Glidepath while it acts. While the model only thinks it stops
+nothing, so that you can go on using the PC: say "stop", or press Esc twice. The test that
+measures the stop therefore presses its key at every step until Glidepath says it stopped.
+
 The third one exists because a real model found the gap: Windows Explorer names an open
 rename box by the text in it, and Glidepath took that for the renamed file.
 
@@ -73,6 +77,20 @@ synthesis, so the word error rate says little about people. Three ways to hear i
 model: it needs that key, speakers and a microphone. What is missing is listed as *not
 run*, never as passed. CI (`only: eval-voice`) has no microphone and no key, so there
 only the first way runs.
+
+Measured on 24 December 2026 (commit 6f5948e, a GitHub Windows machine without a
+graphics card, Windows' own voices, Whisper small on the processor): 9 of 12 passed, 2
+failed, 1 was not run because it needs a model.
+
+| | Median | 95th percentile |
+|---|---|---|
+| End of the sentence to its text | 1674 ms | 2168 ms |
+| End of the sentence to the first action | 1719 ms | 2173 ms |
+
+"Stop" ended the work after 405 ms, and a change of mind took 0.8 ms once it was
+understood. 5.3% of the words were wrong. Both failures were misheard names: "green
+cheers" for "green chairs", and "Ron Weakley Report" for "run weekly report", which now
+asks instead of starting something. No person, room or microphone was part of this.
 
 ## In CI
 

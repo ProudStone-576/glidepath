@@ -143,6 +143,22 @@ def test_the_users_key_then_go_on(harness, tmp_path):
     assert pressed and host.requests == ["a", "go on"] and row["stop_ms"] is not None and row["passed"]
 
 
+def test_only_a_takeover_counts_as_stopped_by_the_users_key(harness, tmp_path):
+    """Measured: a key that fell while the model was thinking was reported as a
+    stop after 825 s, and a step that failed by itself as one after -58 ms."""
+    pressed = []
+    plan = lambda h, s: h.Plan(  # noqa: E731
+        "a", lambda: True, None, during=h.scenes.Event(lambda: pressed.append(1), wait=0), then="go on"
+    )
+    missed = [start(), STEP, {"ok": False, "reason": "no such element"}, STEP, STEP, *end("stuck")]
+    row, host = go(harness, tmp_path, plan, missed, [start(), STEP, *end("done")])
+    assert row["stop_ms"] is None and "stopped nothing" in " ".join(row["problems"])
+    assert len(pressed) == 3  # pressed again at every step until it stops
+    assert host.requests == ["a", "go on"]
+    says = Path(__file__).parents[1] / "clients/windows/src/bin/desktop.rs"
+    assert f'"warning":"{harness.TOOK_OVER}' in says.read_text(encoding="utf-8")
+
+
 def test_yes_is_only_said_over_the_tests_own_windows(harness):
     window = lambda n, image="notepad": types.SimpleNamespace(hwnd=n, image=image, title="t", pid=n)  # noqa: E731
     usher = harness.Usher({1})

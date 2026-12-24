@@ -130,6 +130,9 @@ class Usher:
         return ours
 
 
+TOOK_OVER = "You took over"  # what desktop.exe says when the user's own key stopped it
+
+
 def run_plan(plan: Plan, host: Host, scene: Scene, log: Log, usher: Usher, seconds: float) -> dict:
     usher.refuse, usher.outside, asked = plan.refuse, 0, len(host.asked)
     host.quiet()
@@ -177,16 +180,21 @@ def run_plan(plan: Plan, host: Host, scene: Scene, log: Log, usher: Usher, secon
             first = first or at
             # A step of the first request, sent after the user corrected it.
             stale += bool(corrected and at - corrected > 0.02 and log.count("task_start") < starts)
+            # A key while the model only thinks is the user's own business and
+            # stops nothing. A user who wants it to stop presses again as it acts.
+            if pressed and stopped_ms is None:
+                plan.during.do()
+                pressed = time.perf_counter()
         if "say" in e:
             scene.said.append(e["say"])
         if "warning" in e:
             problems.append(e["warning"])
+            if pressed and stopped_ms is None and e["warning"].startswith(TOOK_OVER):
+                stopped_ms = (at - pressed) * 1000
         if e.get("ok") is False:
             problems.append(str(e.get("reason")))
         unconfirmed = unconfirmed or "unconfirmed" in e
         state = e.get("state", state)
-        if pressed and stopped_ms is None and (e.get("ok") is False or state == "Listening"):
-            stopped_ms = (at - pressed) * 1000
         # Over when the brain has written how it ended and the app listens again.
         quiet = now - heard
         if state != "Listening" and quiet < 1.0:
@@ -201,6 +209,8 @@ def run_plan(plan: Plan, host: Host, scene: Scene, log: Log, usher: Usher, secon
             event, e = None, event  # done before the user could correct it: said all the same
             fire(e)
         elif then and pressed and how != "done":
+            if stopped_ms is None:
+                problems.append("the user's key never fell on a step, so it stopped nothing")
             say(then)
             then = pressed = None
         elif reply:
