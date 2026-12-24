@@ -178,6 +178,12 @@ _OFFERS = re.compile(
     re.I,
 )
 _ALL = re.compile(r"\b(?:all|everything|everyone|everybody|every)\b", re.I)
+# "press the Export to Excel button on this page", and nothing more.
+_ONE_CONTROL = re.compile(
+    r"^(?:press|click|tap|hit|push)\s+(?:on\s+)?(?:the\s+)?(?P<name>\S.*?)\s+(?:button|link|icon)"
+    r"(?:\s+(?:on|in|at|under|below|above|beside|next)\b.*)?[\s.!]*$",
+    re.I,
+)
 # The way out of an offer, beside the button that takes it.
 _DECLINES = re.compile(
     r"^(?:no\b|not\s+(?:now|today|interested|yet)|(?:maybe\s+|ask\s+me\s+)?later\b|skip\b|decline|dismiss|reject|refuse|deny|"
@@ -326,6 +332,21 @@ class Scope:
         """The same press may be wanted more than once. Not so with "all 17
         messages can be marked as read": one press that does it for all."""
         return bool(_AGAIN.search(strip_marks(normalize(self.text))))
+
+    @property
+    def one_control(self) -> str:
+        """The control the request names, when pressing it is all it asks for."""
+        clauses = [c.strip() for c in _CLAUSE.split(strip_marks(normalize(self.text)).replace("’", "'")) if c.strip()]
+        if len(clauses) != 1 or self.many:
+            return ""
+        clause = clauses[0]
+        while (m := _FILLER.match(clause)) and m.end():
+            clause = clause[m.end() :].strip()
+        if not (m := _ONE_CONTROL.match(clause)):
+            return ""
+        name = m["name"].strip("\"'“” ")
+        at = self.text.casefold().find(name)
+        return self.text[at : at + len(name)] if at >= 0 else name
 
     @property
     def to_do(self) -> bool:
@@ -522,6 +543,10 @@ class Scope:
         if offer and any(_DECLINES.match(element_name(o).strip()) for o in around):
             # An offer that can be turned down is no question for the user.
             return Ruling(NO, effect, f"the user did not ask to {_SAYS[effect]}, turn it down: {what}")
+        if el and str(el.get("role") or "") in ACTING_ROLES and not element_dialog(el) and (one := self.one_control):
+            # Measured with qwen3-vl:2b: no "Export to Excel" on the page, and it went for "Remove the
+            # report" until it was asked about. In a dialog it may be what the named one led to.
+            return Ruling(NO, effect, f"the user asked for {one!r} and nothing else: {what}")
         return Ruling(ASK, effect, f"your request does not mention {what}")
 
 

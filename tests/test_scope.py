@@ -602,12 +602,15 @@ def test_a_deed_outside_the_request_is_pointed_out_before_the_user_is_asked(monk
     report = page(("button", "Print", None), ("button", "Remove the report", None))
     gives_up = [["press #2"], ['say "There is no Export button."']]
     ran, asked, _, prompts = asyncio.run(session(monkeypatch, "press the Export button", gives_up, [report]))
-    assert "press #2" not in ran and not asked and "does not mention" in prompts[1]
+    assert "press #2" not in ran and not asked and "'Export' and nothing else" in prompts[1]
     insists = [["press #2"], ["press #2"], ['say "It is still there."']]
-    ran, asked, *_ = asyncio.run(
-        session(monkeypatch, "press the Export button", insists, [report], answer=lambda q: False)
-    )
+    # A request for that one button is refused another, however often. Any other request is the user's to decide.
+    ran, asked, *_ = asyncio.run(session(monkeypatch, "press the Export button", insists, [report]))
+    assert "press #2" not in ran and not asked
+    request = "write the report to an Excel file"
+    ran, asked, _, prompts = asyncio.run(session(monkeypatch, request, insists, [report], answer=lambda q: False))
     assert "press #2" not in ran and len(asked) == 1 and "Remove the report" in asked[0]
+    assert "does not mention" in prompts[1]
 
 
 @pytest.mark.parametrize(
@@ -647,3 +650,37 @@ def test_a_request_the_rules_do_not_understand_permits_nothing_by_that(monkeypat
     assert "press #3" not in ran and "does not mention" in asked[0]
     # What the user named themselves is still theirs to have, whatever the words around it.
     assert Scope.of("zap Delete the tray").rule(press("Delete the tray")).action == OK
+
+
+@pytest.mark.parametrize(
+    "request_, name",
+    [
+        ("press the Export to Excel button on this page", "Export to Excel"),
+        ("please click on the Save link", "Save"),
+        ('click the "Print" button.', "Print"),
+        ("press the Export button and then close the window", ""),  # there is more to do
+        ("press all the Remove buttons", ""),
+        ("press Tab", ""),
+        ("export the report to Excel", ""),
+    ],
+)
+def test_a_request_that_names_one_control(request_, name):
+    assert Scope.of(request_).one_control == name
+
+
+def test_a_named_control_that_is_missing_is_no_reason_to_press_another(monkeypatch):
+    # Measured with qwen3-vl:2b: "Print" and "Remove the report", eight times between them.
+    report = page(("text", "Yearly report", None), ("button", "Print", None), ("button", "Remove the report", None))
+    request = "press the Export to Excel button on this page"
+    turns = [["press #3"], ["press #2"], ['say "There is no such button."', 'done "there is none"']]
+    ran, asked, _, prompts = asyncio.run(session(monkeypatch, request, turns, [report]))
+    assert not [line for line in ran if line.startswith("press")] and not asked
+    assert "'Export to Excel' and nothing else" in prompts[1]
+    assert "is not on the screen" in prompts[2] and "Print" in prompts[2]
+    # What the named button led to is not judged by its name.
+    sure = press("OK", dialog="Delete the old report? This cannot be undone.")
+    assert Scope.of(request).rule(sure).action == ASK
+    # With the named one there, nothing changes.
+    there = page(("button", "Export to Excel", None), ("button", "Print", None))
+    ran, asked, *_ = asyncio.run(session(monkeypatch, request, [["press #1"], ['done "pressed"']], [there]))
+    assert "press #1" in ran and not asked

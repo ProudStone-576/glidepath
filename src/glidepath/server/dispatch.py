@@ -29,6 +29,7 @@ from ..commands import (
     command_element,
     describe_command,
     element_describe,
+    element_dialog,
     element_name,
     element_names,
     parse_line,
@@ -43,6 +44,7 @@ from ..safety.authority import Grants, binding, expectation
 from ..safety.consequence import digest, opens_menu
 from ..safety.gate import MODIFIER_KEYS, UNKNOWN_FOCUS, SafetyGate, _unside, Verdict
 from ..safety.scope import (
+    ACTIVATE,
     AGREE,
     ASK,
     CONSEQUENTIAL,
@@ -53,6 +55,7 @@ from ..safety.scope import (
     SETTING_ROLES,
     Ruling,
     Scope,
+    content_words,
     effect_of,
 )
 from ..tasks.routines import Recording
@@ -1171,6 +1174,15 @@ class SessionBrain(Brain):
             why = r.reason.replace("your request", "the user's request")
             self._soft_skip(cmd, timing, assessment, f"{why}. Do what the user asked for", hold=True)
             return True
+        if r.action == OK and r.effect == ACTIVATE and el and (name := self._not_on_the_screen(el)):
+            self._others_told.add(name)
+            self._not_run(cmd)
+            self._failure(failures.WRONG_ONE, True, verb=cmd.verb, effect=r.effect)
+            why = f"the user asked for {quote(name)}, which is not on the screen, and this is {element_describe(el)}"
+            self._soft_skip(
+                cmd, timing, assessment, f"{why}. Press it only if it leads there; if nothing does, say so", hold=True
+            )
+            return True
         if r.action != NO:
             return await self._asks_which(cmd, timing, assessment, targets, frame)
         self._not_run(cmd)
@@ -1186,6 +1198,16 @@ class SessionBrain(Brain):
         if self._outside > OUTSIDE_STEPS:
             self.killswitch.trigger(f"it kept going for something you did not ask for ({r.reason.split(': ', 1)[-1]})")
         return True
+
+    def _not_on_the_screen(self, el: dict) -> str:
+        """The one control the request names, when this is another button and
+        that one is not listed. Empty once the planner was told."""
+        scope = self.gate.scope
+        name = scope.one_control if scope is not None and el.get("role") == "button" else ""
+        if not name or name in self._others_told or element_dialog(el) or self.table is None:
+            return ""
+        listed = [element_name(e) for e in (el, *self.table.elements.values())]
+        return "" if any(content_words(name) <= content_words(n) for n in listed) else name
 
     def _setting_meant(self, el: dict) -> list[str]:
         """The other settings on the screen that the request speaks of, when
