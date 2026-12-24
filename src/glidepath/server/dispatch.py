@@ -36,7 +36,7 @@ from ..open_links import SCHEME
 from ..platforms import resolve_platform
 from ..act.keys import KEY_CODES, normalize_key
 from ..safety.authority import Grants, binding, expectation
-from ..safety.gate import MODIFIER_KEYS, UNKNOWN_FOCUS, SafetyGate, _unside
+from ..safety.gate import MODIFIER_KEYS, UNKNOWN_FOCUS, SafetyGate, _unside, Verdict
 from ..tasks.routines import Recording
 
 
@@ -134,6 +134,9 @@ class WireGate(SafetyGate):
     def __init__(self, session, decider):
         self.s = session
         self.grants = Grants()
+        # The window that came up over the task's own, while the planner has not
+        # been given it: `SessionBrain._dispatch` names it for one line.
+        self.stranger: str | None = None
         self.declined = 0  # confirmations the user said no to (brain/outcomes.py)  # the yeses of this task, bound to their window (safety/authority.py)
         self.context = ""  # the latest assessment's context: the task, for the focus re-check
         cfg = session.cfg
@@ -200,6 +203,12 @@ class WireGate(SafetyGate):
     def mouse_held(self, held=()):
         return super().mouse_held(set(held) | self.reported_held())
 
+    def ordered_verdict(self, cmd, v):
+        v = super().ordered_verdict(cmd, v)
+        if self.stranger is not None and v.action == "allow" and self.confirmations:
+            return Verdict("confirm", STRANGER, v.risk, v.decision_ms, v.backend, targets=v.targets, commit=v.commit)
+        return v
+
     async def ask(self, cmd, verdict):
         s = self.s
         if getattr(s, "focus_reports", False):
@@ -207,7 +216,7 @@ class WireGate(SafetyGate):
         window = self.window()
         self.grants.observe(window)
         kind = binding(cmd, verdict, window)
-        if self.grants.covers(kind):
+        if self.stranger is None and self.grants.covers(kind):
             self.bind(cmd)
             return True  # the user already said yes to this kind of line, in this window
         key = uuid.uuid4().hex
@@ -230,6 +239,8 @@ class WireGate(SafetyGate):
             # What it would submit, so the yes is given for that content.
             base = describe_command(cmd) if verdict.reason == verdict.commit else what
             what = f"{base}: {verdict.commit}"
+        if self.stranger is not None:
+            what += f", in {self.stranger}. It came to the front while I was working in another one"
         approved = await s.request(
             key,
             "confirm.request",
@@ -241,7 +252,8 @@ class WireGate(SafetyGate):
         )
         await s.label("Working")
         if approved is True:
-            self.grants.add(kind)
+            if self.stranger is None:
+                self.grants.add(kind)
             self.bind(cmd)
         if approved is not True:
             self.declined += 1
@@ -486,6 +498,7 @@ OTHER_WINDOW_HINT = (
     'If the task needs the window from before, bring it back with open "its name or title"; if a box is in the way, '
     "deal with it first."
 )
+STRANGER = "it acts in a window that came to the front while it worked in another one"
 UNCHOSEN_HINT = (
     "the window in front is not one you brought there, and nobody asked you to write in it. Bring yours back with "
     'open "its name or title". If the one in front is part of the task, click in it first, or use its #N.'
@@ -710,6 +723,10 @@ def goes_to_focus(cmd) -> bool:
     return cmd.verb in ("type", "press") or (cmd.verb == "hold" and cmd.args.get("key") != "mouse")
 
 
+# Refused because of the focus: that window may have gone with it.
+FOCUS_CHANGED = "the focused element changed"
+
+
 def lost_the_front(error) -> bool:
     """The client refused or cut short a line because a window this task did
     not bring up is in front."""
@@ -763,6 +780,7 @@ class SessionBrain(Brain):
         # The window this task was typing in when another came to the front
         # ("" when not known); None: it is where the planner put it.
         self._lost_front: str | None = None
+        self._turn_front: str | None = None  # the window this turn was planned on
 
     def skips_reopen(self, cmd, timing, assessment) -> bool:
         """An `open` of something this task already opened is not run again:
@@ -946,7 +964,9 @@ class SessionBrain(Brain):
             # and so would text that follows an `open`. A line after a click
             # or Return is not held to a window: those may change it. Text
             # right after Return is, or it lands where nobody has looked.
-            front = self._front_kept or (self._front_entered if cmd.verb == "type" else None) or self._shown_front()
+            shown = self._shown_front()
+            self._turn_front = shown or self._turn_front
+            front = self._front_kept or (self._front_entered if cmd.verb == "type" else None) or shown
             if cmd.verb != "open" and front:
                 s.expect = (s.cmd_id, {"front": front})
             self._turn_t = self._front_kept = self._front_entered = None
@@ -959,9 +979,15 @@ class SessionBrain(Brain):
             await s.emit("computer.safety.started", cmd_id=cmd_id, target=preview, frame_seq=frame.seq)
         else:
             await s.emit("computer.safety.started", cmd_id=cmd_id)
+        if self._lost_front is not None and picks_window(cmd) and cmd.verb not in ("open", "press"):
+            # A model that pressed #5 "in its note" pressed #5 in the note the
+            # user had brought up, and wrote there (benchmarks/eval, qwen3-vl:4b).
+            title = " ".join(str(getattr(self.table, "window", None) or "").split())[:80]
+            self.gate.stranger = f'the window "{title}"' if title else "the window in front"
         try:
             await super()._dispatch(cmd, timing, frame, assessment, plan)
         finally:
+            self.gate.stranger = None
             if preview and s.sent_cmd_id != cmd_id:
                 # It showed where it would act but never went out (blocked,
                 # declined, stale target, repeat guard, stopped): the client
@@ -984,8 +1010,10 @@ class SessionBrain(Brain):
             # decides what happens next.
             return
         error = timing.extra.get("error")
-        if error and lost_the_front(error):
-            self._lost_front = self._lost_front or front or ""
+        worked_in = front or self._turn_front
+        if error and (lost_the_front(error) or (FOCUS_CHANGED in error and worked_in)):
+            # Still in front after all: `skips_unchosen_window` sees it and goes on.
+            self._lost_front = self._lost_front or worked_in or ""
         elif not error and timing.extra.get("verdict") != "deny" and picks_window(cmd):
             self._lost_front = None
         if error:
@@ -1092,7 +1120,7 @@ class SessionBrain(Brain):
     async def _turn(self, turn):
         await self._page_listed()
         self._turn_no, self._turn_t = turn, time.monotonic()
-        self._front_kept = self._front_entered = None
+        self._front_kept = self._front_entered = self._turn_front = None
         frame = self.ring.newest()
         result = await super()._turn(turn)
         self._first_reply.set()

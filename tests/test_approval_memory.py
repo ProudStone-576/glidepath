@@ -233,11 +233,16 @@ def test_a_commit_asks_every_time_in_the_same_window(monkeypatch):
     assert '"hi"' in commits[0] and '"yo"' in commits[1]
 
 
-def switched(monkeypatch, turns, back_after=None):
+CAME_UP = "It came to the front while I was working in another one"
+CUT_SHORT = "off_target_window: another window came to the front while typing"
+
+
+def switched(monkeypatch, turns, back_after=None, error=CUT_SHORT, asked=None, yes=True):
     """The user brings up another window (w2) while the first line is typed;
     the client cuts it short. `back_after`: the first window is in front again
     once the planner was asked for that turn. A click or `open` brings w1
-    back. Returns (lines sent, prompts)."""
+    back. `asked` gets the questions about w2, each answered with `yes`. Returns
+    (lines sent, prompts)."""
     as_brain_host(monkeypatch, "windows")
     prompts, sent = [], []
     at = {"front": "w1"}
@@ -276,19 +281,21 @@ def switched(monkeypatch, turns, back_after=None):
                     kind, data = event["type"], event["data"]
                     if kind == "computer.commands":
                         for c in data["cmds"]:
-                            error = ""
+                            failed = "" if sent else error
                             if not sent:
                                 at["front"] = "w2"
-                                error = "off_target_window: another window came to the front while typing"
                             elif c["line"].split()[0] in ("click", "open"):
                                 at["front"] = "w1"
                             sent.append(c["line"])
-                            row = dict(cmd_id=c["cmd_id"], at=1, ok=not error, error=error)
+                            row = dict(cmd_id=c["cmd_id"], at=1, ok=not failed, error=failed)
                             await send(ws, "computer.command.results", results=[row])
                             await tell()
                             await ws.send(frame(seq=30 + len(sent), color="black" if len(sent) % 2 else "white"))
                     elif kind == "confirm.request":
-                        await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=True)
+                        came_up = CAME_UP in data["summary"]
+                        if came_up and asked is not None:
+                            asked.append(data["summary"])
+                        await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=yes or not came_up)
                     elif kind == "task.updated" and data.get("state") in ("done", "failed", "stopped", "cancelled"):
                         return
 
@@ -308,6 +315,26 @@ def test_text_does_not_follow_the_user_into_the_window_they_switched_to(monkeypa
     assert sent[:3] == [LINE, "click 20 20", LINE] and "press ctrl+s" not in sent
     assert f"{LINE} did not run: the window in front is not one you brought there" in prompts[2]
     assert 'open "its name or title"' in prompts[2]
+
+
+@pytest.mark.parametrize("error", [CUT_SHORT, "context_changed: the focused element changed"])
+@pytest.mark.parametrize("yes", [True, False])
+def test_the_user_is_asked_before_it_acts_in_the_window_they_brought_up(monkeypatch, error, yes):
+    # Measured on Windows (benchmarks/eval, switched-away, qwen3-vl:4b): told
+    # that another window was in front, the model pressed #5 there and typed.
+    turns = [[LINE], ["click 20 20", LINE], ["click 20 20"], ['say "added"']]
+    asked = []
+    sent, _ = switched(monkeypatch, turns, error=error, asked=asked, yes=yes)
+    assert len(asked) == 1  # once: a yes gives it that window
+    assert sent == ([LINE, "click 20 20", LINE, "click 20 20", 'say "added"'] if yes else [LINE])
+
+
+def test_a_focus_that_moved_within_its_own_window_asks_nothing(monkeypatch):
+    asked = []
+    turns = [[LINE], ["click 20 20", LINE], ['say "added"']]
+    error = "context_changed: the focused element changed"
+    sent, _ = switched(monkeypatch, turns, back_after=2, error=error, asked=asked)
+    assert asked == [] and sent == [LINE, "click 20 20", LINE, 'say "added"']
 
 
 def test_typing_goes_on_when_its_own_window_is_back(monkeypatch):
