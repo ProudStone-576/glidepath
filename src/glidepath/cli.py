@@ -1602,6 +1602,25 @@ def interpreter_line(executable: str | None = None, prefix: str | None = None, b
     return f"brain python: {exe} (Python {platform.python_version()}, {origin})"
 
 
+def _stdin_set_aside():
+    """Windows: our stdin pipe on a handle of its own, with NUL in its place.
+    While a thread waits in a read, any other call on the same pipe waits too,
+    and a DLL's start-up code asks for the type of the standard handles. So
+    the first library with C code loaded after exit_with_app() never came
+    back (measured with onnxruntime for speech on this computer: the brain
+    froze at the first phrase)."""
+    import ctypes
+    import msvcrt
+
+    pipe = os.fdopen(os.dup(sys.stdin.fileno()), "rb")
+    with open(os.devnull, "rb") as nul:
+        os.dup2(nul.fileno(), sys.stdin.fileno())
+    set_handle = ctypes.WinDLL("kernel32").SetStdHandle
+    set_handle.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
+    set_handle(0xFFFFFFF6, msvcrt.get_osfhandle(sys.stdin.fileno()))  # STD_INPUT_HANDLE
+    return pipe
+
+
 def exit_with_app(stdin=None) -> None:
     """Glidepath.app keeps our stdin open; when the app goes away (even a crash
     or force quit) stdin closes and the brain it started exits with it, so a
@@ -1609,7 +1628,7 @@ def exit_with_app(stdin=None) -> None:
     import signal
     import threading
 
-    stream = stdin or sys.stdin.buffer
+    stream = stdin or (_stdin_set_aside() if os.name == "nt" else sys.stdin.buffer)
 
     def watch():
         try:

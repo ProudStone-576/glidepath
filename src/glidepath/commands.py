@@ -710,6 +710,8 @@ def model_space(model: str) -> str:
     model = model.lower()
     # Qwen3-VL uses relative coordinates. Qwen2.5-VL uses pixels.
     name = model.rsplit("/", 1)[-1]
-    if re.match(r"qwen3-vl(?:$|[:-])", name):
+    # Qwen3.5 and Gemma 4 do too, whatever they are asked for (measured with
+    # gemma4:e2b: y 950 on a screenshot 768 pixels high, the same in both).
+    if re.match(r"(?:qwen3-vl|qwen3\.5|gemma-?4)(?:$|[:-])", name):
         return NORM1000
     return NORM1000 if "gemini" in model else PIXELS

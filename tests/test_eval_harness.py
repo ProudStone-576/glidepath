@@ -13,10 +13,15 @@ ROOT = Path(__file__).resolve().parents[1]
 EVAL, DESKTOP = ROOT / "benchmarks" / "eval", ROOT / "benchmarks" / "desktop"
 
 
+OURS = ("run", "tasks", "scenes", "providers", "report")
+
+
 @pytest.fixture
 def harness(monkeypatch):
     """benchmarks/eval/run.py with a Windows that has no windows."""
     fake = types.SimpleNamespace(windows=lambda: [], CONSENT="?", user_key=lambda vk: None, Window=None)
+    for name in OURS:  # other benchmarks have files of the same names
+        monkeypatch.delitem(sys.modules, name, raising=False)
     before = set(sys.modules)
     monkeypatch.setitem(sys.modules, "win", fake)
     monkeypatch.setattr(sys, "path", [str(EVAL), str(DESKTOP), *sys.path])
@@ -26,7 +31,7 @@ def harness(monkeypatch):
     module.win = fake
     yield module
     for name in set(sys.modules) - before:
-        if name in ("run", "tasks", "scenes", "providers", "report"):
+        if name in OURS:
             del sys.modules[name]
 
 

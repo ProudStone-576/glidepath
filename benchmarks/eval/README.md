@@ -51,6 +51,25 @@ that each can be done with Glidepath and that the check sees it. `--control liar
 ever says "done": it must pass none, and every one of its claims must be caught. CI runs
 both (`only: eval-control`).
 
+## Speech
+
+`voice.py` says twelve things to the shipped host and looks at what they did: open an
+app (also fast, and over a fan), two requests in a row, a routine by name, "stop" while
+it types, a correction while it works, half a request, noise, talk in the room. The
+speech recognition is real, and so is the desktop. The voice is Windows' own speech
+synthesis, so the word error rate says little about people. Three ways to hear it:
+
+| | Voice | Path |
+|---|---|---|
+| (default) | synthesized | sent to the host in 50 ms pieces, as the app's microphone code does |
+| `--loop` | synthesized | speakers, air, microphone |
+| `--mic` | yours | microphone |
+
+`--realtime openai-realtime` or `gemini-live` holds a conversation with a realtime
+model: it needs that key, speakers and a microphone. What is missing is listed as *not
+run*, never as passed. CI (`only: eval-voice`) has no microphone and no key, so there
+only the first way runs.
+
 ## In CI
 
 `only: eval` runs small models in Ollama on GitHub's Windows machines. These have four

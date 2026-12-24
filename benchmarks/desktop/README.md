@@ -38,7 +38,7 @@ happened is read from the website's own log.
 
 Not covered: the panel itself (its question before anything is watched is tested in
 `TeachTest.cs`; what it does with a review is repeated in the script), a real person's
-hands, and a real model. It has not run yet: no result is claimed here.
+hands, and a real model. First run on Windows: 18 of 18 (6cadff2, CI run 51451683903).
 
 ## Every full run so far
 
@@ -51,6 +51,9 @@ hands, and a real model. It has not run yet: no result is claimed here.
 | 4769558 | 51428239651 | 15 of 19* | 0* | 0 | two pages Edge never painted; a right press skipped as a repeat; the rename |
 | c1941a9 | 51431928603 | 18 of 19* | 0 | 0 | the rename |
 | f7bfa17 | 51434857011 | 17 of 19 | 0 | 0 | the rename; a page Edge never painted |
+| 391df11 | 51437400247 | 19 of 19 | 0 | 0 | |
+| 391df11 | 51437403728 | 19 of 19 | 0 | 0 | |
+| 6cadff2 | 51451683903 | 19 of 19 | 0 | 0 | |
 
 "The rename": the file had its new name, but the stand-in went on waiting and the
 task ended with "Stopped after 10 turns". A script fault, fixed after f7bfa17. "Never

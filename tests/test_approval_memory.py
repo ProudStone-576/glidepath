@@ -141,7 +141,8 @@ def test_approved_lines_carry_the_window_they_were_approved_in(monkeypatch):
 
 
 def test_text_right_after_an_open_goes_only_to_the_window_it_brought_up(monkeypatch):
-    turns = [['open "Notepad"', "press ctrl+end", 'type "milk"', "press ctrl+s", "press left", 'done "ok"']]
+    lines = ["press ctrl+end", "press return", 'type "milk"', "press ctrl+s", "press left"]
+    turns = [['open "Notepad"', *lines, 'done "ok"']]
     as_brain_host(monkeypatch, "windows")
     planner(monkeypatch, turns, [])
 
@@ -152,8 +153,10 @@ def test_text_right_after_an_open_goes_only_to_the_window_it_brought_up(monkeypa
             await send(ws, "client.state", held=[], pointer={"x": 0, "y": 0}, front="desk")
             await send(ws, "input.text.append", text="put milk on the list")
             async with asyncio.timeout(10):
-                while len(sent) < 5:
+                while len(sent) < 6:
                     event = json.loads(await ws.recv())
+                    if event["type"] == "confirm.request":
+                        await send(ws, "confirm.reply", confirm_id=event["data"]["confirm_id"], approved=True)
                     if event["type"] == "computer.commands":
                         for c in event["data"]["cmds"]:
                             sent[c["line"]] = c.get("expect", {}).get("front")
@@ -164,7 +167,7 @@ def test_text_right_after_an_open_goes_only_to_the_window_it_brought_up(monkeypa
 
     sent = asyncio.run(go())
     assert sent['open "Notepad"'] is None
-    assert sent["press ctrl+end"] == sent['type "milk"'] == sent["press ctrl+s"] == "note", sent
+    assert {sent[x] for x in lines[:4]} == {"note"}, sent
     assert sent["press left"] is None  # ctrl+s may have opened a box
 
 

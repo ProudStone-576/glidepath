@@ -703,6 +703,7 @@ class SessionBrain(Brain):
         self._turn_no = 0
         self._turn_t: float | None = None  # when this turn began, until its first acting line
         self._front_kept: str | None = None  # the window the line before this one acted in and left in front
+        self._front_entered: str | None = None  # the window the line before this one pressed Return in
         self._turn_cap = self.cfg.max_turns
         self._budget = failures.Budget()
         self._rejected_turns = 0
@@ -835,16 +836,17 @@ class SessionBrain(Brain):
         s.cmd_id = f"c_{s.serial:012d}"
         front = None
         if cmd.verb == "wait":
-            self._turn_t = self._front_kept = None  # the model expects the screen to change
+            self._turn_t = self._front_kept = self._front_entered = None  # the model expects the screen to change
         elif cmd.verb in MUTATING and not self._releasing:
             # The user or another program may have brought up another window
             # while the model was answering: its first line would land there,
             # and so would text that follows an `open`. A line after a click
-            # or Return is not held to a window: those may change it.
-            front = self._front_kept or self._shown_front()
+            # or Return is not held to a window: those may change it. Text
+            # right after Return is, or it lands where nobody has looked.
+            front = self._front_kept or (self._front_entered if cmd.verb == "type" else None) or self._shown_front()
             if cmd.verb != "open" and front:
                 s.expect = (s.cmd_id, {"front": front})
-            self._turn_t = self._front_kept = None
+            self._turn_t = self._front_kept = self._front_entered = None
         # Where the line will act, so the overlay can fly there while the gate
         # decides (feedback only: nothing is posted before the gate allows it,
         # and a denied or stopped line never reaches the client).
@@ -870,6 +872,8 @@ class SessionBrain(Brain):
             self._front_kept = getattr(self.executor, "opened_front", {}).get(name.strip())
         elif front and not timing.extra.get("error") and keeps_window(cmd):
             self._front_kept = front
+        elif front and not timing.extra.get("error") and cmd.verb == "press" and cmd.args["keys"] == ["return"]:
+            self._front_entered = front
         await self.report(timing)
         if timing.extra.get("repeat_skipped") or timing.extra.get("skipped"):
             # The repeat guard skipped it, or a stop landed while it was gated
@@ -956,7 +960,8 @@ class SessionBrain(Brain):
                 t.extra["reported"] = (t.app_response_t, t.feedback_t)
 
     async def _turn(self, turn):
-        self._turn_no, self._turn_t, self._front_kept = turn, time.monotonic(), None
+        self._turn_no, self._turn_t = turn, time.monotonic()
+        self._front_kept = self._front_entered = None
         frame = self.ring.newest()
         result = await super()._turn(turn)
         self._first_reply.set()
