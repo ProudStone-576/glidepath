@@ -836,6 +836,60 @@ fn the_runner_loop_sees_takeover_while_the_agent_holds_a_key() {
 }
 
 #[test]
+fn a_key_between_two_steps_stops_the_agent() {
+    // Measured in benchmarks/eval: a command is in flight for some 15 ms, the
+    // next one comes 400 ms later, and no key in between stopped anything.
+    let (mut c, mut brain, _) = drive_session();
+    command(&mut brain, &mut c, json!([cmd("c1", "press a")]));
+    // A nudge of the mouse is no takeover then.
+    let nudge = |t| UserEvent {
+        kind: UserEventKind::MouseMove,
+        ..esc(t)
+    };
+    c.set_user_monitor(monitor(vec![
+        vec![nudge(1.0), nudge(1.1), nudge(1.2)],
+        vec![CLICK],
+        vec![CLICK],
+    ]));
+    assert_eq!(c.poll_user().unwrap(), Decision::Ignore);
+    assert!(!c.took_over);
+    assert_eq!(c.poll_user().unwrap(), Decision::Interrupt);
+    assert!(c.took_over);
+    assert_eq!(
+        brain.expect("computer.input.nack"),
+        json!({"scope": "user-input", "cmd_ids": [], "released": []})
+    );
+    // It has stopped: the next click is the user's own business.
+    assert_eq!(c.poll_user().unwrap(), Decision::Ignore);
+}
+
+#[test]
+fn a_key_long_after_the_last_step_is_the_users_own() {
+    let (mut c, mut brain, _) = drive_session();
+    command(&mut brain, &mut c, json!([cmd("c1", "press a")]));
+    std::thread::sleep(Duration::from_millis(1600));
+    c.set_user_monitor(monitor(vec![vec![CLICK]]));
+    assert_eq!(c.poll_user().unwrap(), Decision::Ignore);
+}
+
+#[test]
+fn the_click_that_answers_a_question_is_no_takeover() {
+    let (mut c, mut brain, _) = drive_session();
+    c.confirmation = Some(Box::new(|_| true));
+    command(&mut brain, &mut c, json!([cmd("c1", "press a")]));
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "k1", "cmd_id": "c2", "summary": "press enter", "countdown_s": 60}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(brain.expect("confirm.reply")["approved"], json!(true));
+    c.set_user_monitor(monitor(vec![vec![CLICK]]));
+    assert_eq!(c.poll_user().unwrap(), Decision::Ignore);
+    let r = command(&mut brain, &mut c, json!([cmd("c2", "press enter")]));
+    assert_eq!(r[0]["ok"], json!(true));
+}
+
+#[test]
 fn background_mode_never_takes_over_but_esc_twice_still_stops() {
     let (mut c, mut brain, h) = session(Mode::Background, true);
     c.capture_once().unwrap();

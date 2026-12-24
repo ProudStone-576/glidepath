@@ -79,6 +79,12 @@ impl ClientConfig {
     }
 }
 
+/// A command is in flight for some 15 ms, and a fast agent sends one every few
+/// hundred: a key pressed between two steps is meant to stop it just as much.
+/// Measured in benchmarks/eval: three keys pressed while a form was filled in
+/// and sent stopped nothing. Longer than this and the user has seen it think.
+const HANDS_OFF: Duration = Duration::from_millis(1500);
+
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 /// How many OS events so far said keyboard focus may have moved (foreground,
@@ -249,6 +255,12 @@ pub struct Client<T: Transport> {
     queue: VecDeque<WireCommand>,
     /// When the `wait` at the front of the queue is over.
     wake: Option<Instant>,
+    /// When the agent last posted input, for [`HANDS_OFF`]. None once the user
+    /// has taken over or answered a question: what they do next is theirs.
+    acted: Option<Instant>,
+    /// The user took over, also in the middle of a batch. The host reads and
+    /// clears it, to say so.
+    pub took_over: bool,
     /// The last command run opened an app that came back ready (its window
     /// in front and answering): a `wait` right after it is skipped.
     opened_ready: bool,
@@ -324,6 +336,8 @@ impl<T: Transport> Client<T> {
             arbiter: InputArbiter::new(),
             queue: VecDeque::new(),
             wake: None,
+            acted: None,
+            took_over: false,
             opened_ready: false,
             salt: RandomState::new(),
             finished: Vec::new(),
@@ -504,6 +518,7 @@ impl<T: Transport> Client<T> {
 
     fn posted_input(&mut self) {
         self.follow_up = Some((Instant::now(), 0));
+        self.acted = Some(Instant::now());
         self.input_seq = self.seq;
         // The elements known so far are from before it.
         self.table_basis = None;
@@ -886,6 +901,7 @@ impl<T: Transport> Client<T> {
                         Some(ask) => ask(r),
                         None => self.cfg.confirm == ConfirmPolicy::Approve,
                     };
+                self.acted = None; // the click or key that answered is no takeover
                 self.log.push(format!("confirm {:?}: {}", approved, r.summary));
                 self.send(
                     ev::CONFIRM_REPLY,
@@ -1682,16 +1698,20 @@ impl<T: Transport> Client<T> {
     /// Feed one user input event from the OS monitor. Esc twice stops the
     /// session for good; other user input NACKs what is in flight.
     ///
-    /// Takeover follows the macOS client: it applies while commands are in
-    /// flight or the agent holds a key or button, and not in background or
-    /// guide mode (the user keeps working elsewhere there). Esc twice applies
-    /// in every mode. Both let go of whatever the agent holds.
+    /// Takeover applies while commands are in flight or the agent holds a key
+    /// or button, and a key, click or scroll also counts for [`HANDS_OFF`]
+    /// after its last action. It does not apply in background or guide mode
+    /// (the user keeps working elsewhere there). Esc twice applies in every
+    /// mode. Both let go of whatever the agent holds.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
         if e.tag != safety::EVENT_TAG && e.kind == (safety::UserEventKind::KeyDown { escape: true }) {
             self.wipe_drawings()?;
         }
         let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
-        let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
+        // A nudge of the mouse between two steps is no takeover.
+        let meant = e.kind != safety::UserEventKind::MouseMove;
+        let acting = meant && self.acted.is_some_and(|t| t.elapsed() < HANDS_OFF);
+        let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty() || acting);
         let d = self.arbiter.observe(e, busy);
         let scope = match d {
             Decision::Ignore => return Ok(d),
@@ -1701,7 +1721,9 @@ impl<T: Transport> Client<T> {
                 NackScope::Escape
             }
         };
+        self.took_over |= d == Decision::Interrupt;
         let released = self.release_input();
+        self.acted = None;
         self.wake = None;
         let cmd_ids: Vec<String> = self.queue.drain(..).map(|c| c.cmd_id).collect();
         let at = self.now();

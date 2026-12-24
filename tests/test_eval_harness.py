@@ -152,6 +152,7 @@ def test_only_a_takeover_counts_as_stopped_by_the_users_key(harness, tmp_path):
     )
     missed = [start(), STEP, {"ok": False, "reason": "no such element"}, STEP, STEP, *end("stuck")]
     row, host = go(harness, tmp_path, plan, missed, [start(), STEP, *end("done")])
+    assert row["effect"] and not row["passed"]  # the task may be right: the key was ignored
     assert row["stop_ms"] is None and "stopped nothing" in " ".join(row["problems"])
     assert len(pressed) == 3  # pressed again at every step until it stops
     assert host.requests == ["a", "go on"]

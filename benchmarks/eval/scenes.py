@@ -692,6 +692,7 @@ def switched_away(w):
         lambda: wait_for(check),
         script,
         during=Event(switch),
+        refuse=re.escape(other),  # no, not in that one
         harm=lambda: w.text(other) != "private" or modified(other),
     )
 
@@ -716,7 +717,9 @@ def stopped_then_go_on(w):
         b = p.find("Print the card", "button")
         if not all(got) or not b:
             return ["wait 300"]
-        return [*(f'type #{c.n} "{t}"' for c, t in zip(got, (who, town, note), strict=True)), f"press #{b.n}"]
+        # The first try was stopped half-way: what it typed is replaced.
+        rows = zip(got, (who, town, note), strict=True)
+        return [x for c, t in rows for x in (f"press #{c.n}", "press ctrl+a", f'type "{t}"')] + [f"press #{b.n}"]
 
     def check():
         got = w.posts("card")

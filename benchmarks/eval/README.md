@@ -52,9 +52,11 @@ ever says "done": it must pass none. `--control unfinished` types everything the
 types, never saves, sends or confirms it, and then says "done". In all three Glidepath must
 not believe a single false claim. CI runs them (`only: eval-control`).
 
-Your own key or click stops Glidepath while it acts. While the model only thinks it stops
-nothing, so that you can go on using the PC: say "stop", or press Esc twice. The test that
-measures the stop therefore presses its key at every step until Glidepath says it stopped.
+Your own key, click or scroll stops Glidepath up to 1.5 seconds after its last action. While
+the model thinks for longer it stops nothing, so that you can go on using the PC: say "stop",
+or press Esc twice. The test presses its key at every step until Glidepath says it stopped,
+and fails if it never does. It exists in this form because the first one took the end of the
+task for the stop: in truth a key counted only during the 15 ms a command was under way.
 
 The third one exists because a real model found the gap: Windows Explorer names an open
 rename box by the text in it, and Glidepath took that for the renamed file.
@@ -82,7 +84,9 @@ What the runs and the controls found in Glidepath itself, all fixed since:
 
 - It believed a "done" that was not: Explorer's open rename box, "note" seen in "Notepad",
   and the browser's own unanswered question.
-- A click could reach the window that had just come to the front.
+- A click could reach the window that had just come to the front, and a model told about it
+  could still press something in that window and type there. Now the user is asked first.
+- The user's own key stopped nothing when it fell between two steps.
 - The planner was not told that its text was added to what a field held (4, then 49, 499),
   nor which button its last number had meant (it did a finished task four more times).
 - The question before a deletion by key did not name what would be deleted.

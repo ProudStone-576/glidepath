@@ -430,12 +430,10 @@ mod host {
             // Hands-free, the user's own mouse or keys stop what the agent is
             // doing (in-flight commands are cancelled) and it goes on
             // listening; Esc twice ends it. A one-off request ends on either.
-            let ends = if live {
-                user == Decision::KillAll
-            } else {
-                user != Decision::Ignore
-            };
-            if live && user == Decision::Interrupt {
+            // Also one seen in the middle of a batch, by the queue itself.
+            let took_over = std::mem::take(&mut client.took_over);
+            let ends = user == Decision::KillAll || (took_over && !live);
+            if live && took_over {
                 emit(json!({"warning":"You took over, so I stopped. I am still listening."}));
             }
             if stop.load(Ordering::Acquire) || ends || client.stopped() {

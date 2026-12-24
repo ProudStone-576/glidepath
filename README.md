@@ -33,7 +33,7 @@ The installer puts in the app, the Windows clients and a private Python runtime 
 | **Draws on your screen** | Circles, arrows, numbered steps, ink, labels and written answer cards appear on a click-through layer over your apps, on the thing they are about. They fade by themselves; `Esc` clears them. |
 | **Looks how you like** | Say or type “make your text yellow”, “bigger text for your answers” or “slow down your cursor”. It changes at once, without the AI. Also in Settings. |
 | **On-screen companion** | A click-through marker flies to where Glidepath is about to act and shows its replies. |
-| **Safety** | Asks before sending, deleting, paying or entering credentials. Esc twice stops everything. Touching the mouse or keyboard while it acts stops it; hands-free it goes on listening. |
+| **Safety** | Asks before sending, deleting, paying or entering credentials. Esc twice stops everything. A key, click or scroll of yours while it acts, or up to 1.5 seconds after, stops it; hands-free it goes on listening. |
 | **History** | The last 50 requests with result and duration. Turn it off and it is cleared. |
 | **Easy for everyone** | A welcome guide on first launch, one-click example requests, plain-language settings with a "Where do I get a key?" link, and a microphone test that tells you exactly what is wrong (muted, too quiet, or not understood). |
 | **Fits Windows** | Light and dark theme that follows Windows, a tray menu with Stop, a notification when a hidden request finishes, one instance. |
