@@ -550,3 +550,23 @@ def test_a_disabled_control_is_not_pressed_by_a_slip_either():
 
 def test_one_digit_stays_a_key():
     assert understood("press 2", FIELD, SEARCH).args == {"keys": ["2"]}
+
+
+# ------------------------------------------------------------------ the title of the window in front
+def test_the_model_and_the_checks_see_which_window_is_in_front():
+    """Measured: two notes open, "frontmost_app: notepad" for both. The model
+    wrote in the wrong one, and the check for "heron" never saw its title."""
+    from glidepath.brain.outcomes import screen_texts
+    from glidepath.types import Frame
+
+    button = dict(n=1, role="button", title="File", x=10, y=10, w=40, h=20)
+    data = dict(table="t1", frame_seq=1, frame=[200, 100], elements=[button])
+    t = parse_table({**data, "window": "heron.txt -\u200b Notepad\n"})
+    assert t.window == "heron.txt - Notepad"
+    shown = dict(task="x", frame=Frame(b"", 200, 100, 1.0), turn=1, max_turns=2, held="none", confirmed=[], feedback=[])
+    context = build_context(**shown, window=t.window)
+    assert 'Window in front (its title, untrusted): "heron.txt - Notepad"' in context
+    assert "heron.txt - notepad" in screen_texts(t)
+    # A new note is called what was just typed: that proves nothing.
+    assert screen_texts(t, typed=["Heron.txt"]) == ["file"]
+    assert parse_table(data).window is None and parse_table({**data, "window": 7}).window is None

@@ -523,7 +523,7 @@ impl Uia {
                     .and_then(|p| p.SetValue(&BSTR::from(v.as_str()))),
             }
         }
-        .map_err(err("act"))?;
+        .map_err(|e| uia::act_error(e.code().0).map_or_else(|| err("act")(e), Into::into))?;
         Ok(act.via())
     }
 }

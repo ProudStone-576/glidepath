@@ -341,7 +341,8 @@ fn window_title(hwnd: HWND) -> String {
 
 /// No installed app has this name: switch to an open window whose title
 /// names it (`launch::window_for`), and wait until it is in front and
-/// answering. Titles stay in the client; the brain gets the image name.
+/// answering. Titles stay in the client; the brain gets the image name (and,
+/// with its elements, the title of the window in front).
 fn switch_to(app: &str, ends: Ends) -> Option<Result<Opened, String>> {
     let windows: Vec<RawWindow> = super::probe::raw_windows()
         .into_iter()

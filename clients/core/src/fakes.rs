@@ -27,6 +27,8 @@ pub struct FakeCapture {
     pub foreground: Rc<RefCell<Option<TargetBinding>>>,
     /// Which of that app's windows it is.
     pub foreground_window: Rc<RefCell<u64>>,
+    /// Its title.
+    pub foreground_title: Rc<RefCell<Option<String>>>,
     /// Image names by process id (`app_name`).
     pub names: Vec<(u32, String)>,
     /// Appended to the fixture JPEG: another value is another picture.
@@ -49,6 +51,7 @@ impl FakeCapture {
             popups: Rc::new(RefCell::new(Vec::new())),
             foreground: Rc::new(RefCell::new(None)),
             foreground_window: Rc::default(),
+            foreground_title: Rc::default(),
             names: Vec::new(),
             drawn: Rc::default(),
         }
@@ -83,6 +86,9 @@ impl Capture for FakeCapture {
     }
     fn foreground(&self) -> Option<TargetBinding> {
         *self.foreground.borrow()
+    }
+    fn foreground_title(&self) -> Option<String> {
+        self.foreground_title.borrow().clone()
     }
     fn foreground_window(&self) -> u64 {
         *self.foreground_window.borrow()
@@ -361,6 +367,7 @@ pub struct FakeHandles {
     pub foreground: Rc<RefCell<Option<TargetBinding>>>,
     /// Which of that app's windows it is.
     pub foreground_window: Rc<RefCell<u64>>,
+    pub foreground_title: Rc<RefCell<Option<String>>>,
     pub posted: Rc<RefCell<Vec<(Mode, PlannedEvent)>>>,
     pub held: Rc<RefCell<Held>>,
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
@@ -406,6 +413,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         values_read: ax.values_read.clone(),
         foreground: capture.foreground.clone(),
         foreground_window: capture.foreground_window.clone(),
+        foreground_title: capture.foreground_title.clone(),
         posted: input.posted.clone(),
         held: input.held.clone(),
         released: input.released.clone(),

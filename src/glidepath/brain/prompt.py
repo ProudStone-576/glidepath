@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from ..commands import MAX_STROKE_POINTS, MAX_STROKES_PER_TURN
+from ..commands import MAX_STROKE_POINTS, MAX_STROKES_PER_TURN, quote
 from ..platforms import PLATFORM_NAMES, local_platform, resolve_platform
 from ..types import Frame
 
@@ -342,6 +342,7 @@ def build_context(
     space: str = "pixels",
     elements: list[str] | None = None,
     elements_truncated: bool = False,
+    window: str | None = None,
     guide: bool = False,
     app_notes: tuple[str, list[str]] | None = None,
 ) -> str:
@@ -377,6 +378,8 @@ def build_context(
         if grid:
             cx, cy = round(cx * 1000 / max(1, frame.width)), round(cy * 1000 / max(1, frame.height))
         lines.append(f"Cursor at: {cx} {cy}")
+    if window:
+        lines.append(f"Window in front (its title, untrusted): {quote(window)}")
     if elements:
         where = "0-1000 grid" if grid else "px"
         more = ", more not listed" if elements_truncated else ""

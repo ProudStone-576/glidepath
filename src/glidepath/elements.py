@@ -112,6 +112,7 @@ class ElementTable:
     height: int
     elements: dict[int, dict]
     truncated: bool = False
+    window: str | None = None  # the title of the window they are in, when it is in front
     t: float = field(default_factory=time.monotonic)
 
     def get(self, n: int) -> dict | None:
@@ -202,7 +203,8 @@ def parse_table(data: dict) -> ElementTable:
         if len(out) >= MAX_ELEMENTS:
             break
     capped = len(out) >= MAX_ELEMENTS and len(els) > len(out)
-    return ElementTable(table, seq, w, h, out, truncated=data.get("truncated") is True or capped)
+    truncated = data.get("truncated") is True or capped
+    return ElementTable(table, seq, w, h, out, truncated=truncated, window=_clean_text(data.get("window")))
 
 
 class ElementStore:

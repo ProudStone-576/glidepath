@@ -411,6 +411,18 @@ impl Capture for WinCapture {
         unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as u64
     }
 
+    fn foreground_title(&self) -> Option<String> {
+        let mut buf = [0u16; 512];
+        // SAFETY: reads the foreground window's title into a local. For another
+        // process's window it is the text Windows keeps: a hung app is not asked.
+        let n = unsafe {
+            let front = windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow();
+            windows::Win32::UI::WindowsAndMessaging::GetWindowTextW(front, &mut buf)
+        };
+        let title = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
+        (!title.trim().is_empty()).then_some(title)
+    }
+
     fn foreground(&self) -> Option<TargetBinding> {
         // SAFETY: reads the current foreground window handle; no ownership taken.
         let hwnd = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };

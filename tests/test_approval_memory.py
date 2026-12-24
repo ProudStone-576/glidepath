@@ -231,3 +231,85 @@ def test_a_commit_asks_every_time_in_the_same_window(monkeypatch):
     commits = [a for a in asked if "submits content" in a]
     assert len(commits) == 2, asked
     assert '"hi"' in commits[0] and '"yo"' in commits[1]
+
+
+def switched(monkeypatch, turns, back_after=None):
+    """The user brings up another window (w2) while the first line is typed;
+    the client cuts it short. `back_after`: the first window is in front again
+    once the planner was asked for that turn. A click or `open` brings w1
+    back. Returns (lines sent, prompts)."""
+    as_brain_host(monkeypatch, "windows")
+    prompts, sent = [], []
+    at = {"front": "w1"}
+
+    class Planner(FakeProvider):
+        async def stream(self, messages, *a, **kw):
+            text = messages[-1].content
+            if text.startswith("You plan how to check"):
+                yield "{}"
+                return
+            prompts.append(text)
+            if len(prompts) == back_after:
+                at["front"] = "w1"
+                await at["tell"]()
+                await asyncio.sleep(0.05)
+            for line in turns[min(len(prompts), len(turns)) - 1]:
+                yield line + "\n"
+
+    monkeypatch.setattr("glidepath.server.session.get_provider", lambda *_: Planner())
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+
+    async def go():
+        async with client("drive", platform="windows", drive_consent=True) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+
+            async def tell():
+                await send(ws, "client.state", held=[], pointer={"x": 0, "y": 0}, front=at["front"])
+
+            at["tell"] = tell
+            await tell()
+            await asyncio.sleep(0.2)
+            await send(ws, "input.text.append", text="add the line to heron")
+            async with asyncio.timeout(15):
+                while True:
+                    event = json.loads(await ws.recv())
+                    kind, data = event["type"], event["data"]
+                    if kind == "computer.commands":
+                        for c in data["cmds"]:
+                            error = ""
+                            if not sent:
+                                at["front"] = "w2"
+                                error = "off_target_window: another window came to the front while typing"
+                            elif c["line"].split()[0] in ("click", "open"):
+                                at["front"] = "w1"
+                            sent.append(c["line"])
+                            row = dict(cmd_id=c["cmd_id"], at=1, ok=not error, error=error)
+                            await send(ws, "computer.command.results", results=[row])
+                            await tell()
+                            await ws.send(frame(seq=30 + len(sent), color="black" if len(sent) % 2 else "white"))
+                    elif kind == "confirm.request":
+                        await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=True)
+                    elif kind == "task.updated" and data.get("state") in ("done", "failed", "stopped", "cancelled"):
+                        return
+
+    asyncio.run(go())
+    return sent, prompts
+
+
+LINE = 'type "the blue bicycle"'
+
+
+def test_text_does_not_follow_the_user_into_the_window_they_switched_to(monkeypatch):
+    # Measured on Windows (benchmarks/eval, switched-away, qwen3-vl:4b): the
+    # model sent the same line again, planned on a picture of the user's other
+    # note, and it was written there.
+    turns = [[LINE], [LINE, "press ctrl+s"], ["click 20 20", LINE], ['say "added"']]
+    sent, prompts = switched(monkeypatch, turns)
+    assert sent[:3] == [LINE, "click 20 20", LINE] and "press ctrl+s" not in sent
+    assert f"{LINE} did not run: the window in front is not one you brought there" in prompts[2]
+    assert 'open "its name or title"' in prompts[2]
+
+
+def test_typing_goes_on_when_its_own_window_is_back(monkeypatch):
+    sent, _ = switched(monkeypatch, [[LINE], [LINE], ['say "added"']], back_after=2)
+    assert sent[:2] == [LINE, LINE]

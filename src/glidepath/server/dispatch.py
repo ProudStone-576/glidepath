@@ -469,6 +469,10 @@ OTHER_WINDOW_HINT = (
     'If the task needs the window from before, bring it back with open "its name or title"; if a box is in the way, '
     "deal with it first."
 )
+UNCHOSEN_HINT = (
+    "the window in front is not one you brought there, and nobody asked you to write in it. Bring yours back with "
+    'open "its name or title". If the one in front is part of the task, click in it first, or use its #N.'
+)
 CONTEXT_HINT = (
     "the window or the focused element changed after the user approved it, so nothing was done and that "
     "approval no longer counts. Look at the new screenshot and plan the step again."
@@ -675,6 +679,26 @@ def keeps_window(cmd) -> bool:
     return cmd.verb in ("type", "el_type", "el_focus")
 
 
+# Lines that say which window the next keys are for.
+PICKS_WINDOW = frozenset({"click", "double", "drag", "open", "el_press", "el_focus", "el_type"})
+SWITCHES = {"option+tab", "option+shift+tab", "shift+option+tab", "command+tab", "command+shift+tab"}
+
+
+def picks_window(cmd) -> bool:
+    return cmd.verb in PICKS_WINDOW or (cmd.verb == "press" and "+".join(cmd.args["keys"]) in SWITCHES)
+
+
+def goes_to_focus(cmd) -> bool:
+    """Text and keys that go wherever the keyboard focus is."""
+    return cmd.verb in ("type", "press") or (cmd.verb == "hold" and cmd.args.get("key") != "mouse")
+
+
+def lost_the_front(error) -> bool:
+    """The client refused or cut short a line because a window this task did
+    not bring up is in front."""
+    return "another window is in front" in error or "another window came to the front while typing" in error
+
+
 def one_at_a_time(provider) -> bool:
     """A model served on this computer answers one call after the other. The
     checks asked for beside the first turn held its first command back
@@ -719,6 +743,9 @@ class SessionBrain(Brain):
         self._rejected_turns = 0
         self._browser_facts: list[str] = []
         self._browser = None
+        # The window this task was typing in when another came to the front
+        # ("" when not known); None: it is where the planner put it.
+        self._lost_front: str | None = None
 
     def skips_reopen(self, cmd, timing, assessment) -> bool:
         """An `open` of something this task already opened is not run again:
@@ -737,6 +764,30 @@ class SessionBrain(Brain):
         self.confirmed.append(f"{cmd.as_written} (not run: {why})")
         self.feedback.append(f"{cmd.as_written} not run: {why}")
         self._log("reopen_skipped", line=cmd.raw)
+        self._finish_timing(timing)
+        return True
+
+    def skips_unchosen_window(self, cmd, timing, assessment) -> bool:
+        """A window this task did not bring up came to the front. The client
+        refuses the line under way, but the next answer is planned on a
+        picture of that window, so it passed (measured with qwen3-vl:4b: the
+        same `type` sent once more went into the user's other note). Text and
+        keys wait until the planner has picked a window, or its own is back."""
+        if self._lost_front is None:
+            return False
+        if self._lost_front and self.executor.s.state.get("front") == self._lost_front:
+            self._lost_front = None
+        if self._lost_front is None or picks_window(cmd) or not goes_to_focus(cmd):
+            return False
+        self._not_run(cmd)
+        if assessment is not None:
+            assessment.cancel()
+        timing.dispatched_t = self.clock.now()
+        timing.extra["verdict"] = "deny"
+        timing.extra["soft"] = True  # not a refusal: the run goes on
+        self.confirmed.append(f"{cmd.as_written} (not run: another window is in front)")
+        self.feedback.append(f"{cmd.as_written} did not run: {UNCHOSEN_HINT}")
+        self._log("unchosen_window", verb=cmd.verb)
         self._finish_timing(timing)
         return True
 
@@ -838,6 +889,8 @@ class SessionBrain(Brain):
             return  # past this turn's mouse-drawing limit: no command id, the run goes on next turn
         if self.skips_reopen(cmd, timing, assessment):
             return  # no command id, the run goes on
+        if self.skips_unchosen_window(cmd, timing, assessment):
+            return  # no command id, the run goes on
         if cmd.verb == "hold":
             s.mouse_let_go = False
         if not s.local:
@@ -891,6 +944,10 @@ class SessionBrain(Brain):
             # decides what happens next.
             return
         error = timing.extra.get("error")
+        if error and lost_the_front(error):
+            self._lost_front = self._lost_front or front or ""
+        elif not error and timing.extra.get("verdict") != "deny" and picks_window(cmd):
+            self._lost_front = None
         if error:
             self.gate.pending.not_run()  # a commit that did not run left its content in place
         if error and (cmd.verb in draw.ALL_DRAW_VERBS or cmd.verb in READS_ITS_FRAME):

@@ -2343,3 +2343,35 @@ fn a_new_click_is_held_apart_from_the_last_one_before_the_last_checks() {
     assert!(errors(&r)[0].starts_with("interrupted"), "{r:?}");
     assert_eq!(h.posted.borrow().len(), before);
 }
+
+#[test]
+fn the_elements_come_with_the_title_of_the_window_in_front_and_of_no_other() {
+    // Measured in benchmarks/eval: two notes open, and the model could not
+    // tell which of them it was looking at.
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    h.tree.borrow_mut().push(button("File", [600, 300, 80, 30], true));
+    let mut table = |c: &mut Client<MemTransport>| {
+        assert!(c.capture_once().unwrap());
+        brain.expect("media");
+        brain.expect("media.frame.meta");
+        brain.expect("ax.elements")
+    };
+    *h.foreground_title.borrow_mut() = Some("mail - Outlook".into());
+    *h.foreground.borrow_mut() = Some(TargetBinding { pid: 77, start_time: 1 });
+    assert!(table(&mut c)["window"].is_null(), "another app is in front");
+
+    *h.foreground.borrow_mut() = Some(APP);
+    *h.foreground_title.borrow_mut() = Some("heron.txt - Notepad".into());
+    h.drawn.borrow_mut().push(1);
+    std::thread::sleep(Duration::from_millis(400));
+    let first = table(&mut c);
+    assert_eq!(first["window"], json!("heron.txt - Notepad"));
+
+    // The same menus under another title: said, not "unchanged".
+    *h.foreground_title.borrow_mut() = Some("willow.txt - Notepad".into());
+    h.drawn.borrow_mut().push(2);
+    std::thread::sleep(Duration::from_millis(400));
+    let second = table(&mut c);
+    assert_eq!(second["window"], json!("willow.txt - Notepad"));
+    assert_ne!(second["table"], first["table"]);
+}

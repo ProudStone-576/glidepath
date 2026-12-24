@@ -163,13 +163,17 @@ async def plan(provider, task: str, *, browser: bool = False) -> tuple[list[Subg
 
 def screen_texts(table, typed: Iterable[str] = ()) -> list[str] | None:
     """What the screen shows as text: element names, and values except a
-    field value holding text the agent typed and has not submitted. A
-    switch or checkbox shows as its name and state ("wi-fi on"). None
-    without a table."""
+    field value or window title holding text the agent typed and has not
+    submitted (Notepad names a new note by its first line). A switch or
+    checkbox shows as its name and state ("wi-fi on"). None without a
+    table."""
     if table is None:
         return None
     typed = [normalize(t) for t in typed if t and len(t.strip()) >= MIN_CHARS]
     out = []
+    title = normalize(getattr(table, "window", None) or "")
+    if title and not any(t in title for t in typed):
+        out.append(title)
     for el in table.elements.values():
         name = element_name(el)
         if name:

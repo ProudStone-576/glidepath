@@ -38,6 +38,10 @@ pub trait Capture {
     fn foreground_window(&self) -> u64 {
         0
     }
+    /// The title of that window, as its title bar shows it. Default: unknown.
+    fn foreground_title(&self) -> Option<String> {
+        None
+    }
     /// The image name of a process, without its extension (`msedge`):
     /// `client.state.frontmost_app` in whole-screen sessions. Default: unknown.
     fn app_name(&self, _pid: u32) -> Option<String> {

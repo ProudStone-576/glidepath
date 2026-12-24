@@ -241,6 +241,8 @@ pub struct Client<T: Transport> {
     /// Recent element tables: id, the app instance they were read from, elements.
     tables: VecDeque<(String, TargetBinding, Vec<AxElement>)>,
     last_table: Option<(TargetBinding, Vec<AxElement>, [u32; 2])>,
+    /// The window title sent with it.
+    last_title: Option<String>,
     table_serial: u32,
     arbiter: InputArbiter,
     /// Commands not finished yet, the running one first.
@@ -317,6 +319,7 @@ impl<T: Transport> Client<T> {
             guard,
             tables: VecDeque::new(),
             last_table: None,
+            last_title: None,
             table_serial: 0,
             arbiter: InputArbiter::new(),
             queue: VecDeque::new(),
@@ -771,7 +774,11 @@ impl<T: Transport> Client<T> {
 
     fn send_tree(&mut self, target: TargetBinding, seq: u32, size: [u32; 2], tree: &[AxNode]) -> Result<(), String> {
         let (elements, truncated) = privacy::element_table(tree, target, size);
-        if self.last_table.as_ref() == Some(&(target, elements.clone(), size)) && !self.tables.is_empty() {
+        // Only of the app whose elements these are: no other app is named.
+        let front = self.b.capture.foreground() == Some(target);
+        let window = front.then(|| self.b.capture.foreground_title()).flatten();
+        let same = self.last_table.as_ref() == Some(&(target, elements.clone(), size)) && self.last_title == window;
+        if same && !self.tables.is_empty() {
             return self.send_unchanged(seq, size);
         }
         self.table_serial += 1;
@@ -781,6 +788,7 @@ impl<T: Transport> Client<T> {
             self.tables.pop_front();
         }
         self.last_table = Some((target, elements.clone(), size));
+        self.last_title.clone_from(&window);
         self.send(
             ev::AX_ELEMENTS,
             &AxElements {
@@ -790,6 +798,7 @@ impl<T: Transport> Client<T> {
                 elements: Some(elements),
                 truncated: truncated.then_some(true),
                 unchanged: None,
+                window,
             },
         )
     }
@@ -809,6 +818,7 @@ impl<T: Transport> Client<T> {
                 elements: None,
                 truncated: None,
                 unchanged: Some(true),
+                window: None,
             },
         )
     }

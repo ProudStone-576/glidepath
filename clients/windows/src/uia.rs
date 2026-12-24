@@ -275,6 +275,16 @@ impl UiaAct {
     }
 }
 
+/// What a refused pattern call says, when it is certain that nothing was
+/// done: the control is greyed out now (UIA_E_ELEMENTNOTENABLED) or gone
+/// (UIA_E_ELEMENTNOTAVAILABLE), so the list it was picked from is old and the
+/// planner looks again. None for any other error: that may have acted.
+pub fn act_error(hresult: i32) -> Option<&'static str> {
+    const NOT_ENABLED: u32 = 0x8004_0200;
+    const NOT_AVAILABLE: u32 = 0x8004_0201;
+    matches!(hresult as u32, NOT_ENABLED | NOT_AVAILABLE).then_some("stale_target")
+}
+
 /// Pick the pattern for an action, without the pointer. `current` is the
 /// field's ValuePattern.Value read just before (never for a password field);
 /// typed text is appended to it. `background` is the session mode: in
@@ -324,6 +334,15 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_refusal_that_did_nothing_lets_the_planner_look_again() {
+        // Measured: "File" pressed twice, the second time it was greyed out.
+        assert_eq!(act_error(0x8004_0200u32 as i32), Some("stale_target"));
+        assert_eq!(act_error(0x8004_0201u32 as i32), Some("stale_target"));
+        assert_eq!(act_error(0x8000_4005u32 as i32), None, "unspecified: it may have acted");
+        assert_eq!(act_error(0), None);
+    }
     use glidepath_client_core::privacy::element_table;
 
     #[test]
