@@ -58,7 +58,11 @@ only who decides what differs. `--planner` and `--stronger` choose them, for any
 | D | `steps` with `--stronger` | the same, by a small model | hands the task to the stronger one after an answer that led nowhere, a refused step, a time-out or a failed check |
 
 `auto`, the default, is A for cloud models and C for models on this computer. A routine
-that is replayed needs no model at all; `benchmarks/desktop/teach.py` measures those.
+that is replayed (E) needs no model at all: on GitHub's Windows a search that had been shown
+once ran again in 589, 628 and 867 ms, with no model call, the question before it is sent,
+and the check afterwards (`benchmarks/desktop/teach.py`, commit 36f5b25; the person who
+shows it is a script there). It only does what was shown, so it is no rival to A to D on
+tasks nobody has shown.
 
 In B, C and D the answer is held to a JSON schema, so a control that is not on the screen
 cannot be chosen, and neither can one that the request rules out. What needs no judgement

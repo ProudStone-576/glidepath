@@ -218,3 +218,13 @@ def test_a_refused_line_that_aims_at_nothing_holds_no_text_back():
     brain, _, backend, _ = _live(['wait forever\ntype "Cedar"\n', 'done "x"\n'], max_turns=2)
     asyncio.run(brain.run("write it"))
     assert _typed(backend) == ["Cedar"]
+
+
+def test_a_turn_that_only_repeats_itself_is_handed_to_the_stronger_model():
+    # Measured with qwen3-vl:2b: the same press three times, "stuck", and the stronger model was never asked.
+    brain, provider, _, _ = _live('type "video"\n', max_turns=6)
+    strong = FakeProvider('say "I cannot find it."\ndone "looked"\n')
+    brain.stronger = lambda: strong
+    asyncio.run(brain.run("open the video"))
+    assert len(provider.calls) == 2 and strong.calls
+    assert "exactly the same actions" in strong.calls[0]["messages"][1].content

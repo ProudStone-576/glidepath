@@ -372,3 +372,16 @@ def test_opening_something_that_is_on_the_page_presses_it():
     assert steps.lines(go, links, 1024, 768)[0] == ["press #1"]
     assert steps.lines(go, links, 1024, 768, barred={1})[0] == ['open "market"']
     assert steps.lines({"steps": [dict(do="open", text="Notepad")]}, links, 1024, 768)[0] == ['open "Notepad"']
+
+
+METER = [("field", "Dial shows", ""), ("button", "File it", None), ("button", "Start over", None)]
+
+
+def test_a_form_button_waits_for_what_the_user_gave(monkeypatch):
+    # Measured with qwen3-vl:2b: "Start over" beside the empty field, three times.
+    turns = [answer(dict(do="press", n=3)), answer(dict(do="write", n=1, text="3601"), dict(do="press", n=2))]
+    ran, asked, _, prompts = asyncio.run(
+        session(monkeypatch, "record the reading, it is 3601", turns, [page(*METER)], way="steps", step_done=0.0)
+    )
+    assert 'the user also said "3601"' in prompts[1]
+    assert ran[:2] == ['type #1 "3601"', "press #2"]

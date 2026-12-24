@@ -557,6 +557,7 @@ def test_leaving_everything_else_is_not_asking_for_all():
         ("reserve 4 lamps for Wanda", ["40", "Wanda"], ["4"]),
         (f"reserve 4 lamps for Wanda{MEANWHILE}make that 9", ["9"], []),
         ("send Mara's note to Oskar", ["Mara", "Oskar"], []),
+        ("schreib der Frau Weber eine Nachricht um 9", ["9"], []),  # nouns have capitals there, not only names
     ],
 )
 def test_what_the_request_names_and_no_text_has(request_, texts, missing):
@@ -574,3 +575,20 @@ def test_what_the_request_names_and_no_text_has(request_, texts, missing):
 def test_all_of_them_is_not_the_same_press_again(request_, again):
     scope = Scope.of(request_)
     assert scope.many and scope.again is again
+
+
+@pytest.mark.parametrize(
+    "request_, name, want",
+    [
+        ("record the reading, it is 3601", "Start over", ASK),
+        ("change my address", "Reset", ASK),
+        ("change my address", "Discard changes", ASK),
+        ("start over", "Start over", OK),
+        ("tidy the tray", "Clear the tray", OK),
+        ("close it without saving", "Discard changes", OK),
+        ("look up blue mugs", "Clear search", OK),
+        ("record the reading, it is 3601", "Commit entry", OK),
+    ],
+)
+def test_a_button_that_throws_work_away_is_asked_about(request_, name, want):
+    assert ruled(request_, name) == want

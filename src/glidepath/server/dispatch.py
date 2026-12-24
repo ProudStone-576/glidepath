@@ -896,7 +896,7 @@ class SessionBrain(Brain):
         self._outside = 0  # steps refused because the user did not ask for them
         self._pressed: dict[str, tuple[set[str], str]] = {}  # control -> names on screen and its state when pressed
         self._old_number_told = False
-        self._left_out_told = False
+        self._left_out_told: set[bool] = set()
         self._others_told: set[str] = set()  # controls that were another one than the user named
         self._which = False  # the user was asked which of several controls they mean
         self._did: dict | None = None  # the last consequential step that ran (`_did_that_already`)
@@ -1034,8 +1034,9 @@ class SessionBrain(Brain):
             self._failure(failures.OLD_VALUE, True, verb=cmd.verb)
             self._soft_skip(cmd, timing, assessment, f"{why}. Write the new one there first")
             return True
-        if not self._left_out_told and self._presses_a_button(cmd) and (missing := self._nowhere(cmd)):
-            self._left_out_told = True
+        entered = any(c.startswith("type ") for c in self.confirmed)
+        if entered not in self._left_out_told and self._presses_a_button(cmd) and (missing := self._nowhere(cmd)):
+            self._left_out_told.add(entered)  # once before anything is entered, and once before it is sent
             self._not_run(cmd)
             self._failure(failures.LEFT_OUT, True, verb=cmd.verb)
             names = ", ".join(quote(m) for m in missing)
@@ -1099,11 +1100,25 @@ class SessionBrain(Brain):
         sent. Measured with qwen3-vl:4b: a parcel picked up at "Oskar", who
         gets the kettle; Mara, who sends it, was in no field."""
         table = self.elements.latest if self.elements is not None else self.table
-        if self.gate.scope is None or table is None or not any(c.startswith("type ") for c in self.confirmed):
+        if self.gate.scope is None or table is None:
             return []
+        if not any(c.startswith("type ") for c in self.confirmed):
+            # Nothing entered yet. Measured with qwen3-vl:2b: "record the reading, it is 3601", and it
+            # pressed "Start over" beside the empty field. A search box is no sign of a form.
+            el = command_element(cmd)
+            empty = [
+                e
+                for e in table.elements.values()
+                if str(e.get("role") or "") in TEXT_ROLES - {"document"}
+                and e.get("enabled", True)
+                and not str(e.get("value") or "").strip()
+                and not re.search(r"search|find|filter|address", element_name(e), re.I)
+            ]
+            if cmd.verb == "press" or not empty or el is None or str(el.get("role") or "") != "button":
+                return []
         ran = [f"{c} {self._acted_on.get(i, '')}" for i, c in enumerate(self.confirmed) if "(ok" in c]
         inputs = [e for e in table.elements.values() if str(e.get("role") or "") in TEXT_ROLES | CHOICES]
-        if len(inputs) < 2:
+        if len(inputs) < 2 and any(c.startswith("type ") for c in self.confirmed):
             return []  # one box: there is nowhere else to put it
         texts = [*ran, table.window or "", element_name(command_element(cmd) or {})]
         for e in table.elements.values():
@@ -1833,7 +1848,7 @@ class SessionBrain(Brain):
 
     def _early_head_start(self):
         # A model on this computer cannot be called back once it has begun to read the prompt.
-        return None if one_at_a_time(self.provider) else super()._early_head_start()
+        return None if one_at_a_time(self._took_over or self.provider) else super()._early_head_start()
 
     def _nothing_done(self) -> bool:
         """The user wants something done, and no step so far could have done

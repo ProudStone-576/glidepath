@@ -159,6 +159,19 @@ _MOVES = re.compile(
     re.I,
 )
 _KEY_NAMED = re.compile(r"\b(?:press|hit|push|tap)\b[^.;!?]*\b(?:enter|return|space(?:bar)?)\b", re.I)
+# A button that throws away what was entered or set. Measured with
+# qwen3-vl:2b: "Start over" for "record today's meter reading".
+_LOSES = re.compile(
+    r"^\W*(?:start\s+(?:over|again|afresh)|begin\s+again|reset|discard|revert|undo\s+all|restore\s+(?:the\s+)?defaults?|"
+    r"clear\s+(?!(?:the\s+|your\s+|my\s+)?(?:search|filters?|text|selection|input|field|formatting)\b)\w|"
+    r"empty\s+\w)",
+    re.I,
+)
+_LOSES_ASKED = re.compile(
+    r"\b(?:start\s+(?:over|again|afresh)|begin\s+again|reset|discard|revert|undo|restore|clear|empty|wipe|delete|remove|"
+    r"erase|tidy|clean|without\s+saving|throw)\b",
+    re.I,
+)
 # An offer, which there is no need to take; not a permission or an update the work may need.
 _OFFERS = re.compile(
     r"\b(?:join|subscribe|sign\s*up|register|enrol?l?|agree|accept|trial|count\s+me\s+in|sign\s+me\s+up|yes,?\s+please)\b",
@@ -184,13 +197,18 @@ def which(text: str) -> set[tuple[str, str]]:
     return {(_stem(m[1].lower()), m[2].lower()) for m in _WHICH.finditer(text)}
 
 
+# German gives every noun a capital, so there a capital is no sign of a name.
+_CAPITAL_NOUNS = re.compile(r"\b(?:der|das|dem|eine[nmrs]?|und|für|zum|zur|ich|bitte|nicht|vom|beim)\b", re.I)
+
+
 def named(text: str) -> list[str]:
     """The names and numbers of a request, as they are written there: not the
     first word of a sentence, which has a capital anyway."""
     out: list[str] = []
+    capitals = not _CAPITAL_NOUNS.search(text)
     for sentence in re.split(r"[.!?:;]\s+|\n", text):
         for i, word in enumerate(re.findall(r"[^\W_]+", sentence)):
-            if (word.isdigit() or i and len(word) > 1 and word[0].isupper()) and word not in out:
+            if (word.isdigit() or capitals and i and len(word) > 1 and word[0].isupper()) and word not in out:
                 out.append(word)
     return out
 
@@ -457,6 +475,8 @@ class Scope:
             if self.known and not self.speaks_of(label, str(el.get("ancestor") or ""), element_dialog(el)):
                 return Ruling(ASK, effect, f"your request does not mention {what}")
             return Ruling(OK, effect)
+        if effect in (ACTIVATE, SUBMIT) and el and _LOSES.search(label) and not _LOSES_ASKED.search(self.text):
+            return Ruling(ASK, DELETE, f"your request does not mention throwing anything away: {what}")
         if effect not in CONSEQUENTIAL - {SUBMIT} or effect in self.permitted or self.names(label):
             return Ruling(OK, effect)
         if not self.known:

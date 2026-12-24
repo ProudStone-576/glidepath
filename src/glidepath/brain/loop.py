@@ -1774,7 +1774,7 @@ class Brain:
             images = []
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
-            f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"
+            f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {provider.name}"
         )
         self._log(
             "turn",
@@ -1854,7 +1854,7 @@ class Brain:
                 log=lambda **f: self._log("step", turn=turn, model=provider.name, **f),
             )
         else:
-            stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
+            stream = provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
         line_start: float | None = None
         stopped = False
         text_parts: list[str] = []
@@ -2101,6 +2101,7 @@ class Brain:
             result.error = ("skipped a third attempt at the same actions: " + "; ".join(self._repeat_blocked))[:300]
             return True
         if self._repeat_streak == 1:
+            self._failure(failures.REPEATED_TURN, True)  # a stronger model, if there is one, takes over here
             self.feedback.append(
                 f"{SAME_AGAIN}: " + "; ".join(a.split("\n")[0] for a in acts) + ". They did not finish "
                 "the task. Do something different, or say what is blocking you. The same actions again will be "
@@ -2535,7 +2536,7 @@ class Brain:
                     continue
                 result.status, result.error = "error", error_text(exc)
                 if self._model_failed:
-                    result.failed_model = str(getattr(self.provider, "name", "") or "the model")[:80]
+                    result.failed_model = str(getattr(self._took_over or self.provider, "name", "") or "the model")[:80]
                 break
             result.commands += n
             if self._only_looked:
