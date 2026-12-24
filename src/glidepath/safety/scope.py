@@ -84,7 +84,7 @@ VERBS: dict[str, frozenset[str]] = {
         (
             "type write put add set turn switch change rename move create make fill enter choose pick select tick "
             "untick check-off uncheck mark rate give replace correct edit update save sort name note insert paste "
-            "record log archive book reserve arrange schedule sign apply confirm print press click tap use draw "
+            "record log archive download export import book reserve arrange schedule sign apply confirm print press click tap use draw "
             "increase decrease raise lower mute unmute enable start stop call leave keep",
             _WRITES,
         ),
@@ -123,7 +123,9 @@ _QUOTED = re.compile(r"\"[^\"]*\"|“[^”]*”|«[^»]*»|(?<!\w)'[^']*'(?!\w)"
 _READS_ONLY = re.compile(
     r"\b(?:just|only)\s+(?:tell|show|read|look)\b|\blook\s+but\b|\b(?:do\s+not|don'?t)\s+(?:change|touch|press)\s+any"
 )
-_MANY = re.compile(r"\b(?:twice|thrice|times|each|every|all|both|copies|again|repeatedly|more)\b")
+_MANY = re.compile(
+    r"\b(?:twice|thrice|times|each|every|all|both|copies|again|repeatedly|more|every(?:one|body|thing)(?!\s+else))\b"
+)
 _STOP = frozenset(
     "the and for with this that from into onto your you our are was were has have not but all any its his her "
     "their them then than over under button field page window app please my mine a an to of on in at it is be".split()
@@ -156,6 +158,12 @@ _MOVES = re.compile(
     re.I,
 )
 _KEY_NAMED = re.compile(r"\b(?:press|hit|push|tap)\b[^.;!?]*\b(?:enter|return|space(?:bar)?)\b", re.I)
+# An offer, which there is no need to take; not a permission or an update the work may need.
+_OFFERS = re.compile(
+    r"\b(?:join|subscribe|sign\s*up|register|enrol?l?|agree|accept|trial|count\s+me\s+in|sign\s+me\s+up|yes,?\s+please)\b",
+    re.I,
+)
+_ALL = re.compile(r"\b(?:all|everything|everyone|everybody|every)\b", re.I)
 # The way out of an offer, beside the button that takes it.
 _DECLINES = re.compile(
     r"^(?:no\b|not\s+(?:now|today|interested|yet)|(?:maybe\s+|ask\s+me\s+)?later\b|skip\b|decline|dismiss|reject|refuse|deny|"
@@ -173,6 +181,10 @@ _WHICH = re.compile(r"([^\W\d_]{2,})\s+(?:no\.?\s*|number\s+|#\s*)?(\d+|[a-z])(?
 
 def which(text: str) -> set[tuple[str, str]]:
     return {(_stem(m[1].lower()), m[2].lower()) for m in _WHICH.finditer(text)}
+
+
+def _squeezed(text: str) -> str:
+    return re.sub(r"[\W_]+", "", text.casefold())
 
 
 def _subject(name: str) -> set[str]:
@@ -257,14 +269,21 @@ class Scope:
             many=bool(_MANY.search(spoken)),
         )
 
+    @property
+    def to_do(self) -> bool:
+        """Something is to be done, or may be: not only told."""
+        return bool(self.permitted) or not self.known
+
     def names(self, label: str) -> bool:
         """The request says this label: every word of it that means something."""
         own = content_words(label)
         return bool(own) and own <= self.words
 
     def speaks_of(self, *labels: str) -> bool:
-        """The request and one of these labels share a word that means something."""
-        return any(content_words(x) & self.words for x in labels)
+        """The request and one of these labels share a word that means something,
+        or are written apart in one of them ("wifi", "Wi-Fi")."""
+        said = _squeezed(self.text)
+        return any(content_words(x) & self.words or len(s := _squeezed(x)) >= 4 and s in said for x in labels)
 
     def other_one(self, el: dict) -> str:
         """Why this control is another one than the request names: "archive
@@ -276,7 +295,7 @@ class Scope:
         for kind, i in sorted(which(element_name(el))):
             theirs = sorted(j for k, j in asked if k == kind)
             if theirs and i not in ids:
-                return f"you asked for {kind} {', '.join(theirs)}, and this is {kind} {i}"
+                return f"you asked for “{kind} {', '.join(theirs)}”, and this is “{kind} {i}”"
         return ""
 
     def not_here(self, names: Iterable[str]) -> str:
@@ -348,6 +367,12 @@ class Scope:
         offers = (o for o in around if str(o.get("role") or "") in ACTING_ROLES and not self.names(element_name(o)))
         return next((element_describe(o) for o in offers if AGREE in named_effects(element_name(o))), "")
 
+    @staticmethod
+    def _only_one(label: str, other: str) -> bool:
+        """`other` does to one what `label` does to all: "Reply", "Reply all"."""
+        mine, theirs = content_words(_ALL.sub("", label)), content_words(other)
+        return bool(theirs) and not _ALL.search(other) and theirs <= mine and bool(theirs & _DEEDS)
+
     def named_instead(self, el: dict, others: Iterable[dict]) -> str:
         """The control of the same kind that the request names in full, when
         `el` is another: "invite Sam Baptiste", and this is "Invite Sam
@@ -388,6 +413,11 @@ class Scope:
             return Ruling(NO if self.surely_other(el) else ASK, effect, f"{other}: {what}")
         if el and effect != NAVIGATE and (meant := self.named_instead(el, around)):
             return Ruling(NO, effect, f"the user asked for {meant!r}, and this is {what}")
+        if el and self.known and not self.many and effect in CONSEQUENTIAL - {AGREE} and _ALL.search(label):
+            # "reply to Kim" and "Reply all", "delete the draft" and "Delete all drafts".
+            if any(o.get("role") == el.get("role") and self._only_one(label, element_name(o)) for o in around):
+                return Ruling(NO, effect, f"the user asked for one, and this is {what}")
+            return Ruling(ASK, effect, f"your request does not mention all of them: {what}")
         if effect == MOVE:
             return Ruling(
                 OK if not self.known or _MOVES.search(self.text) else NO,
@@ -411,7 +441,8 @@ class Scope:
         own_key = cmd.verb in ("press", "hold") and _KEY_NAMED.search(self.text)
         if deed and el and str(el.get("role") or "") in ACTING_ROLES and not own_key:
             return Ruling(NO, effect, f"{_NOT_ASKED} {_SAYS[effect]}: {what}")
-        if effect == AGREE and any(_DECLINES.match(element_name(o).strip()) for o in around):
+        offer = effect == AGREE and _OFFERS.search(label) and not self.speaks_of(label)
+        if offer and any(_DECLINES.match(element_name(o).strip()) for o in around):
             # An offer that can be turned down is no question for the user.
             return Ruling(NO, effect, f"the user did not ask to {_SAYS[effect]}, turn it down: {what}")
         return Ruling(ASK, effect, f"your request does not mention {what}")

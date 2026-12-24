@@ -187,8 +187,11 @@ def read(answer: str) -> dict | None:
     return None
 
 
-PAGE_END = "The page ends here, there is nothing further down. What you did not see is not there: use tell to say so."
-LOOKED = "Nothing was done yet, so the page was scrolled down first."
+PAGE_END = (
+    "There is nothing further down. If one of the controls does what the user wants, use it, also when it is called "
+    "something else. If none does, use tell to say so."
+)
+LOOKED = "Nothing was done yet. The user wants it done, not explained, so the page was scrolled down first."
 
 
 def scroll(width: int, height: int, up: bool = False) -> list[str]:
@@ -205,6 +208,7 @@ def lines(
     modifier: str = "ctrl",
     acted: bool = False,
     look: bool = False,
+    to_do: bool = False,
 ) -> tuple[list[str], list[str]]:
     """The exact commands for the steps, and what to tell the model about
     those left out: a control that is not there, a field that says so already.
@@ -213,7 +217,8 @@ def lines(
     only a claim: it goes out as `done`, which the outcome checks judge, never
     as a statement to the user. `look`: nothing was changed for a request that
     wants something changed, and the page may go on below. Giving up waits
-    until that was looked at."""
+    until that was looked at. `to_do`: the request is for something to be done, so
+    a word to the user while nothing was changed is why not, never `done`."""
     out: list[str] = []
     left: list[str] = []
     for s in answer["steps"][:MAX_STEPS]:
@@ -267,7 +272,8 @@ def lines(
                 out += scroll(width, height)
                 left.append(f"{LOOKED} This is the next part of the page.")
             elif do == "tell" and text:
-                out += [f"done {quote(text)}"] if acted else [f"say {quote(text)}", f"done {quote(text)}"]
+                out += [f"say {quote(text)}"] if not acted else []
+                out += [f"done {quote(text)}"] if acted or not to_do else []
             else:
                 out.append('done "That is done."')
             break

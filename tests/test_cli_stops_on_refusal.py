@@ -183,7 +183,9 @@ def test_another_key_the_busy_loop_handles_late_is_still_a_takeover():
 @pytest.mark.parametrize("delay_s", [0.01, 0.03])
 def test_another_key_just_after_the_prompt_still_interrupts_the_line(delay_s):
     # "a" (keycode 0) inside the 0.1 s window is a takeover, not the answer.
-    brain, backend, result = approved_type_line_with_a_key_after_the_prompt(0, delay_s)
+    # Typed slowly: a busy machine can run the key's timer later than the 90 ms
+    # the line takes at the usual pace (seen on GitHub's Ubuntu).
+    brain, backend, result = approved_type_line_with_a_key_after_the_prompt(0, delay_s, pace_s=0.25)
     assert len("".join(e.text for e in backend.posted)) < 45
     assert brain.takeovers == 1 and result.status == "stopped"
 

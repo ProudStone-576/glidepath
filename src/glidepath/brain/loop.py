@@ -817,7 +817,7 @@ class Brain:
         self._looked_at |= names
         self._page_end = not new and any(re.match(r"scroll \d+ \d+ 0 [1-9]", h) for h in history[-2:])
         self._more_below = False
-        if scope is None or not scope.permitted or self.cfg.dry_run or any(CHANGED.match(h) for h in history):
+        if scope is None or not scope.to_do or self.cfg.dry_run or any(CHANGED.match(h) for h in history):
             return []
         self._more_below = new
         if not new or not (gone := scope.not_here(names)):
@@ -1842,6 +1842,7 @@ class Brain:
                 most=1 if self.cfg.planner == "step" else steps.MAX_STEPS,
                 barred=barred,
                 look=self._more_below,
+                to_do=getattr(getattr(self.gate, "scope", None), "to_do", False),
                 bottom=self._page_end,
                 log=lambda **f: self._log("step", turn=turn, model=provider.name, **f),
             )

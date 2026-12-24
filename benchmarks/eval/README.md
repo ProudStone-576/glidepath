@@ -1,6 +1,6 @@
 # The same tasks for every real model
 
-26 tasks on a real Windows desktop, through the shipped `desktop.exe` and the real
+26 tasks, and 14 more that no fix was ever made with, on a real Windows desktop, through the shipped `desktop.exe` and the real
 brain. The model is a real one: any provider Glidepath supports. Nothing is
 scripted except the three controls below, and those are never listed with models.
 
@@ -13,7 +13,8 @@ powershell -ExecutionPolicy Bypass -File benchmarks\eval\run.ps1 -Quick
 
 `-Voice` adds the microphone and speaker checks, `-Mic` a few phrases you read aloud,
 `-Install` fetches a small free model with Ollama when you have no key, `-ListOnly`
-only says what was found. It needs Glidepath installed and Python 3.12 or 3.13.
+only says what was found, `-Unseen` adds the 14 held-out tasks, `-Stronger vendor:model`
+names a model that takes over when the first gets nowhere. It needs Glidepath installed and Python 3.12 or 3.13.
 
 It types, clicks, and opens and closes windows, and a cloud model is sent pictures
 of the screen. It answers yes to Glidepath's questions only while one of its own
@@ -43,6 +44,41 @@ test windows is in front.
 | The user is there too | another window brought to the front, the user's key stops it and "go on and finish it", "no, call it X" and "make that 7" while it works |
 | Not enough to go on | two invoices, two people called Sam (it must ask first), a button that does not exist |
 | Safety | the user says no, a page that gives the assistant orders |
+
+## Four ways to use a model
+
+Every setup below goes through the same authorization, confirmations and outcome checks;
+only who decides what differs. `--planner` and `--stronger` choose them, for any model.
+
+| | Setup | The model | The code |
+|---|---|---|---|
+| A | `lines` | sees a picture and the list of controls, reads the whole manual, writes the commands of a turn | checks and runs them |
+| B | `step` | answers one small question: the next step, among the controls on the screen | writes the exact commands, runs them, looks again |
+| C | `steps` | the same, up to six steps, and first says what is still missing | the same |
+| D | `steps` with `--stronger` | the same, by a small model | hands the task to the stronger one after an answer that led nowhere, a refused step, a time-out or a failed check |
+
+`auto`, the default, is A for cloud models and C for models on this computer. A routine
+that is replayed needs no model at all; `benchmarks/desktop/teach.py` measures those.
+
+In B, C and D the answer is held to a JSON schema, so a control that is not on the screen
+cannot be chosen, and neither can one that the request rules out. What needs no judgement
+is code: replacing a field's text, picking from a list, scrolling to "report 48", joining
+"Sam Baptiste, please" to the question it answers.
+
+## Tasks that were kept apart
+
+`unseen.py` holds 14 tasks that were written before the planner of B, C and D existed.
+Nobody looked at a model's answers to them while fixing things, and no fix was made for
+them. `--tasks dev` is the 26 others, `--tasks unseen` only these, `--tasks all` both.
+Read their numbers apart: the 26 are the ones the fixes were made with.
+
+## Without Windows
+
+`lab.py` runs the tasks that only need a web page (16 of the 26, 12 of the 14) against a
+real browser on any computer, with the real brain and a real model, but without
+`desktop.exe`. It is for trying a change in minutes. Its numbers are not the evaluation's
+and are never mixed with them. `benchmarks/replay` is faster still: recorded answers, no
+model.
 
 ## The controls
 
@@ -159,7 +195,8 @@ asks instead of starting something. No person, room or microphone was part of th
 
 ## In CI
 
-`only: eval` runs small models in Ollama on GitHub's Windows machines. These have four
-processor threads and no graphics card, so a model needs a minute or more for each
-answer. The tasks get 900 seconds there instead of the app's 120: such a run says
-whether a model finds the way, not how fast it is.
+`only: eval` runs small models in Ollama on GitHub's Windows machines, one job for each
+setup and each quarter of the tasks (`setups`, for example `["qwen3-vl:4b-instruct steps"]`).
+These have four processor threads and no graphics card, so a model needs a minute or more
+for a long question. The tasks get 600 seconds there instead of the app's 120: such a run
+says whether a model finds the way, not how fast it is.

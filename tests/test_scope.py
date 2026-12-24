@@ -309,7 +309,7 @@ def test_the_wrong_one_is_told_to_the_model_first_and_ends_the_task_if_it_insist
     turns = [["press #1"], ["press #2"], ['done "archived"']]
     ran, asked, _, prompts = asyncio.run(session(monkeypatch, "archive report 48", turns, [REPORTS], step_done=0.0))
     assert "press #1" not in ran and "press #2" in ran and not asked
-    assert "the user asked for report 48, and this is report 47" in prompts[1]
+    assert "the user asked for “report 48”, and this is “report 47”" in prompts[1]
     ran, asked, final, _ = asyncio.run(
         session(monkeypatch, "archive report 48", [["press #1"]], [REPORTS], step_done=0.0)
     )
@@ -325,7 +325,7 @@ def test_where_only_the_kind_is_the_same_the_user_decides(monkeypatch):
             **dict(answer=lambda q: False, step_done=0.0),
         )
     )
-    assert not ran and len(asked) == 1 and "this is version 4" in asked[0]
+    assert not ran and len(asked) == 1 and "this is “version 4”" in asked[0]
 
 
 @pytest.mark.parametrize(
@@ -507,3 +507,43 @@ def test_an_answer_belongs_to_the_request_it_was_asked_about(monkeypatch, reply,
     asyncio.run(run())
     task = next(line for line in prompts[-1].splitlines() if line.startswith("Task: "))
     assert task == (f"Task: invite Sam{ON_ASKING}{reply}" if joined else f"Task: {reply}")
+
+
+@pytest.mark.parametrize(
+    "request_, name, beside, want",
+    [
+        ("reply to Kim", "Reply all", "Reply", NO),
+        ("reply to everyone", "Reply all", "Reply", OK),
+        ("delete the draft", "Delete all drafts", "Delete draft", NO),
+        ("delete the draft", "Delete all drafts", "Close", ASK),
+        ("delete all drafts", "Delete all drafts", "Delete draft", OK),
+        ("change my plan to pro", "Upgrade to Pro", "Not now", ASK),  # it may be what was asked
+        ("call mom", "Allow microphone", "Not now", ASK),  # the work may need it
+        ("change my address", "Accept all", "Necessary only", NO),
+        ("change my address", "Start my free trial", "No thanks", NO),
+    ],
+)
+def test_one_is_not_all_and_a_permission_is_no_offer(request_, name, beside, want):
+    around = [dict(role="button", title=name), dict(role="button", title=beside)]
+    assert Scope.of(request_).rule(press(name), around=around).action == want
+
+
+def test_a_setting_written_apart_is_the_same_setting():
+    assert ruled("turn on wifi", "Wi-Fi", "togglebutton") == OK
+
+
+@pytest.mark.parametrize(
+    "request_, want",
+    [
+        ("press Export", True),
+        ("tidy the tray, all of it can go", True),
+        ("what is on?", False),
+        ("which is cheapest?", False),
+    ],
+)
+def test_whether_something_is_to_be_done(request_, want):
+    assert Scope.of(request_).to_do is want
+
+
+def test_leaving_everything_else_is_not_asking_for_all():
+    assert not Scope.of("turn the fan off and leave everything else as it is").many

@@ -321,3 +321,11 @@ def test_at_the_end_of_the_page_it_is_not_scrolled_further(monkeypatch):
     assert steps.PAGE_END in prompts[1] and any("no Export" in line for line in ran)
     kinds = steps.schema(T, bottom=True)["properties"]["steps"]["items"]["anyOf"]
     assert [k["properties"]["text"]["enum"] for k in kinds if k["properties"]["do"]["const"] == "scroll"] == [["up"]]
+
+
+def test_why_it_cannot_be_done_is_said_and_never_called_done():
+    # Measured with qwen3-vl:4b: "There is no such button", and then "done", which ended as "Not confirmed".
+    tell = {"steps": [dict(do="tell", text="There is no Export.")]}
+    assert steps.lines(tell, T, 1024, 768, to_do=True)[0] == ['say "There is no Export."']
+    assert steps.lines(tell, T, 1024, 768)[0] == ['say "There is no Export."', 'done "There is no Export."']
+    assert steps.lines(tell, T, 1024, 768, to_do=True, acted=True)[0] == ['done "There is no Export."']

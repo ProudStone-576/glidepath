@@ -19,7 +19,7 @@ on:
       setups:
         description: "eval: what to compare, as a JSON list of 'model planner [stronger model]'. The planner is lines (the whole manual, free command lines), step (one bounded choice at a time) or steps (a few, and what is left). All get the same tasks, seed and time."
         type: string
-        default: '["qwen3-vl:4b-instruct lines", "qwen3-vl:4b-instruct step", "qwen3-vl:4b-instruct steps", "qwen3-vl:2b-instruct steps qwen3-vl:4b-instruct"]'
+        default: '["qwen3-vl:4b-instruct lines", "qwen3-vl:4b-instruct step", "qwen3-vl:4b-instruct steps", "qwen3-vl:2b-instruct steps", "qwen3-vl:2b-instruct steps qwen3-vl:4b-instruct"]'
       tasks:
         description: "eval: dev (the tasks the fixes were made with), unseen (held out) or all."
         type: choice
@@ -337,7 +337,7 @@ jobs:
       fail-fast: false
       matrix:
         setup: ${{ fromJSON(inputs.setups || '[]') }}
-        part: [0, 1, 2, 3, 4]
+        part: [0, 1, 2, 3]
     defaults:
       run:
         shell: bash
@@ -377,7 +377,7 @@ jobs:
           read -r model planner stronger <<< "$SETUP"
           python benchmarks/eval/run.py --yes --host .scratch/host/desktop.exe --out .scratch/eval \
             --model "ollama:$model" --planner "$planner" ${stronger:+--stronger "ollama:$stronger"} \
-            --tasks "$TASKS" --shard "$PART/5" --task-seconds 600
+            --tasks "$TASKS" --shard "$PART/4" --task-seconds 600
       - name: Name the files after the setup
         id: name
         if: ${{ !cancelled() }}
