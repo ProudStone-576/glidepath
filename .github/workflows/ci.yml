@@ -356,7 +356,7 @@ jobs:
         env:
           SETUP: ${{ matrix.setup }}
         run: |
-          read -r model planner stronger <<< "$SETUP"
+          read -r model _ stronger <<< "$SETUP"
           python -m pip install --disable-pip-version-check -e ".[dev]"
           curl -fsSL --retry 3 -o .scratch/ollama.zip "https://github.com/ollama/ollama/releases/download/v0.40.25/ollama-windows-amd64.zip"
           sha256sum .scratch/ollama.zip

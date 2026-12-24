@@ -1759,6 +1759,8 @@ class SessionBrain(Brain):
             if v.kind != "inconclusive":
                 # A contradicted check vetoes the decider's early yes; the planner keeps its turn.
                 self._log("outcome_check", verdict=v.kind, detail=v.detail, early=True)
+                if v.kind == "verified":
+                    self.last_check = (v.kind, v.detail)  # the receipt says so (receipt.py)
                 return 1.0 if v.kind == "verified" else 0.0
         return await super()._early_done()
 

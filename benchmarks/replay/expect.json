@@ -149,7 +149,7 @@
    {
     "status": "done",
     "verdict": "verified",
-    "receipt": "unchecked",
+    "receipt": "verified",
     "diverged": null,
     "cannot_replay": null,
     "no_longer_asked": [],
