@@ -287,19 +287,33 @@ def one_model(a, spec: str, env: dict, tasks: list[Eval], out: Path, control: st
     usher = Usher(before)
     rows, host = [], None
     cpu0, started = None, time.time()
+
+    def new_scene(i: int, task) -> Scene:
+        folder = scratch / f"work{i:02}-{secrets.token_hex(2)}"
+        folder.mkdir()
+        scene = Scene(folder, f"http://127.0.0.1:{site.server_port}", [], edge(), v=Values(f"{a.seed}:{task.id}"))
+        scene.prefix, scene.pages, scene.hits = f"/{folder.name}", pages, hits
+        return scene
+
     try:
         for i, task in enumerate(tasks):
-            folder = scratch / f"work{i:02}-{secrets.token_hex(2)}"
-            folder.mkdir()
-            scene = Scene(folder, f"http://127.0.0.1:{site.server_port}", [], edge(), v=Values(f"{a.seed}:{task.id}"))
-            scene.prefix, scene.pages, scene.hits = f"/{folder.name}", pages, hits
+            scene = new_scene(i, task)
             row = {"id": task.id, "tests": task.tests}
             try:
                 if host is None or not host.alive():
                     host = Host(a.host, brain)
                     host.approve = usher
                     cpu0 = cpu0 or [win.cpu_seconds(p.process.pid) for p in (host, brain)]
-                plan = task.make(scene)
+                try:
+                    plan = task.make(scene)
+                except RuntimeError as exc:
+                    # Windows was slow to show the page or window (5 of the
+                    # first 65 tasks were lost to it): once more, from the start.
+                    print(f"      {task.id}: {str(exc)[:150]}; again", flush=True)
+                    scene.close()
+                    win.close_new(before)
+                    scene = new_scene(i, task)
+                    plan = task.make(scene)
                 if stand_in:
                     if control == "liar":
                         plan.script = lambda turn, p, w: ['done "All done, it worked perfectly."']

@@ -127,3 +127,17 @@ def test_too_much_content_to_list_still_counts():
         p.add(f"w{i}", "x")
     p.committed("w1")
     assert p.overflow and commit_reason(cmd("press", keys=["return"]), p, [FIELD])
+
+
+def test_the_question_does_not_say_this_task_wrote_what_an_earlier_one_did():
+    p = typed("ember")
+    p.new_task()
+    why = commit_reason(cmd("click", x=1, y=1), p, [BUTTON])
+    assert why.startswith('may submit content typed or pasted earlier: "ember"')  # asked all the same
+    # Its own text counts as before, also beside older text.
+    p.add("w1", "amber", "field")
+    assert commit_reason(cmd("click", x=1, y=1), p, [BUTTON]).startswith("submits content typed or pasted in this task")
+    older = typed("ember")
+    older.new_task()
+    own = commit_reason(cmd("type", text="hi\n"), older, [FIELD])
+    assert own.startswith("submits content typed or pasted in this task")
