@@ -26,6 +26,7 @@ sealed partial class Desktop {
         public string Name { get; set; }
         public string Spec { get; set; }
         public string About { get; set; }
+        public override string ToString() { return Name; }  // for screen readers too
     }
 
     const string Custom = "custom";
@@ -37,8 +38,8 @@ sealed partial class Desktop {
         new ModelChoice { Name = "OpenAI", Spec = "openai:gpt-6-luna", About = "Needs an OpenAI key." },
         new ModelChoice { Name = "Google Gemini", Spec = "gemini:gemini-3.5-flash-lite", About = "Needs a Google AI Studio key (it has a free tier)." },
         new ModelChoice { Name = "OpenRouter (many AIs, one key)", Spec = "openrouter:anthropic/claude-haiku-5.5", About = "One key for models from many companies." },
-        new ModelChoice { Name = "Local · Qwen3 VL 2B", Spec = "ollama:qwen3-vl:2b", About = "Runs on this PC through Ollama. Suitable for laptops." },
-        new ModelChoice { Name = "Local · Qwen3 VL 8B", Spec = "ollama:qwen3-vl:8b", About = "Requires the larger 8B model in Ollama." },
+        new ModelChoice { Name = "Local · Qwen3 VL 2B", Spec = "ollama:qwen3-vl:2b-instruct", About = "Runs on this PC through Ollama. Free and small: often fails at tasks of several steps." },
+        new ModelChoice { Name = "Local · Qwen3 VL 8B", Spec = "ollama:qwen3-vl:8b-instruct", About = "Requires the larger 8B model in Ollama." },
         new ModelChoice { Name = "Other model (advanced)", Spec = Custom, About = "Type any vendor:model, for example anthropic:claude-opus-5-5." },
     };
     static readonly Dictionary<string,string> KeyPages = new Dictionary<string,string> {
@@ -74,7 +75,7 @@ sealed partial class Desktop {
     Microphone mic;
     LocalVoice localVoice;
     SpeechRecognitionEngine speech, micTest;
-    bool live, stopped, loading, unconfirmed;
+    bool live, stopped, loading, unconfirmed, answered;
     string mode, answer, releasesUrl;
     int steps;
     Point savedPosition;
@@ -101,15 +102,17 @@ sealed partial class Desktop {
     }
     void Click(string name, Action action) { Get<Button>(name).Click += delegate { action(); }; }
     void SaveRoutine() {
-        string name = Settings.RoutineName(routineRequest);
+        string name = routineName ?? Settings.RoutineName(routineRequest);
         if (!settings.SaveRoutine(name, routineOffer)) return;
         Save();
-        Get<FrameworkElement>("SaveRoutine").Visibility = Visibility.Collapsed;
+        ShowPart("SaveRoutine", false);
         object app;
-        string where = routineOffer != null && routineOffer.TryGetValue("target", out app) ? " with One app: " + app : "";
+        string where = routineOffer.TryGetValue("target", out app) ? "with One app: " + app : "the same app";
         routineOffer = null;
-        Append("Saved. Pick" + (where.Length > 0 ? where : " the same app") + " and type \"run " + name +
-            "\" to replay it without the AI. Confirmations still apply.");
+        ShowRoutines();
+        var saved = settings.Find(name);
+        Append((saved.Previous == null ? "Saved." : "Saved as version " + saved.Version + "; version " + saved.PreviousVersion + " is kept under Routines.") +
+            " Pick " + where + " and type \"run " + name + "\" to replay it without the AI. Confirmations still apply.");
     }
 
     void Label(string name, string text) { Get<TextBlock>(name).Text = text; }
@@ -133,7 +136,7 @@ sealed partial class Desktop {
         Click("History", () => Toggle("Recent"));
         Click("Run", async () => await Run());
         Click("UseLocal", () => {
-            Provider.SelectedItem = Choices.First(c => c.Spec == "ollama:qwen3-vl:2b");
+            Provider.SelectedItem = Choices.First(c => c.Spec == "ollama:qwen3-vl:2b-instruct");
             Get<Border>("Settings").Visibility = Visibility.Collapsed;
             Prompt.Focus();
         });
@@ -159,6 +162,7 @@ sealed partial class Desktop {
         Click("SoundSettings", () => Process.Start(new ProcessStartInfo("ms-settings:sound") { UseShellExecute = true }));
         Click("Copy", () => { if (Log.Text.Length > 0) Clipboard.SetText(Log.Text); });
         Click("SaveRoutine", SaveRoutine);
+        ConfigureRoutines();
         foreach (string next in Modes) {
             Click(ModeButtons[Array.IndexOf(Modes,next)], () => SelectMode(next));
         }
@@ -185,8 +189,16 @@ sealed partial class Desktop {
             Save();
         };
         SpeechSource.SelectedIndex = Math.Max(0, Math.Min(3, settings.SpeechSource));
-        SpeechSource.SelectionChanged += delegate { settings.SpeechSource = SpeechSource.SelectedIndex; Save(); };
+        var early = Get<CheckBox>("SpeechEarly");
+        early.IsChecked = settings.SpeechEarly;
+        early.Click += delegate { settings.SpeechEarly = early.IsChecked == true; Save(); };
+        // Only a cloud service bills by the phrase; on this PC it is always on.
+        Action ask = () => early.Visibility = SpeechSource.SelectedIndex == 2 ? Visibility.Visible : Visibility.Collapsed;
+        ask();
+        SpeechSource.SelectionChanged += delegate { settings.SpeechSource = SpeechSource.SelectedIndex; ask(); Save(); };
         ConfigureModels();
+        ConfigureLive();
+        ConfigureTeach();
         SelectMode(Modes.Contains(settings.Mode) ? settings.Mode : "dry-run");
         ShowHistory();
         timer.Interval = TimeSpan.FromSeconds(1);
@@ -200,6 +212,7 @@ sealed partial class Desktop {
         warmup.Tick += delegate { warmup.Stop(); Prewarm(); };
         panel.Closed += delegate {
             EndLocalVoice();
+            pause.Stop();
             SystemEvents.UserPreferenceChanged -= ThemeChanged;
             if (buddy != null && buddy.IsVisible) buddy.Close();
             if (mic != null) mic.Dispose();
@@ -225,7 +238,7 @@ sealed partial class Desktop {
 
     async System.Threading.Tasks.Task Shortcut(KeyEventArgs e) {
         bool ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
-        if (e.Key == Key.Escape && active == null) { e.Handled = true; panel.Hide(); }
+        if (e.Key == Key.Escape && active == null) { e.Handled = true; if (teachRequest != null) CloseTeach(); else panel.Hide(); }
         else if (e.Key == Key.Enter && Prompt.IsKeyboardFocused) { e.Handled = true; await Run(); }
         else if (e.Key == Key.Up && Prompt.IsKeyboardFocused && Prompt.Text.Length == 0 && settings.History.Count > 0) {
             e.Handled = true;
@@ -296,11 +309,13 @@ sealed partial class Desktop {
     void UpdateModel() {
         bool demo = Model == "fake:demo";
         Target.Visibility = demo ? Visibility.Collapsed : Visibility.Visible;
-        Get<Button>("UseLocal").Visibility = demo || Model == "ollama:qwen3-vl:8b" ? Visibility.Visible : Visibility.Collapsed;
+        Get<Button>("UseLocal").Visibility = demo || Model == "ollama:qwen3-vl:8b-instruct" ? Visibility.Visible : Visibility.Collapsed;
         KeyBox.IsEnabled = !demo;
         Get<Button>("ForgetKey").IsEnabled = !demo && settings.Keys.ContainsKey(Settings.Vendor(Model));
         Label("Model", FriendlyName(Model));
         UpdateKeyHint();
+        UpdateLive();
+        UpdateTeach();
         if (active == null) {
             Label("TaskName", demo ? "Try the demo" : "Ready");
             Log.Text = demo ? "Type anything, or pick an example above, and press Run. The demo shows a practice plan; nothing is clicked or sent." :
@@ -339,17 +354,23 @@ sealed partial class Desktop {
     // until a request opens a session.
     void Prewarm() {
         if (active != null || !Model.Contains(":")) return;
-        try { EnsureBrain(Model, KeyBox.Password, null); }
+        try { EnsureBrain(Model, KeysFor(null), null); }
         // A key for a vendor without a known variable fails at Run with a clear message.
         catch (ArgumentException) { warm = null; }
     }
 
-    Brain EnsureBrain(string model, string key, string stt) {
-        if (warm != null && warm.Serves(model, key, stt)) return warm;
+    Brain EnsureBrain(string model, Dictionary<string,string> keys, string stt) {
+        if (Warm(model, keys, stt)) return warm;
         if (warm != null) warm.Dispose();
         warm = null;
-        warm = Brain.Start(model, key, stt);
+        warm = Brain.Start(model, keys, stt, Early(stt));
         return warm;
+    }
+
+    bool Early(string stt) { return stt != null && settings.SpeechEarly; }
+
+    bool Warm(string model, Dictionary<string,string> keys, string stt) {
+        return warm != null && warm.Serves(model, keys, stt, Early(stt));
     }
 
     void RefreshApps() {
@@ -410,8 +431,8 @@ sealed partial class Desktop {
             try {
                 var desktop = new Desktop(settingsPath);
                 if (test) return desktop.RunTest(app, recognition, chromeTest, voiceTest);
-                if (args.Contains("--local") && desktop.Model == "ollama:qwen3-vl:8b")
-                    desktop.Provider.SelectedItem = Choices.First(c => c.Spec == "ollama:qwen3-vl:2b");
+                if (args.Contains("--local") && desktop.Model == "ollama:qwen3-vl:8b-instruct")
+                    desktop.Provider.SelectedItem = Choices.First(c => c.Spec == "ollama:qwen3-vl:2b-instruct");
                 desktop.AttachTray();
                 ThreadPool.RegisterWaitForSingleObject(showRequest, delegate {
                     app.Dispatcher.BeginInvoke(new Action(desktop.Show));

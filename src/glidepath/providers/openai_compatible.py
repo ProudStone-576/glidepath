@@ -43,6 +43,7 @@ def build_payload(model: str, messages: list[Message], images: Sequence[Frame], 
 class OpenAICompatibleProvider:
     supports_images = True
     supports_audio_in = False
+    takes_schema = False  # `stream(schema=...)` holds the answer to a JSON schema (Ollama)
     vendor = "openai-compatible"
 
     def __init__(
@@ -59,6 +60,7 @@ class OpenAICompatibleProvider:
         # Ollama thinking models spend seconds thinking before the first
         # command line; off unless config keeps it on (is_ollama, create).
         self.think_off = think_off
+        self.takes_schema = think_off or self.vendor == "ollama"
         # Config reasoning_effort, only from create() below: the OpenRouter,
         # DeepSeek and Vercel subclasses build their own and never send it.
         self.reasoning_effort = reasoning_effort.strip()
@@ -90,14 +92,19 @@ class OpenAICompatibleProvider:
         images: Sequence[Frame] = (),
         tools: Sequence[ToolSpec] = (),
         max_tokens: int = 800,
+        schema: dict | None = None,
     ) -> AsyncIterator[str]:
         if not self.base_url:
             raise ProviderError(f"no base URL for {self.vendor}")
         self.timing = StreamTiming()
+        payload = self.payload(messages, images, max_tokens)
+        if schema:
+            payload["response_format"] = {"type": "json_schema", "json_schema": {"name": "answer", "schema": schema}}
+        thought = cut = False
         async for ev in sse_json(
             f"{self.base_url}/chat/completions",
             headers=self.headers(),
-            payload=self.payload(messages, images, max_tokens),
+            payload=payload,
             timing=self.timing,
             base_url=self.base_url,
         ):
@@ -106,7 +113,10 @@ class OpenAICompatibleProvider:
                 msg = err.get("message", "") if isinstance(err, dict) else str(err)
                 raise ProviderError(f"{self.vendor} error: {redact_provider_text(msg)[:200]}")
             for choice in ev.get("choices") or []:
-                text = (choice.get("delta") or {}).get("content")
+                delta = choice.get("delta") or {}
+                thought = thought or bool(delta.get("reasoning") or delta.get("reasoning_content"))
+                cut = cut or choice.get("finish_reason") == "length"
+                text = delta.get("content")
                 if text:
                     self.timing.mark_token()
                     yield text
@@ -115,6 +125,13 @@ class OpenAICompatibleProvider:
                 self.timing.input_tokens = usage.get("prompt_tokens")
                 self.timing.output_tokens = usage.get("completion_tokens")
         self.timing.mark_done()
+        # A thinking build that ignores "think: false" (measured: qwen3-vl:2b
+        # on Ollama 0.40) spends the whole reply on thoughts, every turn.
+        if thought and cut and self.timing.first_token_at is None:
+            raise ProviderError(
+                f"{self.name} used its whole reply ({max_tokens} tokens) for thinking and wrote no command. "
+                "Choose a model that answers directly, for example ollama:qwen3-vl:2b-instruct."
+            )
 
 
 def is_ollama(vendor: str, base_url: str) -> bool:

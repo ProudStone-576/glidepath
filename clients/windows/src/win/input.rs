@@ -12,15 +12,18 @@ use glidepath_client_core::backend::Input;
 use glidepath_client_core::plan::{Held, PlannedEvent};
 use glidepath_client_core::privacy::TargetBinding;
 use glidepath_client_core::protocol::Mode;
+use glidepath_client_core::transport::Halts;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyboardLayout, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS,
-    KEYBDINPUT, MAPVK_VK_TO_VSC, MOUSE_EVENT_FLAGS, MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VkKeyScanExW,
+    GetAsyncKeyState, GetDoubleClickTime, GetKeyboardLayout, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE,
+    KEYBD_EVENT_FLAGS, KEYBDINPUT, MAPVK_VK_TO_VSC, MOUSE_EVENT_FLAGS, MOUSEINPUT, MapVirtualKeyW, SendInput,
+    VIRTUAL_KEY, VkKeyScanExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GUITHREADINFO, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowThreadProcessId,
-    PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
+    PostMessageW, SM_CXDOUBLECLK, SM_CXVIRTUALSCREEN, SM_CYDOUBLECLK, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, WindowFromPoint,
 };
 
 use super::{monitor, probe};
@@ -33,6 +36,12 @@ use crate::winlist;
 #[derive(Default)]
 pub struct WinInput {
     held: Held,
+    /// Pixels per second; None: the pointer goes where it acts at once.
+    pointer_speed: Option<f64>,
+    /// The brain's stops: one ends an action under way.
+    halts: Halts,
+    /// Where and when a mouse button last went down (`keys::until_apart`).
+    pressed: Option<((f64, f64), std::time::Instant)>,
 }
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
@@ -184,6 +193,17 @@ fn send(records: &[Record]) -> usize {
     unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) as usize }
 }
 
+/// A mouse record that moves and presses nothing: this process then sent the
+/// last input, which is what lets it set the front window.
+pub(super) fn touch() {
+    send(&[Record::Mouse {
+        dx: 0,
+        dy: 0,
+        data: 0,
+        flags: 0,
+    }]);
+}
+
 /// The virtual screen and the foreground thread's keyboard layout.
 fn screen_and_layout() -> (keys::VirtualScreen, HKL) {
     // SAFETY: system metrics and the foreground thread's layout are plain reads.
@@ -253,7 +273,8 @@ impl WinInput {
         // SAFETY: a plain read.
         let front = || unsafe { GetForegroundWindow() }.0 as isize;
         let on_target = |w: isize| target.is_none_or(|t| owned_by(HWND(w as *mut _), t));
-        let mut watch = keys::TypingWatch::new(&user_input, &modifiers, &front, &on_target);
+        let halted = || self.halts.pending();
+        let mut watch = keys::TypingWatch::new(&user_input, &halted, &modifiers, &front, &on_target);
         keys::drive(
             events,
             screen,
@@ -276,7 +297,11 @@ impl Input for WinInput {
     }
 
     fn open(&mut self, name: &str) -> Result<glidepath_client_core::backend::Opened, String> {
-        super::launch::open(name)
+        super::launch::open_unless(name, &|| self.halts.pending())
+    }
+
+    fn watch_halts(&mut self, halts: Halts) {
+        self.halts = halts;
     }
 
     fn post(
@@ -287,13 +312,116 @@ impl Input for WinInput {
     ) -> Result<&'static str, String> {
         match mode {
             Mode::Background => background(events, target.ok_or("no_target_app")?),
-            Mode::Drive => self.drive(events, target),
+            Mode::Drive => {
+                let mut p = POINT::default();
+                // SAFETY: a plain read into a local.
+                let _ = unsafe { GetCursorPos(&mut p) };
+                let pressed = keys::last_press(events, (p.x as f64, p.y as f64));
+                let sent = self.drive(events, target);
+                if let Some(at) = pressed {
+                    self.pressed = Some((at, std::time::Instant::now()));
+                }
+                sent
+            }
             Mode::DryRun | Mode::Guide => Err("bad_command: nothing is posted in this mode".into()),
         }
     }
 
     fn held(&self) -> Vec<String> {
         self.held.names()
+    }
+
+    fn set_pointer_speed(&mut self, points_per_s: Option<f64>) {
+        self.pointer_speed = points_per_s;
+    }
+
+    fn approach(&mut self, x: f64, y: f64, target: Option<TargetBinding>) -> Result<(), String> {
+        let place = || {
+            let mut p = POINT::default();
+            // SAFETY: a plain read into a local.
+            unsafe { GetCursorPos(&mut p) }.ok().map(|_| (p.x as f64, p.y as f64))
+        };
+        let Some(from) = place() else { return Ok(()) };
+        let Some(seconds) = keys::glide_seconds(from, (x, y), self.pointer_speed) else {
+            return Ok(());
+        };
+        let user_input = monitor::user_input_count;
+        // SAFETY: GetAsyncKeyState only reads key state.
+        let modifiers =
+            |held: &Held| keys::modifier_guard(&|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0, &keys::held_vks(held));
+        // Which window is in front does not matter yet: nothing is pressed on
+        // the way, and what the click lands on is checked after it.
+        let halted = || self.halts.pending();
+        let mut watch = keys::TypingWatch::new(&user_input, &halted, &modifiers, &|| 0, &|_| true);
+        let (screen, layout) = screen_and_layout();
+        let start = std::time::Instant::now();
+        let held = &mut self.held;
+        keys::glide(
+            from,
+            (x, y),
+            seconds,
+            &mut || start.elapsed().as_secs_f64(),
+            &mut |(x, y)| {
+                let on_target = |t| {
+                    let at = POINT {
+                        x: x.floor() as i32,
+                        y: y.floor() as i32,
+                    };
+                    // SAFETY: a plain query; the window is checked against the target.
+                    owned_by(unsafe { WindowFromPoint(at) }, t)
+                };
+                if !target.is_none_or(on_target) {
+                    return Ok(()); // private mode: the pointer stays on the bound app
+                }
+                let to = PlannedEvent::MouseMove { x, y };
+                let records = keys::records_with(std::slice::from_ref(&to), screen, &layout_fn(layout))?;
+                if send(&records) < records.len() {
+                    return Err("input: SendInput was blocked (UIPI or a secure desktop)".into());
+                }
+                held.apply(&to);
+                std::thread::sleep(Duration::from_millis(keys::GLIDE_STEP_MS));
+                watch
+                    .check(held)
+                    .map_err(|e| e.replace("while typing", "while the pointer moved"))?;
+                match place() {
+                    Some((px, py)) if (px - x).hypot(py - y) > keys::HAND_ON_MOUSE_PX => {
+                        Err("interrupted: the user moved the mouse".into())
+                    }
+                    _ => Ok(()),
+                }
+            },
+        )
+    }
+
+    fn apart(&mut self, x: f64, y: f64) -> Result<(), String> {
+        let Some((at, when)) = self.pressed else { return Ok(()) };
+        // SAFETY: plain reads of the user's mouse settings.
+        let (time, size) = unsafe {
+            (
+                Duration::from_millis(GetDoubleClickTime().into()),
+                (
+                    GetSystemMetrics(SM_CXDOUBLECLK).into(),
+                    GetSystemMetrics(SM_CYDOUBLECLK).into(),
+                ),
+            )
+        };
+        let left = |now: std::time::Duration| keys::until_apart((at, now), (x, y), time, size);
+        if left(when.elapsed()).is_none() {
+            return Ok(());
+        }
+        let user_input = monitor::user_input_count;
+        // SAFETY: GetAsyncKeyState only reads key state.
+        let modifiers =
+            |held: &Held| keys::modifier_guard(&|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0, &keys::held_vks(held));
+        let halted = || self.halts.pending();
+        let mut watch = keys::TypingWatch::new(&user_input, &halted, &modifiers, &|| 0, &|_| true);
+        while let Some(more) = left(when.elapsed()) {
+            std::thread::sleep(more.min(Duration::from_millis(keys::GLIDE_STEP_MS)));
+            watch
+                .check(&self.held)
+                .map_err(|e| e.replace("while typing", "before a click"))?;
+        }
+        Ok(())
     }
 
     fn release_all(&mut self) -> Result<Vec<String>, String> {

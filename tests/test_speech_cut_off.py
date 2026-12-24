@@ -33,6 +33,8 @@ RATE = 16000
         ("search for cats...", "..."),
         ("envía el mensaje a Sam y", "y"),
         ("ouvre le dossier de", "de"),
+        ("Delete.", "delete"),
+        ("please open", "open"),
     ],
 )
 def test_a_transcript_that_ends_mid_thought_is_cut_off(text, mark):
@@ -44,6 +46,7 @@ def test_a_transcript_that_ends_mid_thought_is_cut_off(text, mark):
     [
         "turn the volume up",
         "copy that",
+        "delete it",
         "switch it off",
         "log in",
         "scroll down a lot",
@@ -84,7 +87,7 @@ def _push_to_talk(monkeypatch, heard: str):
             await session.receive(frame())
             await session.receive(HEADER.pack(2, 0.6, 1) + b"\x00\x20" * 2400)  # loud enough to transcribe
             await session.receive(json.dumps({"type": "input.audio.end", "data": {}}))
-            await session.transcription
+            await session.phrases[0]
             return started, events
         finally:
             await session.close()

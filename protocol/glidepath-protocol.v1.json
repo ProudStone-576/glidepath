@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines"],
+  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "routines.learn"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
   "x-draw": {
@@ -59,8 +59,8 @@
     },
     "user": "One Esc clears every drawing (draw.event cleared); Esc twice still stops everything. A click on a drawing's outline, label or close button dismisses it; its context menu erases it or every drawing in its window. Drawings on a window or element follow it when it moves (draw.event moved).",
     "x-todo": {
-      "windows": "TODO: not implemented; the Windows client does not send draw, so it only gets point and the v1 lines (which it acknowledges as no input).",
-      "linux": "TODO: not implemented; same as Windows."
+      "windows": "Implemented by the desktop app, except icons (ignored), draw.visible and dismissing a drawing with a click (its overlay is click-through). The headless client does not send draw.",
+      "linux": "TODO: not implemented; the Linux client does not send draw, so it only gets point and the v1 lines (which it acknowledges as no input)."
     }
   },
   "$ref": "#/$defs/Envelope",
@@ -74,9 +74,10 @@
           "session.create", "input.text.append", "input.audio.end", "computer.command.results", "computer.input.nack",
           "task.activate", "task.dismiss", "task.finish", "confirm.reply", "client.state", "media.frame.meta",
           "live.start", "live.stop", "ax.result", "ax.elements", "memory.set", "answer.insert", "draw.event", "routines.set",
+          "routine.demonstrated",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
-          "live.state", "live.transcript", "live.activity", "ax.query"
+          "live.state", "live.transcript", "live.activity", "ax.query", "routine.review", "routine.replayed"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
         "session": {"type": ["string", "null"], "maxLength": 128},
@@ -99,6 +100,7 @@
         {"if": {"properties": {"type": {"const": "ax.elements"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AXElements"}}}},
         {"if": {"properties": {"type": {"const": "memory.set"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/MemorySet"}}}},
         {"if": {"properties": {"type": {"const": "routines.set"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/RoutinesSet"}}}},
+        {"if": {"properties": {"type": {"const": "routine.demonstrated"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/RoutineDemonstrated"}}}},
         {"if": {"properties": {"type": {"const": "answer.insert"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AnswerInsert"}}}},
         {"if": {"properties": {"type": {"const": "draw.event"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/DrawEvent"}}}},
         {"if": {"properties": {"type": {"const": "session.created"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/SessionCreated"}}}},
@@ -109,6 +111,8 @@
         {"if": {"properties": {"type": {"const": "ink.draw"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/InkDraw"}}}},
         {"if": {"properties": {"type": {"const": "say"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/Say"}}}},
         {"if": {"properties": {"type": {"const": "task.updated"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/TaskUpdated"}}}},
+        {"if": {"properties": {"type": {"const": "routine.review"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/RoutineReview"}}}},
+        {"if": {"properties": {"type": {"const": "routine.replayed"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/RoutineReplayed"}}}},
         {"if": {"properties": {"type": {"const": "clock.report"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/ClockReport"}}}},
         {"if": {"properties": {"type": {"const": "error"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/Error"}}}},
         {"if": {"properties": {"type": {"const": "live.state"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveState"}}}},
@@ -143,7 +147,7 @@
         "mode": {"enum": ["dry-run", "background", "drive", "guide"]},
         "input_backend": {"type": "string", "maxLength": 64},
         "target_app": {"type": ["string", "null"], "maxLength": 256},
-        "capabilities": {"type": "array", "items": {"type": "string"}},
+        "capabilities": {"type": "array", "items": {"type": "string"}, "description": "What this client can do: ax.query, ax.elements, live, voice.out, routines, draw (x-draw), draw.visible (its drawings show in the frames), look (it changes the colours and size of its own on-screen text and its pointer speed itself when the user asks), voice.handsfree (silence ends its recordings, not a key the user lets go of: a spoken stop, or opening an app or folder by name, may begin before input.audio.end)."},
         "drive_consent": {"type": "boolean"},
         "capture": {"enum": ["screen", "app"]},
         "confirmations": {"type": "boolean"},
@@ -172,32 +176,96 @@
       "properties": {
         "text": {"type": "string"},
         "routine_only": {"type": "boolean", "description": "Explicit Run button. Reject if the named routine is absent. Never treat the name as a new planner prompt."},
-        "replay": {"type": "boolean", "description": "true: a History replay. The title may be model text, so the task starts with origin model and is never remembered. Absent or false: typed by the user."}
+        "replay": {"type": "boolean", "description": "true: a History replay. The title may be model text, so the task starts with origin model and is never remembered. Absent or false: typed by the user."},
+        "live": {"type": "boolean", "description": "true: typed into the running Live conversation, to its model, as if said aloud. No task starts; an error when Live is off."}
       },
-      "examples": [{"text": "show me a dry run"}, {"text": "show me a dry run", "replay": true}, {"text": "run weekly report", "routine_only": true}]
+      "examples": [{"text": "show me a dry run"}, {"text": "the second one", "live": true}, {"text": "show me a dry run", "replay": true}, {"text": "run weekly report", "routine_only": true}]
     },
     "RoutineStep": {
-      "description": "Resolve a role and label in the live table. A type step uses a one-based word in the original request, never an arbitrary command or a field value. A plan step hands off to the normal planner.",
+      "description": "Resolve a role and label in the live table. A type step uses words of the original request by position (word, one-based, and words after it), never an arbitrary command or a field value. A submit step is Return in the field the step before it typed into. A plan step hands off to the normal planner.",
       "type": "object", "required": ["action"], "additionalProperties": false,
       "properties": {
-        "action": {"enum": ["press", "focus", "type", "plan"]},
+        "action": {"enum": ["press", "focus", "type", "submit", "plan"]},
         "role": {"type": "string", "minLength": 1, "maxLength": 64},
         "label": {"type": "string", "minLength": 1, "maxLength": 200},
-        "word": {"type": "integer", "minimum": 1, "maximum": 512}
+        "word": {"type": "integer", "minimum": 1, "maximum": 512},
+        "words": {"type": "integer", "minimum": 2, "maximum": 6, "description": "How many words of the request, when more than one."}
       },
       "oneOf": [
         {"properties": {"action": {"const": "plan"}}, "maxProperties": 1},
-        {"properties": {"action": {"enum": ["press", "focus", "plan"]}}, "required": ["role", "label"], "maxProperties": 3},
+        {"properties": {"action": {"enum": ["press", "focus", "submit", "plan"]}}, "required": ["role", "label"], "maxProperties": 3},
         {"properties": {"action": {"const": "type"}}, "required": ["role", "label", "word"]}
       ]
     },
+    "RoutineFact": {
+      "description": "A control, as the element tables name it. Never a value, a link, a row or a line of text, and never a title with a digit, a day or a private word: those change or quote content.",
+      "type": "object", "required": ["role", "title"], "additionalProperties": false,
+      "properties": {
+        "role": {"type": "string", "minLength": 1, "maxLength": 64},
+        "title": {"type": "string", "minLength": 1, "maxLength": 60}
+      }
+    },
+    "RoutineFacts": {"type": "array", "minItems": 1, "maxItems": 4, "items": {"$ref": "#/$defs/RoutineFact"}},
     "RoutinePlan": {
       "type": "object", "required": ["request", "target", "steps"], "additionalProperties": false,
       "properties": {
         "request": {"type": "string", "minLength": 1, "maxLength": 512},
         "target": {"type": "string", "minLength": 1, "maxLength": 256},
-        "steps": {"type": "array", "minItems": 1, "maxItems": 40, "items": {"$ref": "#/$defs/RoutineStep"}}
+        "steps": {"type": "array", "minItems": 1, "maxItems": 40, "items": {"$ref": "#/$defs/RoutineStep"}},
+        "before": {"$ref": "#/$defs/RoutineFacts", "description": "Optional. Controls that must be there before the first step; else the planner takes over before anything is done."},
+        "after": {
+          "description": "Optional. What the last step makes appear or go away. A replay that does not show it is not done: the planner takes over.",
+          "type": "object", "minProperties": 1, "additionalProperties": false,
+          "properties": {"appeared": {"$ref": "#/$defs/RoutineFacts"}, "gone": {"$ref": "#/$defs/RoutineFacts"}}
+        }
       }
+    },
+    "RoutineDemonstrated": {
+      "x-events": ["routine.demonstrated"], "x-direction": "client-to-brain",
+      "description": "What the user showed, once, in the session's target app, after asking for it (capability routines.learn). Roles and names of the controls used, never keys, field values or anything a rule kept out: such a step is a plan step. The brain checks it as it checks a saved plan and answers with routine.review. It runs nothing and permits nothing.",
+      "type": "object", "required": ["request", "steps"], "additionalProperties": false,
+      "properties": {
+        "request": {"type": "string", "minLength": 1, "maxLength": 512, "description": "The task in the user's words. A type step points at its words."},
+        "steps": {"type": "array", "maxItems": 200, "items": {"$ref": "#/$defs/RoutineStep"}},
+        "before": {"type": "array", "maxItems": 40, "items": {"$ref": "#/$defs/RoutineFact"}, "description": "Controls that later steps used and that were already there at the start."},
+        "after": {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "appeared": {"type": "array", "maxItems": 40, "items": {"$ref": "#/$defs/RoutineFact"}},
+            "gone": {"type": "array", "maxItems": 40, "items": {"$ref": "#/$defs/RoutineFact"}}
+          }
+        }
+      },
+      "examples": [
+        {"request": "Export this week", "steps": [{"action": "press", "role": "button", "label": "Export"}], "after": {"appeared": [{"role": "button", "title": "Open file"}]}},
+        {"request": "sign me in", "steps": [{"action": "plan"}]}
+      ]
+    },
+    "RoutineReview": {
+      "x-events": ["routine.review"], "x-direction": "brain-to-client",
+      "description": "The answer to routine.demonstrated: a candidate for the user to review and save, or why nothing can be saved, in words that quote nothing.",
+      "type": "object", "minProperties": 1, "maxProperties": 1, "additionalProperties": false,
+      "properties": {
+        "routine": {"$ref": "#/$defs/RoutinePlan"},
+        "reason": {"type": "string", "minLength": 1, "maxLength": 300}
+      },
+      "examples": [
+        {"routine": {"request": "Export this week", "target": "FixtureApp", "steps": [{"action": "press", "role": "button", "label": "Export"}], "after": {"appeared": [{"role": "button", "title": "Open file"}]}}},
+        {"reason": "Nothing you did there can be saved: no named button, menu or field was used."}
+      ]
+    },
+    "RoutineReplayed": {
+      "x-events": ["routine.replayed"], "x-direction": "brain-to-client",
+      "description": "How one replay of a saved routine ended, sent before the task's own end, never for a dry run (capability routines.learn). The client keeps the counts. After interface_changed, precondition, postcondition, planned and off (and after failed, when nothing can have been done twice) the planner finishes the request.",
+      "type": "object", "required": ["name", "ok"], "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "description": "As in routines.set."},
+        "ok": {"type": "boolean", "description": "Every step ran, and the plan's after conditions held if it has any."},
+        "checked": {"type": "boolean", "description": "The plan's after conditions were seen: a verified success."},
+        "step": {"type": "integer", "minimum": 1, "maximum": 40, "description": "The one-based step it ended at."},
+        "reason": {"enum": ["interface_changed", "precondition", "postcondition", "refused", "stopped", "planned", "failed", "off"], "description": "interface_changed: no control, or more than one, has the step's role and name. precondition: something the routine needs was not there or not ready. postcondition: every step ran and the screen did not show the result. refused: the safety gate or the user said no. stopped: the user stopped it, which is not a failure. planned: it reached a step that was always the planner's. failed: no answer or no readable screen. off: the client sent it switched off, so the planner runs the request and a verified run offers the new version."}
+      },
+      "examples": [{"name": "weekly report", "ok": true, "checked": true}, {"name": "weekly report", "ok": false, "step": 2, "reason": "interface_changed"}]
     },
     "RoutinesSet": {
       "x-events": ["routines.set"], "x-direction": "client-to-brain",
@@ -206,7 +274,11 @@
       "properties": {
         "routines": {"type": "array", "maxItems": 32, "items": {
           "type": "object", "required": ["name", "plan"], "additionalProperties": false,
-          "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 80}, "plan": {"$ref": "#/$defs/RoutinePlan"}}
+          "properties": {
+            "name": {"type": "string", "minLength": 1, "maxLength": 80},
+            "plan": {"$ref": "#/$defs/RoutinePlan"},
+            "off": {"type": "boolean", "description": "Switched off after failures, not deleted: run <name> goes to the planner."}
+          }
         }}
       },
       "examples": [{"routines": []}, {"routines": [{"name": "weekly report", "plan": {"request": "Export this week", "target": "FixtureApp", "steps": [{"action": "press", "role": "AXButton", "label": "Export"}]}}]}]
@@ -250,7 +322,7 @@
         "ok": {"type": "boolean"},
         "at": {"type": "number", "description": "Client clock (the session ts clock) when the OS event was posted."},
         "error": {"type": "string"},
-        "observed": {"type": "object"}
+        "observed": {"type": "object", "description": "What the client saw. After `open`: opened_app (image name), ready, ms, and front, the client.state.front token of the window it brought up."}
       },
       "examples": [{"cmd_id": "0002", "ok": false, "at": 2.5, "error": "stale_target"}]
     },
@@ -286,7 +358,7 @@
         "pointer": {"type": "object", "required": ["x", "y"], "additionalProperties": false,
                     "properties": {"x": {"type": "number"}, "y": {"type": "number"}}},
         "drive_consent": {"type": "boolean"},
-        "front": {"type": "string", "description": "The window in front as an opaque per-session token: a keyed hash of its process and start time, never a name or anything that identifies the app. Changes when another window comes to the front. The brain binds a user's approval to it."},
+        "front": {"type": "string", "description": "The window in front as an opaque per-session token: a keyed hash of its process, start time and window handle, never a name or anything that identifies the app. Changes when another window comes to the front. The brain binds a user's approval to it."},
         "ax_focus": {"type": "object", "required": ["role", "title"], "additionalProperties": false,
                      "description": "The focused element of the target app (the frontmost app without a target): what Space or Return would press. title is its name (title, description, placeholder, help, else its nearest named ancestor); context is the title and text of the dialog around it. Never a value.",
                      "properties": {"role": {"type": "string"}, "title": {"type": "string"}, "context": {"type": "string"}, "after_cmd": {"type": "string", "description": "cmd_id of the last command the client had run when it read this focus; the brain ignores a focus read that a later focus-moving command may have made stale."}, "settled_ms": {"type": "integer", "minimum": 0, "description": "How long the focus had been unchanged (polled) when it was read after the last command; a read settled for FOCUS_SETTLED_MS counts at once instead of after FOCUS_REPORT_LAG_S."}, "editable": {"type": "boolean", "description": "Optional. false: the client knows the focused element takes no typing (a read-only document, a web page itself). true: it reports an editable value. Absent: unknown."}}}
@@ -329,7 +401,7 @@
         "label": {"type": "string"},
         "placeholder": {"type": "string"},
         "id": {"type": "string"},
-        "value": {"type": "string"},
+        "value": {"type": "string", "description": "A field's text (never a password); a checkbox or switch: on, off or partly on; the chosen radio button or tab: selected."},
         "enabled": {"type": "boolean"},
         "help": {"type": "string", "description": "AX help text (tooltip)."},
         "ancestor": {"type": "string", "description": "For an element with no name: its nearest named ancestor (not a window)."},
@@ -361,9 +433,10 @@
         "frame": {"$ref": "#/$defs/Size"},
         "elements": {"type": "array", "maxItems": 150, "items": {"$ref": "#/$defs/AXElement"}},
         "truncated": {"type": "boolean"},
-        "unchanged": {"type": "boolean"}
+        "unchanged": {"type": "boolean"},
+        "window": {"type": "string", "description": "The title of the window the elements are in, when it is the one in front: two windows of one app differ only in it."}
       },
-      "examples": [{"table": "t1", "frame_seq": 17, "frame": [1280, 800], "elements": [{"n": 1, "role": "button", "title": "Search", "x": 700, "y": 130, "w": 68, "h": 28}]}]
+      "examples": [{"table": "t1", "frame_seq": 17, "frame": [1280, 800], "elements": [{"n": 1, "role": "button", "title": "Search", "x": 700, "y": 130, "w": 68, "h": 28}], "window": "notes.txt - Notepad"}]
     },
 
     "SessionCreated": {
@@ -375,6 +448,7 @@
         "provider": {"type": ["string", "null"]},
         "decider": {"type": ["string", "null"]},
         "routines": {"type": "boolean", "description": "The brain accepts routines.set from this client."},
+        "routines_learn": {"type": "boolean", "description": "The brain accepts routine.demonstrated, adds before and after to the plans it offers and reports each replay (capability routines.learn, in a session with a target app)."},
         "voice_local": {"type": "boolean", "description": "speech-to-text runs on this Mac (whisper-local); Live is refused"}
       },
       "examples": [{"session": "s_1", "brain": "glidepath/0.2", "provider": "fake:demo", "decider": "local", "voice_local": false}]
@@ -509,7 +583,7 @@
       "description": "Proof of done (src/glidepath/receipt.py): the verdict, each planned check and whether a screen read saw it, and the last check's detail. Only goals and texts the check plan named, never typed text or screen content.",
       "type": "object", "required": ["verdict", "checks", "turns", "steps"], "additionalProperties": false,
       "properties": {
-        "verdict": {"enum": ["verified", "unchecked", "unconfirmed", "not_done"]},
+        "verdict": {"enum": ["verified", "unchecked", "answered", "unconfirmed", "not_done"]},
         "checks": {"type": "array", "maxItems": 6, "items": {
           "type": "object", "required": ["goal", "shows", "seen"], "additionalProperties": false,
           "properties": {"goal": {"type": "string", "maxLength": 120}, "shows": {"type": "array", "items": {"type": "string", "maxLength": 120}}, "seen": {"type": "boolean"}}}},

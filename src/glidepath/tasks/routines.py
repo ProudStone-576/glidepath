@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import re
+from dataclasses import dataclass, field, replace
+from itertools import takewhile
 from typing import Any
 
 from ..commands import MUTATING, Command, command_element, element_dialog, element_name, parse_line, quote
-from ..decide.local import readings
 from ..elements import ACTIONABLE, ElementTable
-from ..redact import redact
-from ..safety.gate import SENSITIVE_FIELD, SafetyGate, fast_name_ok
+from ..safety.gate import SafetyGate, fast_name_ok
+from .conditions import Conditions, observe, private_name
+from .conditions import public_line as _public_line
 
 MAX_STEPS = 40
 # A search parameter is up to this many plain words of the user's request
@@ -33,16 +35,7 @@ CLIENT_ROLES = {
     "slider": "AXSlider",
 }
 ROUTINE_ROLES = ACTIONABLE | CLIENT_ROLES.keys()
-
-
-def _public_line(value: Any, limit: int) -> bool:
-    return (
-        isinstance(value, str)
-        and 0 < len(value) <= limit
-        and bool(value.strip())
-        and value.isprintable()
-        and redact(value) == value
-    )
+PLAN_KEYS = {"request", "target", "steps"}
 
 
 def _search_field(el: dict) -> bool:
@@ -85,11 +78,13 @@ def _span(request: str, text: str) -> int:
     raise ValueError("not the user's words")
 
 
+# Codes that are no secret: "open the error codes in this manual".
+PLAIN_CODES = re.compile(r"\b(error|status|exit|source|sample|example)[ -]codes?\b", re.I)
+
+
 def _valid_goal(request: str, target: str) -> bool:
     return (
-        _public_line(request, 512)
-        and _public_line(target, 256)
-        and not any(SENSITIVE_FIELD.search(r) for r in readings(request))
+        _public_line(request, 512) and _public_line(target, 256) and not private_name(PLAIN_CODES.sub("page", request))
     )
 
 
@@ -137,15 +132,21 @@ class Step:
             raise ValueError("unexpected routine field")
         return step
 
+    def matches(self, table: ElementTable) -> list[tuple[int, dict]]:
+        """Every control of this role and exact name. A control that moved or
+        got another number is still the one; a renamed one is not, and nothing
+        that acts ever guesses which it became."""
+        return [
+            (n, el) for n, el in table.elements.items() if el["role"] == self.role and element_name(el) == self.label
+        ]
+
     def resolve(self, table: ElementTable, request: str) -> Command | None:
         """Rebuild an element command for exactly one enabled target in this
         frame. A submit is Return in that field: the replay presses it only
         while the client reports the field focused (`submit_focus`)."""
         if self.action == "plan" or table.truncated:
             return None
-        matches = [
-            (n, el) for n, el in table.elements.items() if el["role"] == self.role and element_name(el) == self.label
-        ]
+        matches = self.matches(table)
         if len(matches) != 1:
             return None
         n, el = matches[0]
@@ -167,13 +168,23 @@ class Routine:
     request: str
     target: str
     steps: tuple[Step, ...]
+    conditions: Conditions = Conditions()
+    # How the client saved it (`routines.set`), not part of the plan.
+    name: str = field(default="", compare=False)
+    off: bool = field(default=False, compare=False)
 
     def payload(self) -> dict:
-        return dict(request=self.request, target=self.target, steps=[step.payload() for step in self.steps])
+        return dict(
+            request=self.request,
+            target=self.target,
+            steps=[step.payload() for step in self.steps],
+            **self.conditions.payload(),
+        )
 
     @classmethod
     def read(cls, data: dict) -> Routine:
-        if not isinstance(data, dict) or set(data) != {"request", "target", "steps"}:
+        # A plan saved before conditions existed has none, and runs without.
+        if not isinstance(data, dict) or not PLAN_KEYS <= set(data) <= PLAN_KEYS | {"before", "after"}:
             raise ValueError("invalid routine")
         request, target, steps = data["request"], data["target"], data["steps"]
         if not _valid_goal(request, target) or not isinstance(steps, list) or not 1 <= len(steps) <= MAX_STEPS:
@@ -184,7 +195,25 @@ class Routine:
                 before and before.action == "type" and (before.role, before.label) == (step.role, step.label)
             ):
                 raise ValueError("a submit follows typing into the same field")
-        return cls(request, target, parsed)
+        return cls(request, target, parsed, Conditions.read(data))
+
+    def filled(self, text: str) -> Routine | None:
+        """This routine typing `text` instead of its own request's words, or
+        None: it types no words, or two different ones, or `text` is not
+        plain words by the same rules (`_word`). The request says so too, for
+        the planner that may have to finish it."""
+        spans = {(s.word, s.words) for s in self.steps if s.action == "type"}
+        words = text.split()
+        if len(spans) != 1 or not words:
+            return None
+        (word, count), request = spans.pop(), self.request.split()
+        request[word - 1 : word - 1 + count] = words
+        steps = tuple(replace(s, words=len(words)) if s.action == "type" else s for s in self.steps)
+        try:
+            read = Routine.read(replace(self, request=" ".join(request), steps=steps).payload())
+        except ValueError:
+            return None
+        return replace(read, name=self.name, off=self.off)
 
 
 @dataclass
@@ -193,10 +222,14 @@ class Recording:
     target: str
     steps: list[Step] = field(default_factory=list)
     eligible: bool = True
+    # The table the first step was planned from: what the screen showed before.
+    start: ElementTable | None = None
 
-    def acknowledge(self, cmd: Command, hit: dict | None = None) -> None:
+    def acknowledge(self, cmd: Command, hit: dict | None = None, table: ElementTable | None = None) -> None:
         if not self.eligible or cmd.verb not in MUTATING:
             return
+        if not self.steps:
+            self.start = table
         if len(self.steps) >= MAX_STEPS or cmd.verb == "type" or "dictation_id" in cmd.args:
             self.eligible = False  # do not save a partial task or typing into unknown focus
             return
@@ -231,9 +264,30 @@ class Recording:
         else:
             self.steps.append(Step(action, el["role"], element_name(el), word, count if word else 1))
 
-    def candidate(self, status: str) -> Routine | None:
+    @property
+    def typed(self) -> str:
+        """The words of the request that the steps type, or ""."""
+        spans = [_word(self.request, s.word, s.words) for s in self.steps if s.action == "type"]
+        return spans[0] if spans else ""
+
+    def later(self) -> list[tuple[str, str]]:
+        """The controls that the steps after the first act on, up to where the planner takes over."""
+        known = list(takewhile(lambda s: s.action != "plan", self.steps))
+        return [(s.role, s.label) for s in known[1:]]
+
+    def replayable(self) -> bool:
+        return all(s.action != "plan" for s in self.steps)
+
+    def candidate(self, status: str, end: ElementTable | None = None) -> Routine | None:
+        """The routine a finished task offers. `end`: the table after its last
+        step, for a client that takes conditions."""
         if status != "done" or not self.eligible or not self.steps or not _valid_goal(self.request, self.target):
             return None
         if not all(_public_line(s.label, 200) for s in self.steps if s.role):
             return None
-        return Routine(self.request, self.target, tuple(self.steps))
+        conditions = Conditions()
+        if end is not None:
+            # A plan step ends the replay, and the planner's own outcome
+            # checks judge the end of such a task.
+            conditions = observe(self.start, end if self.replayable() else None, self.later(), self.typed)
+        return Routine(self.request, self.target, tuple(self.steps), conditions)

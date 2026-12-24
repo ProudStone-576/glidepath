@@ -15,6 +15,9 @@ use crate::protocol::{AxElement, DisplayInfo, Mode};
 pub const FIXTURE_JPEG: &[u8] = include_bytes!("../fixtures/frame.jpg");
 pub const FIXTURE_SIZE: [u32; 2] = [1280, 800];
 
+/// A window cell (`FakeCapture::foreground_window`) and what it becomes.
+pub type Switch = (Rc<RefCell<u64>>, u64);
+
 pub struct FakeCapture {
     pub display: DisplayInfo,
     pub windows: Vec<WindowInfo>,
@@ -25,8 +28,14 @@ pub struct FakeCapture {
     pub popups: Rc<RefCell<Vec<WindowInfo>>>,
     /// The app with keyboard focus, as the OS reports it.
     pub foreground: Rc<RefCell<Option<TargetBinding>>>,
+    /// Which of that app's windows it is.
+    pub foreground_window: Rc<RefCell<u64>>,
+    /// Its title.
+    pub foreground_title: Rc<RefCell<Option<String>>>,
     /// Image names by process id (`app_name`).
     pub names: Vec<(u32, String)>,
+    /// Appended to the fixture JPEG: another value is another picture.
+    pub drawn: Rc<RefCell<Vec<u8>>>,
 }
 
 impl FakeCapture {
@@ -44,7 +53,10 @@ impl FakeCapture {
             grabs: Rc::new(RefCell::new(0)),
             popups: Rc::new(RefCell::new(Vec::new())),
             foreground: Rc::new(RefCell::new(None)),
+            foreground_window: Rc::default(),
+            foreground_title: Rc::default(),
             names: Vec::new(),
+            drawn: Rc::default(),
         }
     }
 }
@@ -78,6 +90,12 @@ impl Capture for FakeCapture {
     fn foreground(&self) -> Option<TargetBinding> {
         *self.foreground.borrow()
     }
+    fn foreground_title(&self) -> Option<String> {
+        self.foreground_title.borrow().clone()
+    }
+    fn foreground_window(&self) -> u64 {
+        *self.foreground_window.borrow()
+    }
     fn app_name(&self, pid: u32) -> Option<String> {
         self.names.iter().find(|(p, _)| *p == pid).map(|(_, n)| n.clone())
     }
@@ -93,7 +111,7 @@ impl Capture for FakeCapture {
         // frames report the owner the test set.
         let owner = if plan.keep.is_some() { self.owner } else { None };
         Ok(Frame {
-            jpeg: FIXTURE_JPEG.to_vec(),
+            jpeg: [FIXTURE_JPEG, self.drawn.borrow().as_slice()].concat(),
             width: FIXTURE_SIZE[0],
             height: FIXTURE_SIZE[1],
             owner,
@@ -116,8 +134,14 @@ pub struct FakeAccessibility {
     pub focus: Rc<RefCell<Option<crate::backend::Focused>>>,
     /// How many times `focused` was read (a UI Automation call on Windows).
     pub focus_reads: Rc<RefCell<u32>>,
+    /// The window in front once `focused` was read: the user switched meanwhile.
+    pub switch_at_focus: Rc<RefCell<Option<Switch>>>,
     /// When set, `tree` fails with it (an app too slow to read whole).
     pub tree_error: Rc<RefCell<Option<String>>>,
+    /// What `reread` says of any control; None: this backend cannot.
+    pub one: Rc<RefCell<Option<AxNode>>>,
+    /// Where a field's text was read (`value_at`).
+    pub values_read: Rc<RefCell<Vec<(f64, f64)>>>,
 }
 
 impl Accessibility for FakeAccessibility {
@@ -127,6 +151,9 @@ impl Accessibility for FakeAccessibility {
             return Err(e);
         }
         Ok(self.tree.borrow().clone())
+    }
+    fn reread(&mut self, _: TargetBinding, _: &AxElement, _: [f64; 4], _: [u32; 2]) -> Option<AxNode> {
+        self.one.borrow().clone()
     }
     fn act(&mut self, _target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
         let name = element.title.clone().or(element.label.clone()).unwrap_or_default();
@@ -143,6 +170,9 @@ impl Accessibility for FakeAccessibility {
     }
     fn focused(&mut self) -> Option<crate::backend::Focused> {
         *self.focus_reads.borrow_mut() += 1;
+        if let Some((front, window)) = self.switch_at_focus.borrow_mut().take() {
+            *front.borrow_mut() = window;
+        }
         self.focus.borrow().clone()
     }
     fn begin_tree(&mut self, tag: u32, target: TargetBinding, _region: [f64; 4], _frame: [u32; 2]) -> bool {
@@ -189,6 +219,7 @@ impl Accessibility for FakeAccessibility {
                 role: n.role.clone(),
                 name: n.title.clone().unwrap_or_default(),
                 rect: r,
+                secure: n.secure,
             };
             out.push((n.owner.map_or(0, |o| o.pid), part));
             for c in n.children.iter().rev() {
@@ -207,6 +238,20 @@ impl Accessibility for FakeAccessibility {
         let (pid, _) = out.last()?.clone();
         Some((pid, out.into_iter().rev().map(|(_, p)| p).collect()))
     }
+    fn value_at(&mut self, app: u32, x: f64, y: f64) -> Option<String> {
+        fn field(n: &AxNode, r: [f64; 4]) -> Option<&AxNode> {
+            let same = n.role == "field" && (0..4).all(|i| n.rect[i] as f64 == r[i]);
+            if n.secure || same {
+                return (!n.secure).then_some(n);
+            }
+            n.children.iter().find_map(|c| field(c, r))
+        }
+        let (pid, chain) = self.hit_chain(x, y)?;
+        self.values_read.borrow_mut().push((x, y));
+        let part = chain.first().filter(|p| pid == app && !p.secure)?;
+        let tree = self.tree.borrow();
+        tree.iter().find_map(|n| field(n, part.rect))?.value.clone()
+    }
 }
 
 /// Records what would be posted and what the agent would hold. `fail_after`
@@ -219,6 +264,13 @@ pub struct FakeInput {
     /// Every release, with what it let go of.
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
     pub fail_after: Rc<RefCell<Option<usize>>>,
+    /// Where the pointer was brought first, with how many events were posted
+    /// by then; and the reason the next trip is cut short.
+    pub approached: Rc<RefCell<Vec<(f64, f64, usize)>>>,
+    /// Each new click held apart from the last one, and how much was posted before.
+    pub apart: Rc<RefCell<Vec<(f64, f64, usize)>>>,
+    pub apart_error: Rc<RefCell<Option<String>>>,
+    pub approach_error: Rc<RefCell<Option<String>>>,
 }
 
 impl Input for FakeInput {
@@ -249,6 +301,16 @@ impl Input for FakeInput {
         } else {
             "hid-events"
         })
+    }
+    fn approach(&mut self, x: f64, y: f64, _target: Option<TargetBinding>) -> Result<(), String> {
+        let posted = self.posted.borrow().len();
+        self.approached.borrow_mut().push((x, y, posted));
+        self.approach_error.borrow_mut().take().map_or(Ok(()), Err)
+    }
+    fn apart(&mut self, x: f64, y: f64) -> Result<(), String> {
+        let posted = self.posted.borrow().len();
+        self.apart.borrow_mut().push((x, y, posted));
+        self.apart_error.borrow_mut().take().map_or(Ok(()), Err)
     }
     /// Opens at once and is ready, except an app whose name starts with
     /// "slow" (started, never ready within the limit).
@@ -298,6 +360,7 @@ impl ProcessProbe for FakeProbe {
 pub struct FakeHandles {
     pub grabs: Rc<RefCell<u32>>,
     pub popups: Rc<RefCell<Vec<WindowInfo>>>,
+    pub drawn: Rc<RefCell<Vec<u8>>>,
     pub tree: Rc<RefCell<Vec<AxNode>>>,
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub ax_reads: Rc<RefCell<Vec<TargetBinding>>>,
@@ -306,12 +369,23 @@ pub struct FakeHandles {
     pub ax_finished: Rc<RefCell<Vec<u32>>>,
     pub focus: Rc<RefCell<Option<crate::backend::Focused>>>,
     pub focus_reads: Rc<RefCell<u32>>,
+    pub switch_at_focus: Rc<RefCell<Option<Switch>>>,
     pub tree_error: Rc<RefCell<Option<String>>>,
+    pub one: Rc<RefCell<Option<AxNode>>>,
+    pub values_read: Rc<RefCell<Vec<(f64, f64)>>>,
     pub foreground: Rc<RefCell<Option<TargetBinding>>>,
+    /// Which of that app's windows it is.
+    pub foreground_window: Rc<RefCell<u64>>,
+    pub foreground_title: Rc<RefCell<Option<String>>>,
     pub posted: Rc<RefCell<Vec<(Mode, PlannedEvent)>>>,
     pub held: Rc<RefCell<Held>>,
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
     pub fail_after: Rc<RefCell<Option<usize>>>,
+    pub approached: Rc<RefCell<Vec<(f64, f64, usize)>>>,
+    /// Each new click held apart from the last one, and how much was posted before.
+    pub apart: Rc<RefCell<Vec<(f64, f64, usize)>>>,
+    pub apart_error: Rc<RefCell<Option<String>>>,
+    pub approach_error: Rc<RefCell<Option<String>>>,
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
 }
 
@@ -334,6 +408,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
     let handles = FakeHandles {
         grabs: capture.grabs.clone(),
         popups: capture.popups.clone(),
+        drawn: capture.drawn.clone(),
         tree: ax.tree.clone(),
         acted: ax.acted.clone(),
         ax_reads: ax.reads.clone(),
@@ -342,12 +417,21 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         ax_finished: ax.finished.clone(),
         focus: ax.focus.clone(),
         focus_reads: ax.focus_reads.clone(),
+        switch_at_focus: ax.switch_at_focus.clone(),
         tree_error: ax.tree_error.clone(),
+        one: ax.one.clone(),
+        values_read: ax.values_read.clone(),
         foreground: capture.foreground.clone(),
+        foreground_window: capture.foreground_window.clone(),
+        foreground_title: capture.foreground_title.clone(),
         posted: input.posted.clone(),
         held: input.held.clone(),
         released: input.released.clone(),
         fail_after: input.fail_after.clone(),
+        approached: input.approached.clone(),
+        apart: input.apart.clone(),
+        apart_error: input.apart_error.clone(),
+        approach_error: input.approach_error.clone(),
         alive: probe.alive.clone(),
     };
     (

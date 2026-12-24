@@ -44,6 +44,24 @@ def diff_score(a: Image.Image | None, b: Image.Image) -> float:
     return float(ImageStat.Stat(ImageChops.difference(a, b)).mean[0])
 
 
+CARET_PX = 48  # pixels a blinking caret may change
+
+
+def same_picture(a: bytes, b: bytes, box: tuple[int, int, int, int]) -> bool:
+    """Two JPEG frames look the same inside `box`, up to a blinking caret.
+    False when they cannot be compared."""
+    if a == b:
+        return True
+    try:
+        with Image.open(io.BytesIO(a)) as x, Image.open(io.BytesIO(b)) as y:
+            if x.size != y.size:
+                return False
+            diff = ImageChops.difference(x.convert("L"), y.convert("L")).crop(box)
+    except (OSError, ValueError):
+        return False
+    return sum(diff.histogram()[41:]) <= CARET_PX
+
+
 class ChangeGate:
     """Keep a frame when it differs enough from the last kept frame, or when
     `heartbeat_s` has passed so the model never works from a stale view."""

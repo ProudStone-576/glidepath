@@ -8,9 +8,13 @@ must not cover a Return in a chat app (the WhatsApp incident, 18 Dec 2026)."""
 import asyncio
 import json
 
+import pytest
+
 from brain_host import as_brain_host
 from test_background_recovery import planner
-from test_server import ack, client, send
+from test_server import ack, client, frame, send
+
+from glidepath.providers.fake import FakeProvider
 
 
 def run(monkeypatch, tasks, front="Notepad"):
@@ -128,10 +132,97 @@ def test_another_window_in_front_drops_the_yes(monkeypatch):
 
 
 def test_approved_lines_carry_the_window_they_were_approved_in(monkeypatch):
-    _, sent = run_windows(monkeypatch, [["press left"], ["press enter", 'done "ok"']], ["w1"])
+    _, sent = run_windows(
+        monkeypatch, [["press left", "press left", "press tab"], ["press left", "press enter", 'done "ok"']], ["w1"]
+    )
     by_line = {c["line"]: c for c in sent}
-    assert "expect" not in by_line["press left"]  # nothing was approved
+    assert by_line["press tab"]["expect"] == {"front": "w1"}  # a caret key before it changes no window
     assert by_line["press enter"]["expect"] == {"front": "w1"}
+
+
+def test_text_right_after_an_open_goes_only_to_the_window_it_brought_up(monkeypatch):
+    lines = ["press ctrl+end", "press return", 'type "milk"', "press ctrl+s", "press left"]
+    turns = [['open "Notepad"', *lines, 'done "ok"']]
+    as_brain_host(monkeypatch, "windows")
+    planner(monkeypatch, turns, [])
+
+    async def go():
+        sent = {}
+        async with client("drive", platform="windows", drive_consent=True) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "client.state", held=[], pointer={"x": 0, "y": 0}, front="desk")
+            await send(ws, "input.text.append", text="put milk on the list")
+            async with asyncio.timeout(10):
+                while len(sent) < 6:
+                    event = json.loads(await ws.recv())
+                    if event["type"] == "confirm.request":
+                        await send(ws, "confirm.reply", confirm_id=event["data"]["confirm_id"], approved=True)
+                    if event["type"] == "computer.commands":
+                        for c in event["data"]["cmds"]:
+                            sent[c["line"]] = c.get("expect", {}).get("front")
+                            seen = dict(opened_app="Notepad", ready=True, front="note")
+                            row = dict(cmd_id=c["cmd_id"], at=1, ok=True, error="", observed=seen)
+                            await send(ws, "computer.command.results", results=[row])
+        return sent
+
+    sent = asyncio.run(go())
+    assert sent['open "Notepad"'] is None
+    assert {sent[x] for x in lines[:4]} == {"note"}, sent
+    assert sent["press left"] is None  # ctrl+s may have opened a box
+
+
+@pytest.mark.parametrize("line", ["press left", "press enter"])  # without and with a question to the user
+def test_the_first_line_goes_only_to_the_window_the_planner_was_shown(monkeypatch, line):
+    """Another window comes up while the model is answering. Its answer is about the old one."""
+    as_brain_host(monkeypatch, "windows")
+    prompts, sent, holding = [], [], asyncio.Event()
+
+    class Slow(FakeProvider):
+        async def stream(self, messages, *a, **kw):
+            if messages[0].content.startswith("You plan how to check"):
+                return
+            prompts.append(messages[-1].content)
+            if len(prompts) > 1:
+                yield 'say "Which window do you mean?"\n'
+                return
+            holding.set()
+            await asyncio.sleep(0.4)
+            yield line + "\n"
+            yield 'type "secret"\n'
+
+    monkeypatch.setattr("glidepath.server.session.get_provider", lambda *_: Slow())
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")  # a task's start checks that one is set
+    state = dict(held=[], pointer={"x": 0, "y": 0})
+
+    async def go():
+        async with client("drive", platform="windows", drive_consent=True) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "client.state", **state, front="w1")
+            await send(ws, "input.text.append", text="fill the form")
+            await asyncio.wait_for(holding.wait(), 5)
+            await asyncio.sleep(0.2)
+            await send(ws, "client.state", **state, front="w2")
+            async with asyncio.timeout(10):
+                while len(prompts) < 2:
+                    event = json.loads(await ws.recv())
+                    kind, data = event["type"], event["data"]
+                    if kind == "computer.commands":
+                        for c in data["cmds"]:
+                            sent.append(c)
+                            # As the client does: nothing is posted into a window that was not expected.
+                            late = c.get("expect", {}).get("front") not in (None, "w2")
+                            error = "context_changed: another window is in front" if late else ""
+                            row = dict(cmd_id=c["cmd_id"], at=1, ok=not late, error=error)
+                            await send(ws, "computer.command.results", results=[row])
+                            await ws.send(frame(seq=30 + len(sent)))
+                    elif kind == "confirm.request":
+                        await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=True)
+
+    asyncio.run(go())
+    assert [c["line"] for c in sent] == [line], sent
+    assert sent[0]["expect"]["front"] == "w1"
+    if line == "press left":
+        assert "another window came to the front" in prompts[1]
 
 
 def test_a_commit_asks_every_time_in_the_same_window(monkeypatch):
@@ -140,3 +231,116 @@ def test_a_commit_asks_every_time_in_the_same_window(monkeypatch):
     commits = [a for a in asked if "submits content" in a]
     assert len(commits) == 2, asked
     assert '"hi"' in commits[0] and '"yo"' in commits[1]
+
+
+CAME_UP = "It came to the front while I was working in another one"
+CUT_SHORT = "off_target_window: another window came to the front while typing"
+
+
+def switched(monkeypatch, turns, back_after=None, error=CUT_SHORT, asked=None, yes=True):
+    """The user brings up another window (w2) while the first line is typed;
+    the client cuts it short. `back_after`: the first window is in front again
+    once the planner was asked for that turn. A click or `open` brings w1
+    back. `asked` gets the questions about w2, each answered with `yes`. Returns
+    (lines sent, prompts)."""
+    as_brain_host(monkeypatch, "windows")
+    prompts, sent = [], []
+    at = {"front": "w1"}
+
+    class Planner(FakeProvider):
+        async def stream(self, messages, *a, **kw):
+            text = messages[-1].content
+            if text.startswith("You plan how to check"):
+                yield "{}"
+                return
+            prompts.append(text)
+            if len(prompts) == back_after:
+                at["front"] = "w1"
+                await at["tell"]()
+                await asyncio.sleep(0.05)
+            for line in turns[min(len(prompts), len(turns)) - 1]:
+                yield line + "\n"
+
+    monkeypatch.setattr("glidepath.server.session.get_provider", lambda *_: Planner())
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+
+    async def go():
+        async with client("drive", platform="windows", drive_consent=True) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+
+            async def tell():
+                await send(ws, "client.state", held=[], pointer={"x": 0, "y": 0}, front=at["front"])
+
+            at["tell"] = tell
+            await tell()
+            await asyncio.sleep(0.2)
+            await send(ws, "input.text.append", text="add the line to heron")
+            async with asyncio.timeout(15):
+                while True:
+                    event = json.loads(await ws.recv())
+                    kind, data = event["type"], event["data"]
+                    if kind == "computer.commands":
+                        for c in data["cmds"]:
+                            failed = "" if sent else error
+                            if not sent:
+                                at["front"] = "w2"
+                            elif c["line"].split()[0] in ("click", "open"):
+                                at["front"] = "w1"
+                            sent.append(c["line"])
+                            row = dict(cmd_id=c["cmd_id"], at=1, ok=not failed, error=failed)
+                            await send(ws, "computer.command.results", results=[row])
+                            await tell()
+                            await ws.send(frame(seq=30 + len(sent), color="black" if len(sent) % 2 else "white"))
+                    elif kind == "confirm.request":
+                        came_up = CAME_UP in data["summary"]
+                        if came_up and asked is not None:
+                            asked.append(data["summary"])
+                        await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=yes or not came_up)
+                    elif kind == "task.updated" and data.get("state") in ("done", "failed", "stopped", "cancelled"):
+                        return
+
+    asyncio.run(go())
+    return sent, prompts
+
+
+LINE = 'type "the blue bicycle"'
+
+
+def test_text_does_not_follow_the_user_into_the_window_they_switched_to(monkeypatch):
+    # Measured on Windows (benchmarks/eval, switched-away, qwen3-vl:4b): the
+    # model sent the same line again, planned on a picture of the user's other
+    # note, and it was written there.
+    turns = [[LINE], [LINE, "press ctrl+s"], ["click 20 20", LINE], ['say "added"']]
+    sent, prompts = switched(monkeypatch, turns)
+    assert sent[:3] == [LINE, "click 20 20", LINE] and "press ctrl+s" not in sent
+    assert f"{LINE} did not run: the window in front is not one you brought there" in prompts[2]
+    assert 'open "its name or title"' in prompts[2]
+
+
+@pytest.mark.parametrize("error", [CUT_SHORT, "context_changed: the focused element changed"])
+@pytest.mark.parametrize("yes", [True, False])
+def test_the_user_is_asked_before_it_acts_in_the_window_they_brought_up(monkeypatch, error, yes):
+    # Measured on Windows (benchmarks/eval, switched-away, qwen3-vl:4b): told
+    # that another window was in front, the model pressed #5 there and typed.
+    turns = [[LINE], ["click 20 20", LINE], ["click 20 20"], ['say "added"']]
+    asked = []
+    sent, _ = switched(monkeypatch, turns, error=error, asked=asked, yes=yes)
+    assert len(asked) == 1  # once: a yes gives it that window
+    assert sent == ([LINE, "click 20 20", LINE, "click 20 20", 'say "added"'] if yes else [LINE])
+
+
+def test_a_focus_that_moved_within_its_own_window_asks_nothing(monkeypatch):
+    asked = []
+    turns = [[LINE], ["click 20 20", LINE], ['say "added"']]
+    error = "context_changed: the focused element changed"
+    sent, prompts = switched(monkeypatch, turns, back_after=2, error=error, asked=asked)
+    assert asked == [] and sent == [LINE, "click 20 20", LINE, 'say "added"']
+    # Measured with qwen3-vl:8b: it was told that another window had come up and
+    # that the user had interrupted. Neither had happened.
+    assert "the focus had moved to something else" in prompts[1]
+    assert "another window came" not in prompts[1] and "The user interrupted" not in prompts[1]
+
+
+def test_typing_goes_on_when_its_own_window_is_back(monkeypatch):
+    sent, _ = switched(monkeypatch, [[LINE], [LINE], ['say "added"']], back_after=2)
+    assert sent[:2] == [LINE, LINE]

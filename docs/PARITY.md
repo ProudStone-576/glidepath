@@ -29,8 +29,8 @@ it, with the gap named), **Missing**.
 | Window and process identity (pid + creation time, Store app frames) | `clients/windows/src/winlist.rs` | Same file | n/a (macOS only) |
 | Open an app, Store app, folder or link in the browser in front | `win/launch.rs`, e2e `store_apps_open_by_their_start_menu_name`; 05d3607 | Upstream opens links in the default browser | Unknown |
 | `open` brings forward an open window when no app has that name | aba2591, e2e with fixture windows | **Not upstream** | Unknown |
-| Recorded routines replayed without a model | `tasks/routines.py`, `server/routines.py`; offered only after a verified `done` (84ba6a9) | Routines without the verified-only rule | Unknown |
-| Native realtime voice (Gemini Live, OpenAI Realtime) | `live/`, `providers/gemini_live.py`; **not verified on Windows** | Same plus a full-duplex Gemini option and `live/interactions.py` | Realtime voice (public demos) |
+| Recorded routines replayed without a model | `tasks/routines.py`, `server/routines.py`; offered only after a verified `done` (84ba6a9), or after the user showed the steps and saw them (`tasks/demonstrations.py`, `clients/core/src/demo.rs`) | Routines without the verified-only rule | Unknown |
+| Native realtime voice (Gemini Live, OpenAI Realtime) | `live/`, chosen in the Windows app since 23 Dec; tested with a fake provider, **not verified with a real one on Windows** | Same plus a full-duplex Gemini option and `live/interactions.py` | Realtime voice (public demos) |
 | Local speech (Windows Speech, local Whisper) | `audio/local_speech.py`, desktop `LocalVoice.cs` (uncommitted) | Whisper local; Parakeet and Canary on Mac | Unknown |
 | MCP server | `mcp/`; verified with Claude Desktop 17 Dec | Same | n/a |
 | Six-clock timing logs, offline speed benchmark | `clock.py`, `telemetry.py`, `scripts/bench_speed.py`, BENCHMARKS.md | Same | Unknown |
@@ -44,10 +44,10 @@ it, with the gap named), **Missing**.
 | Desktop state | Rust enumerates top-level windows with z-order, visibility, cloaking, minimized state and process identity (`winlist.rs`); `client.state` reports held keys, pointer, focus role and title, and a salted token of the front process | The brain never sees the window list. In a whole-screen session `frontmost_app` was always `None` until the user approved naming the front app (20 Dec 2026): it is now the front app's image name (`privacy::frontmost_for_wire`); there is no revision number on what the brain believes; windows are polled, not followed with WinEvent hooks | Code read; the 19 Dec Relay failures were all window context (WINDOWS-BENCHMARKS.md) |
 | Deterministic command engine | open, folders, scroll (lines, pages, repeat), next and previous tab, zoom, find, back, forward, reload, new tab, undo, press, click, type, short sequences | Copy, paste, cut, select all, close tab, switch to tab N, media play and pause, volume, mute, minimize and maximize, switch to a named open window, a general "do that again" for safe actions. Browser-only shortcuts never match in a Windows whole-screen session because the front app is unknown (above) | `instant.py` grammar; `tests/test_instant*.py` |
 | Recovery | Failed instant step → planner; slow element read retried; `open_not_found` and other unposted refusals send the planner back up to twice; reopen guarded; stale element tables refused on the client | No named recovery for a covered window, a wrong browser, an unexpected dialog or a changed layout; recovery is whatever the planner does next | `server/dispatch.py` `RECOVERY_HINTS`, `tests/test_background_recovery.py`, `tests/test_reopen.py` |
-| Procedural memory | Element-semantic steps (role + label), one parameter (a word from the request typed into a search field), replay through the gate, handoff to the planner on a mismatch, verified-only offers | Typed parameters beyond one search word, preconditions beyond "the element exists once", postconditions, reliability counts, quarantine, version history, matching beyond `run <name>`. The Windows app does not store routines at all (no `routines` capability in the C# app or Rust client) | `tasks/routines.py`, `server/routines.py`, `grep -ri routine clients/windows` |
+| Procedural memory | Element-semantic steps (role + label), one kind of parameter (one to six words from the request typed into a search field), replay through the gate, handoff to the planner on a mismatch. Named controls as conditions before the first and after the last step. Learned from a verified run or from the user's own clicks. The Windows app stores versions and counts, and switches a routine off after two misfits in a row. Tested offline only: fake windows, the real brain over a loopback socket, a type check for Windows | Typed parameters beyond search words, matching beyond `run <name>` and `run <name> with <words>` (typed, spoken, or by a realtime model), conditions between steps, a replay or a demonstration measured on a real Windows desktop | `tasks/routines.py`, `tasks/conditions.py`, `server/routines.py`, `clients/core/src/demo.rs`, `clients/windows/desktop/Settings.cs`, `tests/test_routine_learning.py`, `clients/core/tests/demo.rs` |
 | Performance reporting | Per-action six clocks in JSONL, per-run summaries for the Windows bench (`benchmarks/sim/summarize_runs.py`), p50/p95 for the offline speed bench | One report over all local traces with p50/p90/p95 per stage, tokens, cost, model calls per verified task, local share, routine reuse, recovery and intervention rates | `telemetry.py`, `scripts/bench_report.py` |
-| Visual overlay | Companion window in the uncommitted desktop redesign (`Companion.cs`) | Ink, highlights and pointer flight exist on macOS only | ROADMAP gap matrix |
-| Live voice on Windows | Providers and agent exist and are tested | No Live control in the Windows app; never measured on Windows | ROADMAP gap matrix |
+| Visual overlay | Since 23 Dec: pointer flight, shapes, ink, numbered steps, labels and answer cards (`clients/core/src/draw.rs`, `Drawings.cs`) | Icons; closing a drawing with a click (the layer is click-through, Esc clears it) | App self-tests `--settings-test` and `--smoke` |
+| Live voice on Windows | Providers, agent and, since 23 Dec, the control in the Windows app | Never measured on Windows with a real provider | ROADMAP gap matrix |
 
 ## Missing
 
@@ -62,6 +62,26 @@ it, with the gap named), **Missing**.
 | A run whose every line is refused stops early | Upstream 2a563a4 (#1226) stops after three such turns; Glidepath still spends its turn budget |
 | Consent screen before the first frame in the headless clients | Upstream `clients/core/src/consent.rs`; Glidepath's desktop app asks in C#, the headless Rust client prints a disclosure |
 | Shell obfuscation in the Windows deny check | Upstream 7b05b12 (#607, #460); not ported |
+
+## OpenAI's Skydive announcement, feature by feature
+
+Added 23 December 2026 from https://openai.com/index/meet-skydive/ (14 Dec
+2026, updated 18 Dec). It compares what each product says it does, not how
+well: Glidepath has not been measured against Skydive, and no number of
+OpenAI's is claimed or matched here.
+
+| Skydive, as announced | Glidepath on Windows | Status |
+|---|---|---|
+| Turns speech or text into actions on the computer | Voice or typing, in Take over, One app, Teach me and Preview | Exists |
+| Watches the screen live | Frames when something changes; the realtime model gets them while you talk | Exists |
+| Starts the first step while you are still talking | The realtime model may act before you finish. Phrase by phrase, opening an app and “stop” begin in the pause; everything else waits for the whole phrase, so that half a sentence never sends or deletes ([SPEECH.md](SPEECH.md)) | Partial: not measured with a real provider on Windows |
+| Switch between voice and text in one session | Type while it listens | Exists |
+| Drawings, annotations and text over the apps | Shapes, ink, steps, labels, answer cards | Exists |
+| Text and background colours change by asking | Also text size, and also without the AI | Exists |
+| Adjustable cursor speed | Instant, fast, normal, slow; by asking or in Settings | Exists |
+| Stop with a button, Esc twice or the start shortcut | Button, tray, Esc twice, the shortcut (Ctrl + Space), saying or typing “stop” | Exists |
+| Moving the mouse gives control back | Mouse or keyboard stops what it is doing; hands-free it goes on listening | Exists |
+| Pauses before sending messages and deleting for good | By consequence, bound to the window and focus it was asked for | Exists |
 
 ## Architectural differences
 
@@ -80,7 +100,7 @@ it, with the gap named), **Missing**.
   gives it a window list. Glidepath's client additionally hashes the front
   process into a token for approvals.
 - **Routines.** Same data model in both; Glidepath only offers one after a
-  verified outcome.
+  verified outcome, or after the user showed the steps on purpose.
 
 ## Performance bottlenecks (measured)
 
@@ -111,8 +131,9 @@ it).
    `client.state`, frames and element tables; the front app's identity
    from the client in whole-screen sessions; window reuse before launch;
    stale-observation rejection.
-4. **Routine reliability** (Phase 4): counts, quarantine, preconditions,
-   postconditions, history; typed parameters.
+4. **Routine reliability** (Phase 4): counts, switching off, preconditions,
+   postconditions and the previous version are built and tested offline.
+   Typed parameters are open.
 5. **Provider resilience** (Phase 5): 429 and `Retry-After`, backoff,
    health, budgets, token and cost accounting; routing only after a
    smaller model is measured on the same tasks.

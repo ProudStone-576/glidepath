@@ -36,12 +36,24 @@ from ..safety.acting import AgentActing, LockUnavailable
 from ..safety import egress
 from ..safety.consequence import PendingContent
 from ..safety.gate import TypedLine
-from ..tasks import TaskStore
+from ..safety.scope import MEANWHILE, ON_ASKING, answers
+from ..tasks import TaskStore, demonstrations
 from ..tasks.routines import Recording
 from ..elements import ElementStore
 from ..types import Frame
-from .dispatch import FAILED_STOP, DryRunOnly, NotATextField, MissingKey, SessionBrain, WireGate, WireSink, scripted
+from .dispatch import (
+    FAILED_STOP,
+    DryRunOnly,
+    MissingKey,
+    NotATextField,
+    SessionBrain,
+    WireGate,
+    WireSink,
+    reported_held_state,
+    scripted,
+)
 from . import routines
+from .routines import RoutineRefused
 from .. import receipt
 
 HEADER = struct.Struct(">BdI")
@@ -53,6 +65,7 @@ GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 WARM_VENDORS = {"chatgpt", "codex"}
 TASK_HISTORY = 6  # earlier requests and how they ended, for follow-ups ("that game", "under that")
 HISTORY_TTL_S = 30 * 60  # an earlier task is context for half an hour
+ANSWER_WITHIN_S = 10 * 60  # what is said later answers no question a task ended with
 MAX_MEMORY_CHARS = 2000
 
 
@@ -166,12 +179,18 @@ def log(line: str) -> None:
     print(line, file=sys.stderr, flush=True)
 
 
+# Said, not claimed: a model that did nothing and says it did is not believed.
+ANSWERED = "Answered. Nothing on the screen was changed."
+
+
 def failure_message(result) -> str:
     """What the user sees when a planned task ends without `done`: the
     status in plain words, plus the error when there is one (keys scrubbed,
     one line). "without verification" is kept for a model that said done
     without the screen showing it."""
     reason = " ".join(redact(result.error or "").split())
+    if getattr(result, "answered", False) is True:
+        return ANSWERED
     if result.status == "error":
         model = getattr(result, "failed_model", "")
         if model:
@@ -217,12 +236,36 @@ def failure_note(result, message: str) -> str:
     model's claim, marked as unverified so it never reads as a success."""
     if result.status == "unverified" and result.summary:
         claim = " ".join(redact(result.summary).split())
-        return f"Not verified: {claim}"[:300]
+        kind = "Answered" if getattr(result, "answered", False) is True else "Not verified"
+        return f"{kind}: {claim}"[:300]
     return message
 
 
 # Longest push to talk transcribed (24 kHz PCM16 in the buffer); also DeepSeek's cap.
 MAX_TALK_S = 120
+
+
+PHRASES_WAITING = 3  # hands-free: spoken phrases worked out at once; a further one is asked for again
+CHANGES_KEPT = 3  # how many changes of mind in a row the planner is told about
+
+
+def changed_request(said, text: str) -> str:
+    """One line with the requests a new one interrupted: on its own, "no, call
+    it Beta" cannot be planned, nor checked when it is done."""
+    if not said:
+        return text
+    earlier = "; then: ".join(" ".join(q.split()) for q, _ in said)
+    return f"{earlier}{MEANWHILE}{' '.join(text.split())}"
+
+
+def changed_hint(said) -> str:
+    rows = [f"- {json.dumps(q, ensure_ascii=False)}: {'; '.join(ran[-6:]) or 'nothing'}" for q, ran in said]
+    return (
+        "The user changed the request while you were working, and you were stopped. Their last words count: where "
+        "they correct or add to the earlier request, do it as changed and put right what was already done the old "
+        "way; where they ask for something else, do only that. What had run of each earlier request:\n"
+        + "\n".join(rows)
+    )
 
 
 class Session:
@@ -259,11 +302,15 @@ class Session:
         self.stopped = set()
         self.state = {}
         self.state_t = 0.0  # monotonic time of the last client.state
+        self.fronts = deque(maxlen=16)  # (monotonic time, token) each time another window came to the front
         # When and after which command a line last moved keyboard focus
         # (SessionBrain); a focus report older than that does not count.
         self.focus_moved_t = 0.0
         self.focus_moved_serial = 0
         self.held = set()
+        self.reader = None  # the task that reads the client's messages (receive)
+        self.deaf = False  # stopping inside `reader`: the client's answers wait until it is over
+        self.mouse_let_go = False  # the client let go of the button the agent held (computer.input.nack)
         # Text typed since the last Return, for the whole session: every task,
         # MCP act and Live act gets a fresh gate, and a command typed in one
         # and run by a Return in the next is still checked (gate.TypedLine).
@@ -275,11 +322,19 @@ class Session:
         self.status = "Listening"
         self.fresh_after = None
         self.capture = None
-        self.transcription = None
+        # Recordings being transcribed, oldest first (hands-free: a phrase may
+        # end while the one before it is still worked out).
+        self.phrases: list[asyncio.Task] = []
         # Transcribes push to talk in the pause before the keys are released
         # (audio/early.py); one per recording, handed to listen() at the end.
         # It only transcribes: nothing is planned or run before the release.
         self.early = None
+        # Hands-free (capability voice.handsfree) there is no release, only
+        # the silence the client waits for: what the recording has already
+        # begun by then (act_early), the text of an "open" or a stop.
+        self.opened_early = None
+        self.stopped_early = False
+        self.acting_early = None
         self.warming = None  # the chosen provider getting ready (warm_provider)
         self.display = 0
         self.live = None
@@ -332,7 +387,10 @@ class Session:
         # here; it reaches only the planner prompt.
         self.memory = ""
         self.user_tasks = set()  # task ids the user started in the app (origin "user")
+        self.asked_about = None  # (request, question, when) of a last task that ended with a question
+        self.said_so_far = []  # the requests the running task changed (`ask`): (request, lines that ran)
         self.routines = {}  # supplied by this client only, never read from another session
+        self.replay = None  # a Future of how the newest replay ended (routines.Replay); never set for one cut off
         self._receipts: dict = {}  # task id -> proof of done, sent with its final update
         self.displays = {}  # display id -> session.create display info (origin, size in points)
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
@@ -451,6 +509,7 @@ class Session:
             # "your voice stays on this Mac" only when its brain reports this.
             voice_local=voice_stays_local(self.cfg),
             **({"routines": True} if "routines" in self.capabilities else {}),
+            **({"routines_learn": True} if self.learns else {}),
         )
         await self.emit("computer.label.updated", label=self.status)
         if self.warming is None and split_spec(self.cfg.provider)[0] in WARM_VENDORS:
@@ -559,12 +618,55 @@ class Session:
             try:
                 if not early_enabled(self.cfg):
                     return
-                self.early = EarlyTranscriber(make_stt(self.cfg.stt, self.cfg), 24000)
+                early = EarlyTranscriber(make_stt(self.cfg.stt, self.cfg), 24000)
+                if "voice.handsfree" in self.capabilities:
+                    early.on_start = lambda: self._begin_early(early)
+                self.early = early
             except Exception:
                 return  # a bad setting or STT: transcribe at release as before
         self.early.feed(payload, self.audio)
 
-    async def listen(self, pcm, early=None):
+    def _begin_early(self, early):
+        self.acting_early = asyncio.create_task(self.act_early(early))
+
+    async def act_early(self, early):
+        """Hands-free: what can begin while the client still waits for silence
+        to end the request: "stop" while something runs, and opening an app or
+        folder by name. Opening is safe to begin on half a sentence: it changes nothing
+        the user has, and "open Notepad" said again as part of a longer
+        request only brings the same window forward. Everything else, links
+        included, waits for the whole request (listen)."""
+        text = clean_transcript(await early.peek() or "")
+        if not text or early is not self.early or self.live is not None or self.guard_tripped():
+            return
+        began = None
+        if is_stop(text):
+            if not self.turn_busy():
+                return
+            began = "stop"
+            await self.stop()  # drops the recording too: "stop" is dealt with
+            self.stopped_early = True
+        elif not self.turn_busy() and not self.unheard() and instant.opens_app(text):
+            began = "open"
+            self.opened_early = text
+            try:
+                await self.start(text, user=True)
+            except Exception as exc:  # said again at the end of the recording, with its reason
+                self.opened_early = None
+                log(f"early open: {type(exc).__name__}: {exc}")
+                return
+        if began and self.telemetry:
+            self.telemetry.event("acted_early", what=began)
+
+    def unheard(self) -> list[asyncio.Task]:
+        """The recordings whose words are not dealt with yet."""
+        self.phrases = [p for p in self.phrases if not p.done()]
+        return self.phrases
+
+    async def listen(self, pcm, early=None, before=(), pointer=None):
+        """before: recordings that ended earlier and are still being worked
+        out. What they ask for comes first; only "stop" does not wait."""
+        ended = self.clock.now()
         try:
             failure = None
             text = None
@@ -580,6 +682,9 @@ class Session:
             # Speech-to-text writes noise as tags ("[BLANK_AUDIO]", "(coughing)"):
             # those are not a request, so nothing is planned for them.
             text = clean_transcript(text)
+            if self.telemetry:  # how long and how much, never the words
+                ms = round((self.clock.now() - ended) * 1000, 1)
+                self.telemetry.event("heard", ms=ms, words=len(text.split()))
             if not text:
                 await self.emit("error", code="audio", message="No speech heard")
                 return
@@ -590,6 +695,8 @@ class Session:
                 failure = "Heard stop. Could not stop the task."
                 await self.stop()
                 return
+            if before:
+                await asyncio.wait(before)
             if (mark := cut_off(text)) is not None:
                 # It ends mid-thought: acting on half a request could send,
                 # type or open the wrong thing, so nothing starts.
@@ -603,8 +710,24 @@ class Session:
                     "Say all of it again, or type it.",
                 )
                 return
+            opened, self.opened_early = self.opened_early, None
+            if opened is not None:
+                if opened == text:
+                    return  # it runs already
+                # They went on ("open Notepad" ... "and type hello"): the whole
+                # request follows what it began with.
+                if self.job is not None:
+                    await asyncio.wait({self.job})
             if not self.guard_tripped():
-                await self.start(text, user=True)  # spoken by the user
+                self.request_pointer = pointer
+                if not routines.match(self.routines, text) and (near := routines.sounds_like(self.routines, text)):
+                    raise RoutineRefused(
+                        f"That sounded like your routine “{near.name}”, but “{text}” is what was understood, so "
+                        f"nothing was started. Say “run {near.name}” again, or type it."
+                    )
+                await self.ask(text)  # spoken by the user
+        except RoutineRefused as exc:
+            await self.emit("error", code="routine", message=str(exc))
         except MissingSTTKey as exc:
             self.last_error = str(exc)
             await self.emit(
@@ -635,6 +758,7 @@ class Session:
             await self.emit("error", code="audio", message=failure or _transcription_error(self.cfg.stt, exc))
 
     async def receive(self, msg):
+        self.reader = asyncio.current_task()
         if isinstance(msg, bytes):
             self.media(msg)
             return
@@ -683,24 +807,40 @@ class Session:
                 # Both are ordinary at the talk keys, not protocol errors: a
                 # tap shorter than the mic's start-up sends no PCM, and a
                 # second utterance can end while the first is transcribing.
-                if self.transcription and not self.transcription.done():
+                # Hands-free it waits its turn: nobody watches for "try again"
+                # while they talk, and it may be a correction or "stop".
+                waiting = list(self.unheard())
+                if len(waiting) >= (PHRASES_WAITING if "voice.handsfree" in self.capabilities else 1):
                     self.drop_audio()  # never prepend it to the next utterance
                     await self.emit("error", code="audio_busy", message="Still transcribing, try again")
+                    return
+                stopped, self.stopped_early = self.stopped_early, False
+                if stopped and not heard_speech(bytes(self.audio), 24000):
+                    self.drop_audio()  # all they said was "stop"
                     return
                 if not self.audio:
                     await self.emit("error", code="audio_empty", message="No audio: hold the talk keys")
                     return
                 # Where a spoken "click" lands: the pointer when the talk keys
                 # were released (instant commands).
-                self.request_pointer = _point(d.get("pointer"))
                 early, self.early = self.early, None
-                self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early))
+                listening = self.listen(bytes(self.audio), early, waiting, _point(d.get("pointer")))
+                self.phrases.append(asyncio.create_task(listening))
                 self.audio.clear()
             case "input.text.append":
                 self.request_pointer = _point(d.get("pointer"))
                 replay = d.get("replay", False)
                 if not isinstance(replay, bool):
                     raise ValueError("invalid replay flag")
+                if (typed := d.get("live", False)) is not False:
+                    # Typed into the running Live conversation: its model
+                    # answers, with everything said so far in mind.
+                    if typed is not True or replay or d.get("routine_only"):
+                        raise ValueError("invalid live flag")
+                    if self.live is None:
+                        raise ValueError("Live is off")
+                    await self.live.typed(d["text"])
+                    return
                 required = d.get("routine_only", False)
                 if not isinstance(required, bool) or (
                     required and (replay or not routines.match(self.routines, d["text"], exact=True))
@@ -708,7 +848,10 @@ class Session:
                     raise ValueError("unknown routine")
                 # Typed by the user, unless it is a History replay: a replayed
                 # title may be model text, so it never becomes a user task.
-                await self.start(d["text"], user=not replay)
+                if replay:
+                    await self.start(d["text"], user=False)
+                else:
+                    await self.ask(d["text"])
             case "client.state":
                 held = d.get("held", [])
                 if not isinstance(held, list) or not all(isinstance(k, str) for k in held):
@@ -721,6 +864,9 @@ class Session:
                 if d.get("ax_focus"):
                     self.focus_reports = True  # this client reports focus (WireGate waits for it)
                 self.state_t = time.monotonic()
+                if not self.fronts or self.fronts[-1][1] != d.get("front"):
+                    self.fronts.append((self.state_t, d.get("front")))
+                self.elements.poke()  # a replay may be waiting for this focus
                 if "drive_consent" in d:
                     self.consent = self.drive_consent(d["drive_consent"])
                     if not self.consent and self.mode == "drive":
@@ -729,11 +875,16 @@ class Session:
             case "computer.command.results":
                 for r in d["results"]:
                     if r["cmd_id"] == getattr(self, "cmd_id", None):
+                        if isinstance(seen := r.get("observed"), dict) and isinstance(seen.get("front"), str):
+                            self.state["front"] = seen["front"]  # the window an `open` brought up
                         self.resolve(r["cmd_id"], r)
             case "confirm.reply":
                 if d["confirm_id"] != getattr(self, "cmd_id", None):
                     self.resolve(d["confirm_id"], d["approved"] is True)
             case "computer.input.nack":
+                released = d.get("released")
+                if isinstance(released, list) and any(str(k).startswith("mouse") for k in released):
+                    self.mouse_let_go = True
                 await self.stop()
                 if d.get("scope") == "escape":
                     await self.live_stop()  # Esc twice ends the live session too
@@ -746,6 +897,11 @@ class Session:
                     # The whole list is refused; the earlier one stays. Its own
                     # code, so the client keeps the session and says so.
                     await self.emit("error", code="routines_invalid", message=f"Saved routines not loaded: {exc}")
+            case "routine.demonstrated":
+                # Data for the user to review and save. It runs nothing.
+                if not self.learns:
+                    raise ValueError("demonstrations unavailable")
+                await self.emit("routine.review", **demonstrations.review(d, self.target_app))
             case "memory.set":
                 text = d.get("text")
                 if not isinstance(text, str) or len(text) > MAX_MEMORY_CHARS:
@@ -859,6 +1015,12 @@ class Session:
         return bool(self.target_app) or "ax.elements" in self.capabilities
 
     @property
+    def learns(self):
+        """The client shows demonstrations, stores conditions with a routine
+        and keeps count of how its replays went (capability routines.learn)."""
+        return bool(self.target_app) and {"routines", "routines.learn"} <= self.capabilities and not self.local
+
+    @property
     def private_capture(self):
         """Frames show only the target app's windows (Private mode)."""
         return bool(self.target_app) and self.capture_mode == "app" and not self.local
@@ -885,7 +1047,7 @@ class Session:
             except Exception:
                 decision = None  # no key yet: the gate's offline checker answers
         sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
-        sink.held.keys = list(self.state.get("held", []))
+        sink.held = reported_held_state(self.state.get("held"))
         guide = self.mode == "guide"
         b = SessionBrain(
             provider=model or get_provider(provider or cfg.provider, cfg),
@@ -908,6 +1070,7 @@ class Session:
                 frames_per_turn=cfg.frames_per_turn,
                 app_response_timeout_s=cfg.app_response_timeout_s,
                 coordinate_space=cfg.coordinate_space,
+                planner=cfg.planner,
                 language=cfg.stt_language,
                 guide=guide,
                 platform=self.platform,
@@ -923,6 +1086,8 @@ class Session:
             # The outcome checks' own provider (brain/outcomes.py): a provider
             # keeps the timing of the stream it is on.
             b.outcome_provider = lambda: get_provider(provider or cfg.provider, cfg)
+            if cfg.stronger_provider:
+                b.stronger = lambda: get_provider(cfg.stronger_provider, cfg)
         if planning and not self.local and self.mode == "background" and resolve_platform(self.platform) == "macos":
             b.hints.append(BACKGROUND_HINT)
         if planning and self.draw_notes:
@@ -986,21 +1151,89 @@ class Session:
             envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
             raise MissingKey(vendor, envs[0])
 
-    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False):
+    async def ask(self, text):
+        """A whole request from the user, said or typed. Hands-free there is
+        no other way to change one's mind, so while their last request still
+        runs this one wins: that run is stopped, what it had queued never
+        runs, and the planner gets both requests and what was done so far."""
+        t = self.tasks.get(self.current) if self.current else None
+        if "voice.handsfree" not in self.capabilities or not self.turn_busy() or not text.strip():
+            return await self.start(text, user=True)
+        if routine := routines.match(self.routines, text):
+            self.check_routine(routine, self.mode)  # one that cannot run stops nothing
+        since = self.clock.now()
+        ran = list(self.planning.confirmed) if self.planning is not None else []
+        said = [*self.said_so_far, (t.title, ran)] if t is not None and t.id in self.user_tasks else []
+        await self.stop(hush=False)  # what they say meanwhile belongs to the new request
+        if self.telemetry:
+            self.telemetry.event("changed_mind", stop_ms=round((self.clock.now() - since) * 1000, 1), ran=len(ran))
+        return await self.start(text, user=True, said=said[-CHANGES_KEPT:])
+
+    def routine_names(self):
+        """The routines a realtime model may start: those saved for the app
+        this session shares and may act in."""
+        if not self.private_capture or self.mode not in ("background", "drive"):
+            return []
+        return [r.name for r in self.routines.values() if r.target == self.target_app]
+
+    async def live_routine(self, name):
+        """Live tool `run_routine`: what the user's own "run <name>" does, by
+        the same path. Returns (task id, routines.Replay) when the replay has
+        ended; its `result` is None while the planner goes on from there."""
+        routine = routines.named(self.routines, name)
+        if routine is None:
+            names = self.routine_names()
+            raise RoutineRefused(
+                "No saved routine has that name. "
+                + (f"Ask which one they mean: {routines.quoted(names)}." if names else "None is saved for this app.")
+            )
+        if self.mode == "dry-run":
+            raise RoutineRefused(f"This is a preview, nothing is clicked, so “{routine.name}” was not run.")
+        self.check_routine(routine, self.mode)
+        if self.live is not None and scripted(self.live.backend.name) and not self.scripted_ok(self.mode):
+            raise DryRunOnly()
+        if routine.off:
+            raise RoutineRefused(
+                f"“{routine.name}” is switched off because it stopped fitting the app. The user can show it again, "
+                "or ask for it to be done without the routine."
+            )
+        t = await self.start(f"run {routine.name}", routine=routine)
+        job, ended = self.job, self.replay
+        try:
+            await asyncio.wait({job, ended}, return_when=asyncio.FIRST_COMPLETED)
+            if not ended.done() or ended.result().result is not None:
+                await asyncio.wait({job})  # the turn is free again when this returns
+        except asyncio.CancelledError:
+            if not self.stopping:  # else stop() ends the job, and once is enough
+                job.cancel()
+            raise
+        if not ended.done():  # it did not begin, or ran out of time
+            notes = self.tasks.notes(t["task_id"])
+            raise RoutineRefused(f"It did not finish: {notes[-1] if notes else 'stopped'}")
+        return t["task_id"], ended.result()
+
+    def check_routine(self, routine, mode):
+        if mode == "guide":
+            raise RoutineRefused(f"This mode only shows where things are, so “{routine.name}” was not run.")
+        if not self.private_capture or routine.target != self.target_app:
+            raise RoutineRefused(
+                f"“{routine.name}” was saved for {routine.target}. Share that app alone with Glidepath, then run it."
+            )
+
+    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False, routine=None, said=()):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
-        remember them. Live delegation, MCP clients and model-added tasks are not."""
+        remember them. Live delegation, MCP clients and model-added tasks are not.
+        routine: the saved one to replay (live_routine); a user's text names its own.
+        said: the requests this one interrupted (`ask`), with what ran of each."""
         self.idle()
         if not text.strip():
             raise ValueError("empty task")
         self.validate_mode(mode or self.mode)
-        routine = None
         if user and key is None and provider is None:
             routine = routines.match(self.routines, text)
-            if routine and (
-                not self.private_capture or routine.target != self.target_app or (mode or self.mode) == "guide"
-            ):
-                raise ValueError("share the routine's target app in an acting mode or dry-run")
+            if routine:
+                self.check_routine(routine, mode or self.mode)
         # Instant commands ("scroll down", "next tab", ...) run without a model.
         # A task re-activated from the list or sent to a named provider is
         # always planned by the model.
@@ -1021,6 +1254,9 @@ class Session:
             raise DryRunOnly()
         previous = self.mode
         self.mode = mode or self.mode
+        # Switched off after failures: the planner runs the saved request, and
+        # a run that worked offers what it did as the new version.
+        relearn, routine = (routine, None) if routine and routine.off else (None, routine)
         try:
             b = self.brain(provider, decider, planning=True, model=NoModel() if routine else None)
         except Exception:
@@ -1033,14 +1269,24 @@ class Session:
             self.user_tasks.add(t.id)
         self.stopped.discard(t.id)
         self.current = t.id
+        self.said_so_far = list(said)
+        request = changed_request(said, t.title)
+        asked, self.asked_about = self.asked_about, None
+        if asked and user and not said and not routine and time.monotonic() - asked[2] < ANSWER_WITHIN_S:
+            if answers(text, asked[1]):  # "Which Sam do you mean?" "Sam Baptiste, please": no request of its own
+                request = f"{asked[0]}{ON_ASKING}{' '.join(text.split())}"
+        if said and not routine:
+            b.hints.append(changed_hint(said))
+            b.private_hints.append(b.hints[-1])  # like the history: in the prompt, never in the run log
         if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
-            b.recording = Recording(t.title, self.target_app)
-        self.job = asyncio.create_task(self.plan(b, t, routine))
+            b.recording = Recording(relearn.request if relearn else t.title, self.target_app)
+        self.replay = asyncio.get_running_loop().create_future() if routine else None
+        self.job = asyncio.create_task(self.plan(b, t, routine, relearn, request))
         return self.describe(t)
 
     async def fresh(self):
         if self.fresh_after is not None:
-            if not await self.ring.wait_for(lambda f: f.t > self.fresh_after, 5):
+            if not await self.ring.wait_for(lambda f: self.ring.pushed > self.fresh_after, 5):
                 raise ValueError("waiting for a fresh frame")
             self.fresh_after = None
 
@@ -1056,22 +1302,41 @@ class Session:
             await self.label("Listening")
             await self.publish_tasks()
 
-    async def plan(self, b, t, routine=None):
+    async def replayed(self, routine, outcome):
+        """Tell a client that keeps count how its routine did. A dry run
+        changes nothing on the screen, so it says nothing about the routine."""
+        if self.learns and (self.mode != "dry-run" or outcome.reason == routines.OFF):
+            await self.emit("routine.replayed", **outcome.event(routine))
+
+    async def plan(self, b, t, routine=None, relearn=None, request=None):
         candidate = None
         try:
             await self.publish_tasks()
             await self.label("Thinking")
-            async with asyncio.timeout(self.cfg.max_seconds):
+            async with asyncio.timeout(self.cfg.max_seconds) as limit:
                 await self.fresh()
                 self.planning = b
                 try:
-                    if routine is None:
-                        result = await b.run(t.title)
+                    if relearn is not None:
+                        await self.replayed(relearn, routines.Replay(None, routines.OFF))
+                        result = await b.run(relearn.request)
+                    elif routine is None:
+                        result = await b.run(request or t.title)
                     else:
-                        result = await routines.replay(b, routine)
+                        try:
+                            outcome = await routines.replay(b, routine)
+                        except asyncio.CancelledError:
+                            why = routines.FAILED if limit.expired() else routines.STOPPED
+                            with suppress(Exception):  # the client may be gone
+                                await self.replayed(routine, routines.Replay(None, why))
+                            raise
+                        # Before the task's own end: a one-off client leaves on that.
+                        await self.replayed(routine, outcome)
+                        result = outcome.result
+                        if result is None and (self.guard_tripped() or self.stopping):
+                            raise ValueError("capture stopped")
+                        self.replay.set_result(outcome)
                         if result is None:
-                            if self.guard_tripped() or self.stopping:
-                                raise ValueError("capture stopped")
                             hint = routines.handoff(b, routine)
                             b = self.planning = self.brain(planning=True)
                             b.hints.append(hint)
@@ -1086,7 +1351,7 @@ class Session:
             else:
                 said = " ".join(b.said[-2:])
                 outcome = result.summary or said or result.status
-                if result.status != "done":
+                if result.status != "done" and not result.answered:
                     outcome = (
                         f"not finished ({result.status}); {outcome}"
                         if outcome != result.status
@@ -1096,12 +1361,14 @@ class Session:
             # "asked": the model put a question to the user (spoken as a say
             # line); the user answers with a new request. Not a failure.
             proof = None if b.cfg.guide else receipt.build(result, b)
+            if result.status == "asked" and routine is None and relearn is None:
+                self.asked_about = request or t.title, result.summary or "", time.monotonic()
             if result.status in ("done", "asked"):
                 if proof is not None:
                     self._receipts[t.id] = proof
                 self.tasks.note(result.summary or result.status, t.id)
                 if getattr(b, "recording", None) is not None and verified_enough(result):
-                    candidate = b.recording.candidate(result.status)
+                    candidate = b.recording.candidate(result.status, self.elements.latest if self.learns else None)
             else:
                 message = failure_message(result)
                 self.tasks.note(failure_note(result, message), t.id)
@@ -1116,6 +1383,9 @@ class Session:
             log(f"task {t.id} timeout: {message}")
             await self.emit("error", code="timeout", message=message)
         except asyncio.CancelledError:
+            if not b.cfg.guide:
+                # Usually the user took over: "continue" needs to know what.
+                self.remember(t, "not finished (stopped before it was done)")
             await self._cancelled_job(t)
             raise
         except AgentActing as exc:
@@ -1144,6 +1414,7 @@ class Session:
         "open_scheme_refused": "only HTTP, HTTPS and mailto drafts are supported",
         "open_invalid_url": "check the link or mail address",
         "open_not_found": "no app or folder by that name",
+        "not_in_front": "its window did not come to the front",
         "off_target_app": "this session only acts in its target app",
         "stale_target": "the screen changed; try again",
         "mode_unavailable": "that mode is not available",
@@ -1224,8 +1495,11 @@ class Session:
                     # the screen as it is now.
                     ran = "; ".join(m.command for m in b.timings if m not in failed) or "nothing"
                     note = f"(Already done: {ran}. Then {failed_line} failed: {error[:120]}.)"
+                    reason = self.INSTANT_ERRORS.get(code, why)
                     self.job.add_done_callback(
-                        lambda _: asyncio.ensure_future(self._planner_after_instant(t, note, t.id in self.user_tasks))
+                        lambda _: asyncio.ensure_future(
+                            self._planner_after_instant(t, note, t.id in self.user_tasks, reason)
+                        )
                     )
                     status = "fallback"
                 else:
@@ -1262,11 +1536,14 @@ class Session:
         await self.publish_tasks(t.id)
         await self.label("Listening")
 
-    async def _planner_after_instant(self, t, note, user):
+    async def _planner_after_instant(self, t, note, user, reason):
         try:
             await self.start(f"{t.title}\n{note}", user=user)
         except Exception as exc:  # no model key, busy, a mode the model cannot use
-            await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {exc}"[:300])
+            # What went wrong first, then why the model could not take over: a
+            # missing key alone would hide that the app does not exist.
+            message = f"“{t.title[:80]}” did not run: {reason}. The AI could not take over: {exc}"
+            await self.emit("error", code="instant", message=message[:300])
 
     def _log_instant(self, kind, status, timings):
         # Omit arguments, client errors and the placeholder model timestamps from raw().
@@ -1474,18 +1751,22 @@ class Session:
         self.job = asyncio.create_task(run())
         return self.job
 
-    async def stop(self, notify=True):
+    async def stop(self, notify=True, hush=True):
+        """hush: also forget what the user is saying right now and what they
+        said that is not worked out yet."""
         self.stopping = True
+        self.deaf = asyncio.current_task() is self.reader
         try:
             cancelled = []
-            self.drop_audio()
-            self.audio_overflow = False
+            if hush:
+                self.drop_audio()
+                self.audio_overflow = False
             if self.live is not None:
                 # Live act/draw/delegate tools, not the one calling stop (the
                 # Live `task stop` tool runs this and must finish it).
                 cancelled += self.live.cancel_tools()
-            self.fresh_after = self.clock.now()
-            for job in (self.transcription, self.job):
+            self.fresh_after = self.ring.pushed
+            for job in (*(self.unheard() if hush else ()), self.job):
                 if job and not job.done() and job != asyncio.current_task():
                     job.cancel()
                     cancelled.append(job)
@@ -1500,7 +1781,7 @@ class Session:
         finally:
             # Never leave the session busy for good, even when the caller is
             # cancelled while waiting.
-            self.stopping = False
+            self.stopping = self.deaf = False
         if notify:
             await self.label("Paused")
             await self.publish_tasks()
@@ -1565,7 +1846,8 @@ class Session:
                 await self.stop()
                 return dict(stopped=True)
             case "run_task":
-                args.pop("user", None)
+                for own in ("user", "routine"):
+                    args.pop(own, None)
                 # The caller names where frames go only within what the user
                 # configured (public #957): anything else is refused, never
                 # swapped for another backend.

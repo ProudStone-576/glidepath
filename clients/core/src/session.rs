@@ -14,13 +14,15 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::backend::{AxAction, Backends};
+use crate::draw::{self, Board, Change, Scene, Touched};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, AxNode, CaptureScope, FrameGuard, TargetBinding};
+use crate::protocol::brain::{DrawBy, DrawEvent, DrawKind};
 use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
-use crate::transport::{Incoming, Transport};
+use crate::transport::{Halts, Incoming, Transport};
 
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
@@ -45,6 +47,17 @@ pub struct ClientConfig {
     /// Some, even empty, offers the `routines` capability: the brain then
     /// replays "run <name>" and offers a candidate after a verified task.
     pub routines: Option<Vec<Value>>,
+    /// The host stores conditions with a routine, counts its replays and can
+    /// send a demonstration (capability `routines.learn`, with `routines`).
+    pub learn: bool,
+    /// The host changes the look of its on-screen text and its pointer speed
+    /// itself when the user asks (capability `look`), so a Live model that
+    /// hears the same words leaves it alone.
+    pub look: bool,
+    /// Silence ends the user's recordings, not a key they let go of
+    /// (capability `voice.handsfree`): the brain may begin with a spoken
+    /// "stop" or "open <app>" before it.
+    pub hands_free: bool,
 }
 
 impl ClientConfig {
@@ -59,9 +72,18 @@ impl ClientConfig {
             screen_elements: false,
             skip_pids: Vec::new(),
             routines: None,
+            learn: false,
+            look: false,
+            hands_free: false,
         }
     }
 }
+
+/// A command is in flight for some 15 ms, and a fast agent sends one every few
+/// hundred: a key pressed between two steps is meant to stop it just as much.
+/// Measured in benchmarks/eval: three keys pressed while a form was filled in
+/// and sent stopped nothing. Longer than this and the user has seen it think.
+const HANDS_OFF: Duration = Duration::from_millis(1500);
 
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
@@ -78,16 +100,31 @@ pub type FocusEvents = Box<dyn FnMut() -> Option<u64>>;
 pub type WindowEvents = Box<dyn FnMut() -> Option<u64>>;
 pub type Confirmation = Box<dyn FnMut(&ConfirmRequest) -> bool>;
 pub type StepObserver = Box<dyn FnMut(&str, Option<(f64, f64)>)>;
+/// Shows drawings on the user's screen (an overlay that takes no input and
+/// stays out of the captured frames).
+pub type Drawer = Box<dyn FnMut(&Change)>;
 /// Live mode's agent voice: PCM16, 24 kHz, mono, as it streams in.
 pub type VoiceSink = Box<dyn FnMut(&[u8])>;
 
 /// Frames are kept this long (and at most KEEP_FRAMES of them), so a slow
-/// model's commands still map to the frame it planned from.
-const KEEP_FOR: Duration = Duration::from_secs(60);
-const KEEP_FRAMES: usize = 240;
-/// A background element read is redone this often while the app and its
-/// windows stay put, and dropped if it has not finished within the limit.
+/// model's commands still map to the frame it planned from. Only the place of
+/// the frame and of its windows are kept, not the picture. A model on a CPU
+/// took 66 s for one turn (qwen3-vl:4b, benchmarks/eval): its click was
+/// refused and the task stopped. An old frame lets nothing through: the window
+/// under the point must still be the one that frame showed.
+const KEEP_FOR: Duration = Duration::from_secs(300);
+const KEEP_FRAMES: usize = 1200;
+/// When the elements are read again (in the background, one read at a time).
+/// Input was posted, the app or its windows changed: with the next frame.
+/// The picture changed: no sooner than TABLE_GAP after the last read, and
+/// twice as long each time such a read finds the same elements (a video),
+/// up to TABLE_REFRESH. The picture is the same: after TABLE_SETTLE, for what
+/// pixels do not show (a browser builds a page's elements once someone reads
+/// them), and twice as long each time nothing is new, up to TABLE_IDLE.
+const TABLE_GAP: Duration = Duration::from_millis(200);
 const TABLE_REFRESH: Duration = Duration::from_millis(1500);
+const TABLE_SETTLE: Duration = Duration::from_millis(300);
+const TABLE_IDLE: Duration = Duration::from_millis(5000);
 /// After input is posted, frames follow at these delays (then the host's
 /// usual pace), so the planner sees the app's reaction without waiting a
 /// whole capture interval.
@@ -108,15 +145,40 @@ const WINDOW_FRAME_GAP: Duration = Duration::from_millis(150);
 /// A focus read while it settles: what, unchanged since when, read when.
 type FocusSeen = (Option<(String, String, Option<bool>)>, Instant, Instant);
 const TABLE_LIMIT: Duration = Duration::from_millis(2500);
+/// A list of password fields older than this is read again before drawing.
+const SECURE_REFRESH: Duration = Duration::from_millis(2500);
 
 /// A background element-table read in flight: what it was asked for.
 struct PendingTable {
     seq: u32,
     target: TargetBinding,
+    region: [f64; 4],
     size: [u32; 2],
     /// The app's window rects when it was asked: moved windows make it stale.
     rects: Vec<[f64; 4]>,
     asked: Instant,
+    /// The picture it was asked with (`Client::picture`).
+    picture: u64,
+    /// Input was posted since: what it finds may be from before that.
+    outdated: bool,
+}
+
+/// What the last element table was read from.
+struct TableBasis {
+    target: TargetBinding,
+    /// The app's window rects.
+    rects: Vec<[f64; 4]>,
+    at: Instant,
+    picture: u64,
+}
+
+/// Where one app's password fields are (global points): the app, its window
+/// rects then, when they were read, and the fields.
+struct SecureFields {
+    target: TargetBinding,
+    windows: Vec<[f64; 4]>,
+    at: Instant,
+    fields: Vec<[f64; 4]>,
 }
 
 /// A web or mail link, not an app name (`open "https://..."`).
@@ -146,7 +208,7 @@ const KEEP_TABLES: usize = 8;
 pub struct Client<T: Transport> {
     pub cfg: ClientConfig,
     t: T,
-    b: Backends,
+    pub(crate) b: Backends,
     started: Instant,
     ids: u64,
     pub session: Option<String>,
@@ -154,14 +216,28 @@ pub struct Client<T: Transport> {
     frames: VecDeque<(u32, Mapping)>,
     /// The windows on screen when each frame was captured (seq, windows).
     frame_windows: VecDeque<(u32, Instant, Vec<privacy::WindowInfo>)>,
-    /// Background element reads: the one in flight, and what the last table
-    /// was read from (app, its window rects, when).
+    /// Background element reads: the one in flight, what the last table was
+    /// read from (None: read again), and the least time to the next read
+    /// for a changed picture.
     pending: Option<PendingTable>,
-    table_basis: Option<(TargetBinding, Vec<[f64; 4]>, Instant)>,
+    table_basis: Option<TableBasis>,
+    table_gap: Duration,
+    /// The least time to the next read while the picture stays the same.
+    table_idle: Duration,
+    /// Counts the frames whose picture differs from the one before, and the
+    /// last picture itself.
+    picture: u64,
+    last_jpeg: Vec<u8>,
+    /// The brain's stops, seen as they arrive.
+    halts: Option<Halts>,
     /// When input was last posted, and how many follow-up frames went out since.
     follow_up: Option<(Instant, usize)>,
+    /// The newest frame when input was last posted.
+    input_seq: u32,
     /// When commands last ran, and how many state reports went out since.
     state_due: Option<(Instant, usize)>,
+    /// The window in front as last reported.
+    front_told: Option<String>,
     /// The id of the last command this client ran.
     last_cmd: Option<String>,
     focus_seen: Option<FocusSeen>,
@@ -171,12 +247,22 @@ pub struct Client<T: Transport> {
     /// Recent element tables: id, the app instance they were read from, elements.
     tables: VecDeque<(String, TargetBinding, Vec<AxElement>)>,
     last_table: Option<(TargetBinding, Vec<AxElement>, [u32; 2])>,
+    /// The window title sent with it.
+    last_title: Option<String>,
     table_serial: u32,
     arbiter: InputArbiter,
     /// Commands not finished yet, the running one first.
     queue: VecDeque<WireCommand>,
     /// When the `wait` at the front of the queue is over.
     wake: Option<Instant>,
+    /// When the agent last posted input, for [`HANDS_OFF`]. None once the user
+    /// has taken over or answered a question: what they do next is theirs.
+    acted: Option<Instant>,
+    /// The user took over, also in the middle of a batch. The host reads and
+    /// clears it, to say so.
+    pub took_over: bool,
+    /// What kind of input that was, for the log. Never which key.
+    pub took_over_by: &'static str,
     /// The last command run opened an app that came back ready (its window
     /// in front and answering): a `wait` right after it is skipped.
     opened_ready: bool,
@@ -198,6 +284,12 @@ pub struct Client<T: Transport> {
     window_mark: Option<(Option<u64>, Instant)>,
     pub confirmation: Option<Confirmation>,
     pub observer: Option<StepObserver>,
+    /// Shows drawings. Some offers the `draw` capability; without one draw
+    /// lines are acknowledged and nothing is shown.
+    pub drawer: Option<Drawer>,
+    board: Board,
+    secure: Option<SecureFields>,
+    text_scale: f64,
     /// Plays Live mode's agent voice; without one the audio is dropped.
     pub voice: Option<VoiceSink>,
     /// Local-only notes (never sent to the brain or a model).
@@ -208,8 +300,12 @@ pub struct Client<T: Transport> {
 }
 
 impl<T: Transport> Client<T> {
-    pub fn new(cfg: ClientConfig, t: T, b: Backends) -> Self {
+    pub fn new(cfg: ClientConfig, t: T, mut b: Backends) -> Self {
         let guard = FrameGuard::new(&cfg.scope);
+        let halts = t.halts();
+        if let Some(halts) = &halts {
+            b.input.watch_halts(halts.clone());
+        }
         Client {
             cfg,
             t,
@@ -222,18 +318,29 @@ impl<T: Transport> Client<T> {
             frame_windows: VecDeque::new(),
             pending: None,
             table_basis: None,
+            table_gap: TABLE_GAP,
+            table_idle: TABLE_SETTLE,
+            picture: 0,
+            last_jpeg: Vec::new(),
+            halts,
             follow_up: None,
+            input_seq: 0,
             state_due: Some((Instant::now(), 0)),
+            front_told: None,
             last_cmd: None,
             focus_seen: None,
             front_name: None,
             guard,
             tables: VecDeque::new(),
             last_table: None,
+            last_title: None,
             table_serial: 0,
             arbiter: InputArbiter::new(),
             queue: VecDeque::new(),
             wake: None,
+            acted: None,
+            took_over: false,
+            took_over_by: "",
             opened_ready: false,
             salt: RandomState::new(),
             finished: Vec::new(),
@@ -245,6 +352,10 @@ impl<T: Transport> Client<T> {
             window_mark: None,
             confirmation: None,
             observer: None,
+            drawer: None,
+            board: Board::default(),
+            secure: None,
+            text_scale: 1.0,
             voice: None,
             log: Vec::new(),
             said: Vec::new(),
@@ -261,7 +372,7 @@ impl<T: Transport> Client<T> {
         self.stopped
     }
 
-    fn send(&mut self, kind: &str, data: &impl Serialize) -> Result<(), String> {
+    pub(crate) fn send(&mut self, kind: &str, data: &impl Serialize) -> Result<(), String> {
         self.ids += 1;
         let text = encode(kind, self.session.as_deref(), self.now(), self.ids, data);
         self.t.send_text(text)
@@ -293,6 +404,18 @@ impl<T: Transport> Client<T> {
         }
         if self.cfg.routines.is_some() {
             capabilities.push("routines".to_string());
+            if self.cfg.learn {
+                capabilities.push("routines.learn".to_string());
+            }
+        }
+        if self.drawer.is_some() {
+            capabilities.push("draw".to_string());
+        }
+        if self.cfg.look {
+            capabilities.push("look".to_string());
+        }
+        if self.cfg.hands_free {
+            capabilities.push("voice.handsfree".to_string());
         }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
@@ -341,6 +464,11 @@ impl<T: Transport> Client<T> {
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+    }
+
+    /// Typed into the running Live conversation: its model answers.
+    pub fn send_live_text(&mut self, text: &str) -> Result<(), String> {
+        self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text, "live": true }))
     }
 
     pub fn send_audio(&mut self, seq: u32, pcm: &[u8]) -> Result<(), String> {
@@ -393,6 +521,20 @@ impl<T: Transport> Client<T> {
 
     fn posted_input(&mut self) {
         self.follow_up = Some((Instant::now(), 0));
+        self.acted = Some(Instant::now());
+        self.input_seq = self.seq;
+        // The elements known so far are from before it.
+        self.table_basis = None;
+        self.table_gap = TABLE_GAP;
+        self.table_idle = TABLE_SETTLE;
+        if let Some(p) = &mut self.pending {
+            p.outdated = true;
+        }
+    }
+
+    /// The brain sent a stop this client has not come to yet.
+    fn halted(&self) -> bool {
+        self.halts.as_ref().is_some_and(Halts::pending)
     }
 
     pub fn capture_once(&mut self) -> Result<bool, String> {
@@ -434,6 +576,10 @@ impl<T: Transport> Client<T> {
         self.seq += 1;
         let seq = self.seq;
         let size = [frame.width, frame.height];
+        if frame.jpeg != self.last_jpeg {
+            self.picture += 1;
+            self.last_jpeg.clone_from(&frame.jpeg);
+        }
         self.t
             .send_binary(media::encode(MediaKind::ScreenFrame, self.now(), seq, &frame.jpeg))?;
         let private = plan.keep.is_some();
@@ -468,7 +614,17 @@ impl<T: Transport> Client<T> {
             self.frames.pop_front();
             self.frame_windows.pop_front();
         }
+        self.follow_windows(&windows)?;
         self.table_for_frame(seq, plan.region, size, &windows)?;
+        // The user may have changed windows since the last command. The brain
+        // binds a yes to the window it was told is in front, so it must know.
+        if self.state_due.is_none()
+            && matches!(self.cfg.scope, CaptureScope::FullScreen { .. })
+            && self.front_token() != self.front_told
+        {
+            self.state_due = Some((Instant::now(), 0));
+            self.focus_seen = None;
+        }
         self.report_state()?;
         Ok(true)
     }
@@ -489,6 +645,11 @@ impl<T: Transport> Client<T> {
                 .then(|| privacy::frontmost(windows, region, &self.cfg.skip_pids, self.b.capture.foreground()))?
         });
         let Some(target) = table_target else { return Ok(()) };
+        if self.pending.is_none() && self.table_holds(target, &rects_of(windows, target), size, self.table_idle, None) {
+            // The same picture, and nothing done since: say so at once, so
+            // the brain does not wait for a table that will not come.
+            return self.send_unchanged(seq, size);
+        }
         if self.request_table(target, seq, region, size, windows) {
             return Ok(()); // read in the background, sent when it is ready
         }
@@ -504,10 +665,29 @@ impl<T: Transport> Client<T> {
         }
     }
 
+    /// The last table was read from this app where it is now, no longer ago
+    /// than `same` when the picture is still the one it was read with, or
+    /// `changed` when it is not (None: then it never holds).
+    fn table_holds(
+        &self,
+        target: TargetBinding,
+        rects: &[[f64; 4]],
+        size: [u32; 2],
+        same: Duration,
+        changed: Option<Duration>,
+    ) -> bool {
+        self.table_basis.as_ref().is_some_and(|b| {
+            let limit = if b.picture == self.picture { Some(same) } else { changed };
+            b.target == target
+                && b.rects == rects
+                && self.last_table.as_ref().is_some_and(|(_, _, s)| *s == size)
+                && limit.is_some_and(|l| b.at.elapsed() < l)
+        })
+    }
+
     /// Background element reads (backends that offer them): at most one in
-    /// flight; a new one only when the app, its windows or the frame size
-    /// changed, or the last table is older than TABLE_REFRESH. Returns false
-    /// when the backend reads only synchronously.
+    /// flight, and a new one only when the last table may no longer hold
+    /// (TABLE_GAP). Returns false when the backend reads only synchronously.
     fn request_table(
         &mut self,
         target: TargetBinding,
@@ -525,14 +705,8 @@ impl<T: Transport> Client<T> {
             self.pending = None;
         }
         let rects = rects_of(windows, target);
-        let same_size = self.last_table.as_ref().is_some_and(|(_, _, s)| *s == size);
-        if let Some((t, r, at)) = &self.table_basis
-            && *t == target
-            && *r == rects
-            && same_size
-            && at.elapsed() < TABLE_REFRESH
-        {
-            return true; // the last table still describes this app
+        if self.table_holds(target, &rects, size, self.table_idle, Some(self.table_gap)) {
+            return true; // too soon to read again
         }
         if !self.b.ax.begin_tree(seq, target, region, size) {
             return false;
@@ -540,9 +714,12 @@ impl<T: Transport> Client<T> {
         self.pending = Some(PendingTable {
             seq,
             target,
+            region,
             size,
             rects,
             asked: Instant::now(),
+            picture: self.picture,
+            outdated: false,
         });
         true
     }
@@ -562,8 +739,33 @@ impl<T: Transport> Client<T> {
             }
             match result {
                 Ok(tree) => {
+                    self.note_secure(p.target, p.region, p.size, &tree, p.rects.clone());
+                    let table = self.table_serial;
                     self.send_tree(p.target, p.seq, p.size, &tree)?;
-                    self.table_basis = Some((p.target, p.rects, Instant::now()));
+                    if p.outdated {
+                        // Read around the time of the input: read again now,
+                        // for the newest frame, not with the next one.
+                        self.read_again()?;
+                        continue;
+                    }
+                    let moved = self.table_basis.as_ref().is_some_and(|b| b.picture != p.picture);
+                    let same = table == self.table_serial;
+                    self.table_gap = if moved && same {
+                        (self.table_gap * 2).min(TABLE_REFRESH)
+                    } else {
+                        TABLE_GAP
+                    };
+                    self.table_idle = if moved || !same {
+                        TABLE_SETTLE
+                    } else {
+                        (self.table_idle * 2).min(TABLE_IDLE)
+                    };
+                    self.table_basis = Some(TableBasis {
+                        target: p.target,
+                        rects: p.rects,
+                        at: p.asked,
+                        picture: p.picture,
+                    });
                 }
                 Err(e) => self.log.push(format!("no element table: {e}")),
             }
@@ -571,28 +773,31 @@ impl<T: Transport> Client<T> {
         Ok(())
     }
 
+    /// Begin the element read for the newest frame, if it shows the screen
+    /// after the last input.
+    fn read_again(&mut self) -> Result<(), String> {
+        let Some((seq, map)) = self.frames.back().copied().filter(|(seq, _)| *seq > self.input_seq) else {
+            return Ok(()); // the frame that follows the input brings it
+        };
+        let windows = self.b.capture.windows();
+        self.table_for_frame(seq, map.region, map.frame, &windows)
+    }
+
     fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
         let tree = self.b.ax.tree(target, region, size)?;
+        let rects = rects_of(&self.b.capture.windows(), target);
+        self.note_secure(target, region, size, &tree, rects);
         self.send_tree(target, seq, size, &tree)
     }
 
     fn send_tree(&mut self, target: TargetBinding, seq: u32, size: [u32; 2], tree: &[AxNode]) -> Result<(), String> {
         let (elements, truncated) = privacy::element_table(tree, target, size);
-        if self.last_table.as_ref() == Some(&(target, elements.clone(), size))
-            && let Some((table, _, _)) = self.tables.back()
-        {
-            let table = table.clone();
-            return self.send(
-                ev::AX_ELEMENTS,
-                &AxElements {
-                    table,
-                    frame_seq: seq,
-                    frame: size,
-                    elements: None,
-                    truncated: None,
-                    unchanged: Some(true),
-                },
-            );
+        // Only of the app whose elements these are: no other app is named.
+        let front = self.b.capture.foreground() == Some(target);
+        let window = front.then(|| self.b.capture.foreground_title()).flatten();
+        let same = self.last_table.as_ref() == Some(&(target, elements.clone(), size)) && self.last_title == window;
+        if same && !self.tables.is_empty() {
+            return self.send_unchanged(seq, size);
         }
         self.table_serial += 1;
         let table = format!("t{}", self.table_serial);
@@ -601,6 +806,7 @@ impl<T: Transport> Client<T> {
             self.tables.pop_front();
         }
         self.last_table = Some((target, elements.clone(), size));
+        self.last_title.clone_from(&window);
         self.send(
             ev::AX_ELEMENTS,
             &AxElements {
@@ -610,6 +816,27 @@ impl<T: Transport> Client<T> {
                 elements: Some(elements),
                 truncated: truncated.then_some(true),
                 unchanged: None,
+                window,
+            },
+        )
+    }
+
+    /// The last table sent is also frame `seq`'s.
+    fn send_unchanged(&mut self, seq: u32, size: [u32; 2]) -> Result<(), String> {
+        let Some((table, _, _)) = self.tables.back() else {
+            return Ok(());
+        };
+        let table = table.clone();
+        self.send(
+            ev::AX_ELEMENTS,
+            &AxElements {
+                table,
+                frame_seq: seq,
+                frame: size,
+                elements: None,
+                truncated: None,
+                unchanged: Some(true),
+                window: None,
             },
         )
     }
@@ -651,6 +878,9 @@ impl<T: Transport> Client<T> {
             BrainEvent::SessionCreated(c) => self.session = Some(c.session.clone()),
             BrainEvent::Label(l) => {
                 if matches!(l.label.as_str(), "Paused" | "Listening") {
+                    if let Some(h) = &self.halts {
+                        h.handle();
+                    }
                     // The task ended. As on macOS, what is left never runs and
                     // nothing stays held; the brain forgets its holds here too.
                     self.queue.clear();
@@ -674,6 +904,7 @@ impl<T: Transport> Client<T> {
                         Some(ask) => ask(r),
                         None => self.cfg.confirm == ConfirmPolicy::Approve,
                     };
+                self.acted = None; // the click or key that answered is no takeover
                 self.log.push(format!("confirm {:?}: {}", approved, r.summary));
                 self.send(
                     ev::CONFIRM_REPLY,
@@ -714,6 +945,8 @@ impl<T: Transport> Client<T> {
             | BrainEvent::LiveTranscript(_)
             | BrainEvent::LiveState(_)
             | BrainEvent::TaskUpdated(_)
+            | BrainEvent::RoutineReview(_)
+            | BrainEvent::RoutineReplayed(_)
             | BrainEvent::Other(_) => {}
         }
         Ok(())
@@ -728,6 +961,11 @@ impl<T: Transport> Client<T> {
             if self.poll_user()? != Decision::Ignore {
                 break;
             }
+            // So does the brain's stop, already here: the next message
+            // received is it or one before it.
+            if self.halted() {
+                break;
+            }
             let line = lines::parse(&c.line);
             if let Ok(Line::Wait { ms }) = line
                 && !self.stopped
@@ -740,6 +978,12 @@ impl<T: Transport> Client<T> {
                 self.wake = None;
             }
             let result = self.execute(&c);
+            if c.element.is_some() && result.error.as_deref() == Some("stale_target") {
+                // The table the brain chose from is out of date, whatever the
+                // picture says: the next frame reads the controls again.
+                self.table_basis = None;
+                self.table_idle = TABLE_SETTLE;
+            }
             // `open` already waited for the app: a fixed wait after it only
             // costs time. A web link is different: its page may still load.
             self.opened_ready = matches!(&line, Ok(Line::Open { target }) if !is_link(target))
@@ -797,6 +1041,7 @@ impl<T: Transport> Client<T> {
         let seq = c.frame_seq.or(c.seq);
         let (_, map) = self.frames.iter().rev().find(|(s, _)| seq.is_none_or(|n| *s == n))?;
         let (x, y) = match lines::parse(&c.line).ok()? {
+            Line::Draw => return None, // the overlay has the drawing's own place
             Line::Move { x, y } | Line::Click { x, y, .. } | Line::Double { x, y } | Line::Scroll { x, y, .. } => {
                 (x, y)
             }
@@ -820,6 +1065,9 @@ impl<T: Transport> Client<T> {
             return Err("bad_command: stopped by the user".into());
         }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
+        if line == Line::Draw && self.drawer.is_some() {
+            return self.draw(c);
+        }
         if !line.posts_input() {
             return Ok(json!({ "via": "noop" }));
         }
@@ -860,6 +1108,11 @@ impl<T: Transport> Client<T> {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
         }
+        if let Some((x, y)) = line.point() {
+            let (gx, gy) = mapping.to_global(x, y)?;
+            let presses = events.iter().any(|e| matches!(e, plan::PlannedEvent::MouseDown { .. }));
+            self.approach(gx, gy, target, presses)?;
+        }
         if self.cfg.mode == Mode::Drive && target.is_none() {
             self.check_point(&line, &mapping, seq)?;
         }
@@ -880,10 +1133,218 @@ impl<T: Transport> Client<T> {
         }
     }
 
+    /// A draw line: worked out from the frame it was planned on, kept off
+    /// password fields, then shown. It posts nothing, so it runs in every
+    /// mode, Guide and dry-run included.
+    fn draw(&mut self, c: &WireCommand) -> Result<Value, String> {
+        let seq = c.frame_seq.or(c.seq);
+        let frame = self.frames.iter().rev().find(|(s, _)| seq.is_none_or(|n| *s == n));
+        let (seq, map) = *frame.ok_or("no_frame_mapping")?;
+        let elements = match &c.element {
+            Some(r) => {
+                let (_, target, table) = self
+                    .tables
+                    .iter()
+                    .find(|(id, _, _)| *id == r.table)
+                    .ok_or("stale_target")?;
+                if self.binding().is_some_and(|b| b != *target) {
+                    return Err("off_target_app".into());
+                }
+                table.clone()
+            }
+            None => Vec::new(),
+        };
+        let table = c.element.as_ref().map_or("", |r| r.table.as_str());
+        let cmd = draw::parse(&c.line, map.frame, table, &elements)?;
+        let now = Instant::now();
+        let changes = match self.board.erase(&cmd, &map, now) {
+            Some(changes) => changes,
+            None => {
+                let windows = self.b.capture.windows();
+                let then = self.frame_windows.iter().find(|(s, _, _)| *s == seq);
+                let scene = Scene {
+                    map,
+                    then: then.map_or(&[], |(_, _, w)| w),
+                    now: &windows,
+                    skip: &self.cfg.skip_pids,
+                    text_scale: self.text_scale,
+                };
+                // An answer without a place may take any free corner.
+                let corners = if draw::floats(&cmd) { 4 } else { 1 };
+                let drafts: Vec<_> = (0..corners)
+                    .map(|corner| self.board.draft(&cmd, &scene, corner, now))
+                    .collect::<Result<_, _>>()?;
+                let free = drafts
+                    .into_iter()
+                    .find(|d| !self.over_secure_field(d, &windows))
+                    .ok_or(draw::SECURE_FIELD)?;
+                self.board.add(free, now)?
+            }
+        };
+        self.show(&changes);
+        Ok(json!({ "via": "overlay" }))
+    }
+
+    fn show(&mut self, changes: &[Change]) {
+        if let Some(drawer) = self.drawer.as_mut() {
+            changes.iter().for_each(drawer);
+        }
+    }
+
+    /// Where the password fields of an app are, from a tree just read. Only
+    /// their frames are kept: no name, no value.
+    fn note_secure(
+        &mut self,
+        target: TargetBinding,
+        region: [f64; 4],
+        size: [u32; 2],
+        tree: &[AxNode],
+        windows: Vec<[f64; 4]>,
+    ) {
+        if self.drawer.is_none() {
+            return;
+        }
+        fn walk(n: &AxNode, out: &mut Vec<[i64; 4]>) {
+            if n.secure {
+                out.push(n.rect);
+            }
+            n.children.iter().for_each(|c| walk(c, out));
+        }
+        let mut found = Vec::new();
+        tree.iter().for_each(|n| walk(n, &mut found));
+        let (sx, sy) = (region[2] / size[0] as f64, region[3] / size[1] as f64);
+        let fields = found
+            .iter()
+            .map(|r| {
+                [
+                    region[0] + r[0] as f64 * sx,
+                    region[1] + r[1] as f64 * sy,
+                    r[2] as f64 * sx,
+                    r[3] as f64 * sy,
+                ]
+            })
+            .collect();
+        self.secure = Some(SecureFields {
+            target,
+            windows,
+            at: Instant::now(),
+            fields,
+        });
+    }
+
+    /// Would this drawing touch a password field? The app's list from the
+    /// last element read when its windows have not moved since, else a new
+    /// read. A window of another app, or an app too slow to read whole, is
+    /// hit-tested across the drawing instead.
+    fn over_secure_field(&mut self, draft: &draw::Draft, windows: &[privacy::WindowInfo]) -> bool {
+        let areas: Vec<[f64; 4]> = draft.covers().collect();
+        let Some(target) = self.readable_app() else {
+            return self.secure_at(&areas);
+        };
+        if draft.on().is_some_and(|app| app != target) && self.secure_at(&areas) {
+            return true;
+        }
+        let rects = rects_of(windows, target);
+        let fresh = |s: &SecureFields| s.target == target && s.windows == rects && s.at.elapsed() < SECURE_REFRESH;
+        if !self.secure.as_ref().is_some_and(fresh) {
+            let Some((_, m)) = self.frames.back().copied() else {
+                return self.secure_at(&areas);
+            };
+            match self.b.ax.tree(target, m.region, m.frame) {
+                Ok(tree) => self.note_secure(target, m.region, m.frame, &tree, rects),
+                Err(e) => {
+                    self.log.push(format!("password fields: {e}; checked by hit test"));
+                    return self.secure_at(&areas);
+                }
+            }
+        }
+        let fields = self.secure.as_ref().map_or(&[][..], |s| &s.fields);
+        let touches = |f: &[f64; 4]| areas.iter().any(|a| privacy::intersect(*f, *a).is_some());
+        fields.iter().any(touches)
+    }
+
+    /// Hit tests at the middle and near the corners of each area.
+    fn secure_at(&mut self, areas: &[[f64; 4]]) -> bool {
+        const SPOTS: [(f64, f64); 5] = [(0.5, 0.5), (0.1, 0.1), (0.9, 0.1), (0.1, 0.9), (0.9, 0.9)];
+        let spots = areas
+            .iter()
+            .flat_map(|[x, y, w, h]| SPOTS.map(|(fx, fy)| (x + w * fx, y + h * fy)));
+        for (x, y) in spots {
+            let hit = self.b.ax.hit_chain(x, y);
+            if hit.is_some_and(|(_, chain)| chain.iter().any(|p| p.secure)) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Global points per text point: the screen's scale times the user's
+    /// text size for what is written on it.
+    pub fn set_text_scale(&mut self, scale: f64) {
+        self.text_scale = scale;
+    }
+
+    /// Drive with a pointer speed: bring the pointer there first, so that the
+    /// last checks see the screen as it is when the click lands. `presses`: a
+    /// button goes down there, as a click of its own (`Input::apart`).
+    fn approach(&mut self, x: f64, y: f64, target: Option<TargetBinding>, presses: bool) -> Result<(), String> {
+        if self.cfg.mode != Mode::Drive {
+            return Ok(());
+        }
+        let mut there = self.b.input.approach(x, y, target);
+        if presses && there.is_ok() {
+            there = self.b.input.apart(x, y);
+        }
+        there.inspect_err(|_| {
+            self.release_input();
+        })
+    }
+
+    /// Drawings go with the window they sit on, and off with one that closed
+    /// or changed size. The brain hears about both.
+    fn follow_windows(&mut self, windows: &[privacy::WindowInfo]) -> Result<(), String> {
+        if self.board.is_empty() {
+            return Ok(());
+        }
+        let (changes, shifted, lost) = self.board.follow(windows, Instant::now());
+        self.show(&changes);
+        self.draw_event(DrawKind::Moved, shifted, DrawBy::Client)?;
+        self.draw_event(DrawKind::Dismissed, lost, DrawBy::Client)
+    }
+
+    fn draw_event(&mut self, kind: DrawKind, what: Touched, by: DrawBy) -> Result<(), String> {
+        if what.count == 0 {
+            return Ok(());
+        }
+        let event = DrawEvent {
+            kind,
+            ids: (!what.ids.is_empty()).then_some(what.ids),
+            by: Some(by),
+        };
+        self.send(ev::DRAW_EVENT, &event)
+    }
+
+    /// The user pressed Esc: every drawing goes, and the brain is told so it
+    /// does not draw them again.
+    fn wipe_drawings(&mut self) -> Result<(), String> {
+        self.board.expire(Instant::now());
+        let Some((change, what)) = self.board.clear() else {
+            return Ok(());
+        };
+        self.show(&[change]);
+        self.draw_event(DrawKind::Cleared, what, DrawBy::User)
+    }
+
+    /// How fast the pointer travels in Drive (points per second); None: at once.
+    pub fn set_pointer_speed(&mut self, points_per_s: Option<f64>) {
+        self.b.input.set_pointer_speed(points_per_s);
+    }
+
     /// `client.state.front`: the window in front as an opaque token.
     fn front_token(&self) -> Option<String> {
         let b = self.b.capture.foreground()?;
-        Some(format!("{:016x}", self.salt.hash_one((b.pid, b.start_time))))
+        let window = self.b.capture.foreground_window();
+        Some(format!("{:016x}", self.salt.hash_one((b.pid, b.start_time, window))))
     }
 
     /// A line the user approved runs only in the context they approved it
@@ -893,18 +1354,20 @@ impl<T: Transport> Client<T> {
         let Some(expect) = &c.expect else {
             return Ok(());
         };
+        let focus = expect.focus.as_ref().map(|want| match self.read_focus() {
+            Some((role, title, _)) if role == want.role && title == want.title => Ok(()),
+            _ => Err(format!("{CONTEXT_CHANGED}: the focused element changed")),
+        });
+        // Last, with nothing slow between it and the post. The focus is read
+        // from the app, which takes milliseconds: measured in benchmarks/eval,
+        // the user switched to another note in that time, whose text field has
+        // the same name, and the approved Return went into it.
         if let Some(front) = &expect.front
             && self.front_token().as_deref() != Some(front.as_str())
         {
             return Err(format!("{CONTEXT_CHANGED}: another window is in front"));
         }
-        if let Some(want) = &expect.focus {
-            match self.read_focus() {
-                Some((role, title, _)) if role == want.role && title == want.title => {}
-                _ => return Err(format!("{CONTEXT_CHANGED}: the focused element changed")),
-            }
-        }
-        Ok(())
+        focus.unwrap_or(Ok(()))
     }
 
     /// Drive on the whole screen: a click, drag or scroll lands only on the
@@ -1015,6 +1478,8 @@ impl<T: Transport> Client<T> {
             "via": opened.via,
             "opened_app": opened.app,
             "ready": opened.ready,
+            // The window it brought up: how the brain knows that it has lost the front since.
+            "front": self.front_token(),
             "ms": started.elapsed().as_millis() as u64,
         }))
     }
@@ -1046,6 +1511,7 @@ impl<T: Transport> Client<T> {
         let want = [left, top, el.w as f64 * sx, el.h as f64 * sy];
         let slack = 2.0f64.max(2.0 * sx.max(sy));
         let same_place = |r: [f64; 4]| (0..4).all(|i| (r[i] - want[i]).abs() <= slack);
+        self.approach(gx, gy, None, true)?;
         match self.b.ax.hit_chain(gx, gy) {
             Some((pid, chain)) if pid == target.pid => {
                 if !chain
@@ -1104,19 +1570,6 @@ impl<T: Transport> Client<T> {
         let el = table.iter().find(|e| e.n == Some(n)).cloned().ok_or("stale_target")?;
         // Re-read: the element must still be there with the same role, name and frame.
         let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
-        let tree = match self.b.ax.tree(target, m.region, m.frame) {
-            Ok(tree) => tree,
-            // A big web page can take longer to read whole than the limit.
-            Err(slow)
-                if slow.starts_with("uia_timeout")
-                    && self.cfg.mode == Mode::Drive
-                    && matches!(line, Line::PressElement { .. }) =>
-            {
-                return self.press_by_hit(target, &el, m, slow);
-            }
-            Err(e) => return Err(e),
-        };
-        let (now, _) = privacy::element_table(&tree, target, m.frame);
         let same = |e: &AxElement| {
             e.role == el.role
                 && (
@@ -1135,7 +1588,27 @@ impl<T: Transport> Client<T> {
                 && (e.w - el.w).abs() <= 1
                 && (e.h - el.h).abs() <= 1
         };
-        let current = now.into_iter().find(same).ok_or("stale_target")?;
+        // By itself where that proves as much, else with the whole app.
+        let alone = self.b.ax.reread(target, &el, m.region, m.frame);
+        let find = |nodes: &[privacy::AxNode]| {
+            let (now, _) = privacy::element_table(nodes, target, m.frame);
+            now.into_iter().find(same)
+        };
+        let current = match alone.and_then(|node| find(&[node])) {
+            Some(e) => e,
+            None => match self.b.ax.tree(target, m.region, m.frame) {
+                Ok(tree) => find(&tree).ok_or("stale_target")?,
+                // A big web page can take longer to read whole than the limit.
+                Err(slow)
+                    if slow.starts_with("uia_timeout")
+                        && self.cfg.mode == Mode::Drive
+                        && matches!(line, Line::PressElement { .. }) =>
+                {
+                    return self.press_by_hit(target, &el, m, slow);
+                }
+                Err(e) => return Err(e),
+            },
+        };
         let action = match line {
             Line::PressElement { .. } => AxAction::Press,
             Line::FocusElement { .. } => AxAction::Focus,
@@ -1195,6 +1668,9 @@ impl<T: Transport> Client<T> {
                         && r[0] + r[2] <= rect[0] + rect[2]
                         && r[1] + r[3] <= rect[1] + rect[3]
                 };
+                self.b.input.apart(gx, gy).inspect_err(|_| {
+                    self.release_input();
+                })?;
                 match self.b.ax.element_at(gx, gy) {
                     Some((pid, hit)) if pid == target.pid && inside(hit) => {}
                     Some(_) => return Err(COVERED.into()),
@@ -1225,13 +1701,20 @@ impl<T: Transport> Client<T> {
     /// Feed one user input event from the OS monitor. Esc twice stops the
     /// session for good; other user input NACKs what is in flight.
     ///
-    /// Takeover follows the macOS client: it applies while commands are in
-    /// flight or the agent holds a key or button, and not in background or
-    /// guide mode (the user keeps working elsewhere there). Esc twice applies
-    /// in every mode. Both let go of whatever the agent holds.
+    /// Takeover applies while commands are in flight or the agent holds a key
+    /// or button, and a key, click or scroll also counts for [`HANDS_OFF`]
+    /// after its last action. It does not apply in background or guide mode
+    /// (the user keeps working elsewhere there). Esc twice applies in every
+    /// mode. Both let go of whatever the agent holds.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
+        if e.tag != safety::EVENT_TAG && e.kind == (safety::UserEventKind::KeyDown { escape: true }) {
+            self.wipe_drawings()?;
+        }
         let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
-        let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
+        // A nudge of the mouse between two steps is no takeover.
+        let meant = e.kind != safety::UserEventKind::MouseMove;
+        let acting = meant && self.acted.is_some_and(|t| t.elapsed() < HANDS_OFF);
+        let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty() || acting);
         let d = self.arbiter.observe(e, busy);
         let scope = match d {
             Decision::Ignore => return Ok(d),
@@ -1241,7 +1724,17 @@ impl<T: Transport> Client<T> {
                 NackScope::Escape
             }
         };
+        if d == Decision::Interrupt {
+            self.took_over = true;
+            self.took_over_by = match e.kind {
+                safety::UserEventKind::KeyDown { .. } | safety::UserEventKind::KeyUp => "key",
+                safety::UserEventKind::MouseDown | safety::UserEventKind::MouseUp => "click",
+                safety::UserEventKind::MouseMove => "move",
+                safety::UserEventKind::Scroll => "scroll",
+            };
+        }
         let released = self.release_input();
+        self.acted = None;
         self.wake = None;
         let cmd_ids: Vec<String> = self.queue.drain(..).map(|c| c.cmd_id).collect();
         let at = self.now();
@@ -1394,12 +1887,14 @@ impl<T: Transport> Client<T> {
             (Some((x, y)), Some((_, m))) => m.to_frame(x, y),
             _ => Point { x: 0.0, y: 0.0 },
         };
+        let front = self.front_token();
+        self.front_told.clone_from(&front);
         let state = ClientState {
             held: self.b.input.held(),
             frontmost_app: self.frontmost_app(),
             pointer,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
-            front: self.front_token(),
+            front,
             ax_focus,
         };
         self.send(ev::CLIENT_STATE, &state)

@@ -77,6 +77,9 @@ pub struct InputTextAppend {
     /// The explicit Run button: the text names a routine, never a new prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routine_only: Option<bool>,
+    /// Typed into the running Live conversation: no task starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -255,6 +258,9 @@ pub struct AxElements {
     pub truncated: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unchanged: Option<bool>,
+    /// The title of the window the elements are in, when it is in front.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -282,6 +288,8 @@ pub enum RoutineAction {
     Press,
     Focus,
     Type,
+    /// Return in the field the step before it typed into.
+    Submit,
     Plan,
 }
 
@@ -297,6 +305,27 @@ pub struct RoutineStep {
     pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub word: Option<u32>,
+    /// How many words of the request from `word` on; None is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<u32>,
+}
+
+/// A control that a condition names: role and title, never a value.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
+#[serde(deny_unknown_fields)]
+pub struct RoutineFact {
+    pub role: String,
+    pub title: String,
+}
+
+/// What the last step of a routine makes appear or go away.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
+pub struct RoutineAfter {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub appeared: Vec<RoutineFact>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gone: Vec<RoutineFact>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -305,6 +334,11 @@ pub struct RoutinePlan {
     pub request: String,
     pub target: String,
     pub steps: Vec<RoutineStep>,
+    /// Optional: a plan saved before conditions existed has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub before: Vec<RoutineFact>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<RoutineAfter>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -312,6 +346,21 @@ pub struct RoutinePlan {
 pub struct Routine {
     pub name: String,
     pub plan: RoutinePlan,
+    /// Switched off after failures: "run <name>" goes to the planner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub off: Option<bool>,
+}
+
+/// What the user showed once, after asking for it (`routine.demonstrated`).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RoutineDemonstrated {
+    pub request: String,
+    pub steps: Vec<RoutineStep>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub before: Vec<RoutineFact>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<RoutineAfter>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -373,6 +422,7 @@ pub enum ClientEvent {
     AxElements(AxElements),
     MemorySet(MemorySet),
     RoutinesSet(RoutinesSet),
+    RoutineDemonstrated(RoutineDemonstrated),
     AnswerInsert(AnswerInsert),
     DrawEvent(DrawEvent),
 }
@@ -411,6 +461,7 @@ impl ClientEvent {
             ev::AX_ELEMENTS => ClientEvent::AxElements(d(kind, data)?),
             ev::MEMORY_SET => ClientEvent::MemorySet(d(kind, data)?),
             ev::ROUTINES_SET => ClientEvent::RoutinesSet(d(kind, data)?),
+            ev::ROUTINE_DEMONSTRATED => ClientEvent::RoutineDemonstrated(d(kind, data)?),
             ev::ANSWER_INSERT => ClientEvent::AnswerInsert(d(kind, data)?),
             ev::DRAW_EVENT => ClientEvent::DrawEvent(d(kind, data)?),
             other if BRAIN_TO_CLIENT.contains(&other) => return Err(format!("{other} goes brain to client")),
@@ -438,6 +489,7 @@ impl ClientEvent {
             ClientEvent::AxElements(_) => ev::AX_ELEMENTS,
             ClientEvent::MemorySet(_) => ev::MEMORY_SET,
             ClientEvent::RoutinesSet(_) => ev::ROUTINES_SET,
+            ClientEvent::RoutineDemonstrated(_) => ev::ROUTINE_DEMONSTRATED,
             ClientEvent::AnswerInsert(_) => ev::ANSWER_INSERT,
             ClientEvent::DrawEvent(_) => ev::DRAW_EVENT,
         }

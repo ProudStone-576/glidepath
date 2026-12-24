@@ -13,6 +13,10 @@ model is wrong, whether `done` is claimed when the desktop disagrees, and
 how the brain recovers from injected failures. What they cannot show: model
 quality, real app timing, or real-desktop success.
 
+A second suite on the same simulated desktop, `benchmarks/suite100/`, adds
+voice, interruptions, a changing screen, takeover and drawing; see
+[its README](benchmarks/suite100/README.md).
+
 ## How it works
 
 `benchmarks/offline/`:
@@ -145,8 +149,16 @@ sequence (planner). Now (results/learning-routines-windows.json):
 | rec-02 search youtube for jazz | 4 | 3, verified | the injected stale element fails the replay's step; the planner finishes |
 | msg-01 send a Relay message | 4 | nothing saved | typing into a message field is never stored |
 
-Not measured: routines on the real Windows app, which stores none yet
-(docs/PARITY.md).
+The brain's own time per replayed step (`time.perf_counter`, without the
+simulated client's answers), over a routine of ten presses: median 1.6 to
+2.4 ms per run before conditions and outcome reports existed, 1.7 to 1.8 ms
+with them, so no change beyond noise. Between steps a replay waits for the
+acknowledgment and the next element table, never for a fixed time. With a
+control that shows 100 ms late, the replay used to stop after one of two steps
+and make two model calls. Now it waits for the next table and does both steps
+with none, in about 0.29 s; the harness sends a table at least every 0.25 s.
+
+Not measured: routines in the Windows app on a real desktop (docs/PARITY.md).
 
 ## Execution strategies on identical tasks (`--strategy`)
 

@@ -16,7 +16,7 @@ from glidepath.audio.stt import make_stt, missing_key
 from glidepath.cli import _voice_start, doctor_fixes, selected_key_report
 from glidepath.config import Config
 
-SPEECH = b"\x00\x10\x00\xf0" * 80
+SPEECH = b"\x00\x10\x00\xf0" * 24000  # 2 s: the stand-in recognizer hears three words a second
 
 
 async def _next_error(ws):
@@ -51,7 +51,7 @@ def test_spoken_request_without_key_says_no_key_not_speech_failure(monkeypatch):
     _clear_keys(monkeypatch)
 
     async def run():
-        cfg = Config(provider="anthropic:claude-haiku-5-5", decider="local", stt="fake:open the Downloads folder")
+        cfg = Config(provider="anthropic:claude-haiku-5-5", decider="local", stt="fake:tidy my Downloads folder")
         async with _session(cfg, "dry-run") as (ws, s):
             await s.listen(SPEECH)
             err = await _next_error(ws)

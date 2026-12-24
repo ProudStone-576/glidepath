@@ -4,6 +4,7 @@
 use crate::plan::PlannedEvent;
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
+use crate::transport::Halts;
 
 /// One encoded frame.
 #[derive(Debug, Clone)]
@@ -30,6 +31,15 @@ pub trait Capture {
     /// The app instance that owns the window with keyboard focus, when the
     /// OS can tell. Default: unknown (the stacking order decides).
     fn foreground(&self) -> Option<TargetBinding> {
+        None
+    }
+    /// The window with keyboard focus itself (its handle; never sent), for
+    /// apps with several windows in one process. Default: not told apart.
+    fn foreground_window(&self) -> u64 {
+        0
+    }
+    /// The title of that window, as its title bar shows it. Default: unknown.
+    fn foreground_title(&self) -> Option<String> {
         None
     }
     /// The image name of a process, without its extension (`msedge`):
@@ -83,6 +93,18 @@ pub struct HitPart {
     pub role: String,
     pub name: String,
     pub rect: [f64; 4],
+    /// A password or other protected field.
+    pub secure: bool,
+}
+
+/// What one of the user's own clicks landed on, while they show a task
+/// (`demo`): as `hit_chain`, and whether a dialog holds it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shown {
+    pub pid: u32,
+    /// Empty when `pid` is not the app that was asked about.
+    pub chain: Vec<HitPart>,
+    pub dialog: bool,
 }
 
 pub trait Accessibility {
@@ -90,6 +112,18 @@ pub trait Accessibility {
     /// that shows `region` at `frame` size. Reads only that process.
     /// Windows: UI Automation. Linux: AT-SPI.
     fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String>;
+    /// One control of the last tree, read again by itself, when it is still
+    /// what shows at its middle. None when that is not so, or the backend
+    /// cannot tell: the whole tree is then read again.
+    fn reread(
+        &mut self,
+        _target: TargetBinding,
+        _element: &AxElement,
+        _region: [f64; 4],
+        _frame: [u32; 2],
+    ) -> Option<AxNode> {
+        None
+    }
     /// Act on an element without the pointer (invoke, focus, set value).
     /// Returns the `observed.via` value: ax-press, ax-focus, ax-insert, ax-value.
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String>;
@@ -110,6 +144,22 @@ pub trait Accessibility {
     /// the backend cannot tell. A quick check of one control when reading
     /// the whole tree is too slow.
     fn hit_chain(&mut self, _x: f64, _y: f64) -> Option<(u32, Vec<HitPart>)> {
+        None
+    }
+    /// The control of `app` under a point the user clicked. For any other app
+    /// only its process id is read.
+    fn shown_at(&mut self, app: u32, x: f64, y: f64) -> Option<Shown> {
+        let (pid, mut chain) = self.hit_chain(x, y)?;
+        if pid != app {
+            chain.clear();
+        }
+        let dialog = chain.iter().any(|p| p.role == "dialog");
+        Some(Shown { pid, chain, dialog })
+    }
+    /// The text of the plain field of `app` under a point, for one comparison
+    /// on this device (`demo`). None for a password field, for anything that
+    /// is not a field, and where a backend cannot read it.
+    fn value_at(&mut self, _app: u32, _x: f64, _y: f64) -> Option<String> {
         None
     }
     /// Start reading `target`'s tree in the background; the result comes
@@ -147,6 +197,10 @@ pub trait Input {
         mode: Mode,
         target: Option<TargetBinding>,
     ) -> Result<&'static str, String>;
+    /// The brain's stops, seen as they arrive. A backend whose actions take
+    /// time (typing, the pointer's way, an app starting) ends the one under
+    /// way with an error as soon as one is pending.
+    fn watch_halts(&mut self, _halts: Halts) {}
     /// Keys and buttons the agent holds down now (`plan::Held::names`). A
     /// backend that posts system input tracks them, leaves them out of its
     /// "user holds a modifier" check, and lets go of them in `release_all`.
@@ -166,6 +220,23 @@ pub trait Input {
     /// fire. Backends that hold a button override it.
     fn let_go(&mut self) -> Result<Vec<String>, String> {
         self.release_all()
+    }
+    /// How fast the pointer travels to where it acts, in points per second;
+    /// None (the default) puts it there at once. Backends without a pointer
+    /// of their own ignore it.
+    fn set_pointer_speed(&mut self, _points_per_s: Option<f64>) {}
+    /// Drive: bring the pointer to a point at that speed, before the last
+    /// checks and the post. Nothing is pressed; the user's own input or
+    /// hand on the mouse stops it with an error. At once: does nothing.
+    fn approach(&mut self, _x: f64, _y: f64, _target: Option<TargetBinding>) -> Result<(), String> {
+        Ok(())
+    }
+    /// Drive, before the last checks: a new click at this point must not make
+    /// a double click with the one before it. A backend whose system pairs
+    /// clicks by time and place waits that time out; a stop or the user's own
+    /// input ends the wait with an error.
+    fn apart(&mut self, _x: f64, _y: f64) -> Result<(), String> {
+        Ok(())
     }
     /// `open "name"` outside dry-run: start an app by name, or open an http,
     /// https or mailto link the brain has checked. Returns `observed.via`.

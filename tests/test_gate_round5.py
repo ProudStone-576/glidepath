@@ -17,7 +17,7 @@ import asyncio
 
 import pytest
 
-from glidepath.brain.loop import ActionTiming
+from glidepath.brain.loop import ActionTiming, _action
 from glidepath.commands import parse_line
 from glidepath.decide.local import risky
 from glidepath.elements import parse_table
@@ -76,7 +76,7 @@ def test_a_repeat_skipped_line_does_not_leave_its_planned_focus():
     line = parse_line('type #3 "x"', elements=brain.table)
     brain._plan(line)
     assert brain._focus["role"] == "AXSearchField"
-    brain._repeat_streak, brain._prev_actions = 1, [line.as_written]  # ran in the last two turns
+    brain._repeat_streak, brain._prev_actions = 1, [_action(line)]  # ran in the last two turns
     frame = brain.ring.newest()
     t = ActionTiming(1, 1, line.raw, frame.t, frame.t, frame.t, frame.t, frame.t)
     asyncio.run(brain._dispatch(line, t, frame))

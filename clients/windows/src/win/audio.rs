@@ -8,8 +8,9 @@ use std::collections::VecDeque;
 
 use windows::Win32::Media::Audio::{
     CALLBACK_NULL, HWAVEIN, HWAVEOUT, WAVE_FORMAT_PCM, WAVE_MAPPER, WAVEFORMATEX, WAVEHDR, WHDR_DONE, waveInAddBuffer,
-    waveInClose, waveInOpen, waveInPrepareHeader, waveInReset, waveInStart, waveInUnprepareHeader, waveOutClose,
-    waveOutOpen, waveOutPrepareHeader, waveOutReset, waveOutUnprepareHeader, waveOutWrite,
+    waveInClose, waveInGetNumDevs, waveInOpen, waveInPrepareHeader, waveInReset, waveInStart, waveInUnprepareHeader,
+    waveOutClose, waveOutGetNumDevs, waveOutOpen, waveOutPrepareHeader, waveOutReset, waveOutUnprepareHeader,
+    waveOutWrite,
 };
 
 pub const RATE: u32 = 24_000;
@@ -35,6 +36,21 @@ fn check(code: u32, what: &str) -> Result<(), String> {
     } else {
         Err(format!("{what} failed (winmm error {code})"))
     }
+}
+
+pub const NO_MICROPHONE: &str = "no microphone is connected";
+pub const NO_SPEAKERS: &str = "no speakers are connected";
+
+/// How many recording devices Windows lists.
+pub fn microphones() -> u32 {
+    // SAFETY: a count of devices; no arguments.
+    unsafe { waveInGetNumDevs() }
+}
+
+/// How many playback devices Windows lists.
+pub fn speakers() -> u32 {
+    // SAFETY: a count of devices; no arguments.
+    unsafe { waveOutGetNumDevs() }
 }
 
 /// One wave buffer whose header and bytes stay at a fixed address while the
@@ -72,6 +88,9 @@ pub struct Recorder {
 
 impl Recorder {
     pub fn start() -> Result<Recorder, String> {
+        if microphones() == 0 {
+            return Err(NO_MICROPHONE.into());
+        }
         let mut device = HWAVEIN::default();
         // SAFETY: the format lives for the call; no callback is registered.
         check(
@@ -145,6 +164,9 @@ pub struct Player {
 
 impl Player {
     pub fn open() -> Result<Player, String> {
+        if speakers() == 0 {
+            return Err(NO_SPEAKERS.into());
+        }
         let mut device = HWAVEOUT::default();
         // SAFETY: the format lives for the call; no callback is registered.
         check(

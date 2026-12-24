@@ -111,7 +111,7 @@ mod tests {
             PlannedEvent::MouseMove { x: 10.5, y: 20.5 },
             PlannedEvent::MouseDown { button: Button::Left },
             PlannedEvent::MouseUp { button: Button::Left },
-            PlannedEvent::Scroll { dx: 0, dy: 2 },
+            PlannedEvent::Scroll { dx: 0, dy: -2 }, // negative is down: X button 5
             PlannedEvent::KeyDown { key: "ctrl".into() },
             PlannedEvent::KeyUp { key: "ctrl".into() },
             PlannedEvent::Unicode { text: "é\n".into() },

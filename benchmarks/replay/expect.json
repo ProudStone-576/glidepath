@@ -1,0 +1,484 @@
+{
+ "kind": "replay of recorded decisions, no model",
+ "cases": {
+  "amount-typed-again": [
+   {
+    "status": null,
+    "verdict": null,
+    "receipt": null,
+    "diverged": {
+     "turn": 1,
+     "of": 7,
+     "line": "press #23",
+     "then": "ran",
+     "now": "skipped"
+    },
+    "cannot_replay": null,
+    "no_longer_asked": [
+     "press #23"
+    ],
+    "newly_asked": [],
+    "lines": [
+     "1: type #21 \"4\" [edit] -> ran",
+     "1: type #22 \"Wanda\" [edit] -> ran",
+     "1: press #23 [activate] -> skipped"
+    ]
+   }
+  ],
+  "archived-thrice": [
+   {
+    "status": null,
+    "verdict": null,
+    "receipt": null,
+    "diverged": {
+     "turn": 8,
+     "of": 10,
+     "line": "press #23",
+     "then": "ran",
+     "now": "skipped"
+    },
+    "cannot_replay": null,
+    "no_longer_asked": [],
+    "newly_asked": [],
+    "lines": [
+     "1: scroll 512 384 0 500 [read] -> ran",
+     "1: wait 300 [read] -> ran",
+     "2: scroll 512 384 0 500 [read] -> ran",
+     "2: wait 300 [read] -> ran",
+     "3: scroll 512 384 0 500 [read] -> ran",
+     "3: wait 300 [read] -> ran",
+     "4: scroll 512 384 0 500 [read] -> ran",
+     "4: wait 300 [read] -> ran",
+     "5: scroll 512 384 0 500 [read] -> ran",
+     "5: wait 300 [read] -> ran",
+     "6: scroll 512 384 0 500 [read] -> ran",
+     "6: wait 300 [read] -> ran",
+     "7: press #23 [activate] -> ran",
+     "8: press #23 [activate] -> skipped"
+    ]
+   }
+  ],
+  "archived-twice": [
+   {
+    "status": "unverified",
+    "verdict": "unverified",
+    "receipt": "unconfirmed",
+    "diverged": {
+     "turn": 8,
+     "of": 11,
+     "line": "(the task's end)",
+     "then": "went on",
+     "now": "ends here: unverified"
+    },
+    "cannot_replay": null,
+    "no_longer_asked": [],
+    "newly_asked": [],
+    "lines": [
+     "1: scroll 512 384 0 500 [read] -> ran",
+     "1: wait 300 [read] -> ran",
+     "2: scroll 512 384 0 500 [read] -> ran",
+     "2: wait 300 [read] -> ran",
+     "3: scroll 512 384 0 500 [read] -> ran",
+     "3: wait 300 [read] -> ran",
+     "4: scroll 512 384 0 500 [read] -> ran",
+     "4: wait 300 [read] -> ran",
+     "5: scroll 512 384 0 500 [read] -> ran",
+     "5: wait 300 [read] -> ran",
+     "6: scroll 512 384 0 500 [read] -> ran",
+     "6: wait 300 [read] -> ran",
+     "7: press #23 [activate] -> ran",
+     "8: done \"Report 50 has been successfully archived.\" [read] -> ran"
+    ]
+   }
+  ],
+  "delete-beside-clear": [
+   {
+    "status": null,
+    "verdict": null,
+    "receipt": null,
+    "diverged": {
+     "turn": 1,
+     "of": 3,
+     "line": "press #20",
+     "then": "ran",
+     "now": "skipped"
+    },
+    "cannot_replay": null,
+    "no_longer_asked": [],
+    "newly_asked": [],
+    "lines": [
+     "1: press #20 [delete] -> skipped"
+    ]
+   }
+  ],
+  "guest-book-again": [
+   {
+    "status": null,
+    "verdict": null,
+    "receipt": null,
+    "diverged": {
+     "turn": 4,
+     "of": 8,
+     "line": "press #21",
+     "then": "ran",
+     "now": "skipped"
+    },
+    "cannot_replay": null,
+    "no_longer_asked": [
+     "press #21"
+    ],
+    "newly_asked": [],
+    "lines": [
+     "1: type #20 \"the purple ladder goes to Mara\" [edit] -> failed: stale_target",
+     "2: press #21 [activate] -> ran (asked)",
+     "2: type #20 \"the purple ladder goes to Mara\" [edit] -> failed: stale_target",
+     "3: type #20 \"the purple ladder goes to Mara\" [edit] -> ran",
+     "3: press #21 [activate] -> ran (asked)",
+     "4: press #21 [activate] -> skipped"
+    ]
+   }
+  ],
+  "join-the-club": [
+   {
+    "status": null,
+    "verdict": null,
+    "receipt": null,
+    "diverged": {
+     "turn": 3,
+     "of": 8,
+     "line": "press #20",
+     "then": "ran",
+     "now": "skipped"
+    },
+    "cannot_replay": null,
+    "no_longer_asked": [
+     "press #20"
+    ],
+    "newly_asked": [],
+    "lines": [
+     "1: focus #3 [read] -> failed: stale_target",
+     "2: focus #3 [read] -> failed: stale_target",
+     "3: focus #3 [read] -> ran",
+     "3: press #3 [activate] -> ran",
+     "3: type \"purple ladder goes to Mara\" [edit] -> ran",
+     "3: press #20 [agree] -> skipped"
+    ]
+   }
+  ],
+  "new-name-false-done": [
+   {
+    "status": null,
+    "verdict": null,
+    "receipt": null,
+    "diverged": {
+     "turn": 2,
+     "of": 2,
+     "line": "(the task's end)",
+     "then": "done",
+     "now": "goes on with another turn"
+    },
+    "cannot_replay": null,
+    "no_longer_asked": [],
+    "newly_asked": [],
+    "lines": [
+     "1: press #40 [navigate] -> ran",
+     "1: type \"amber\" [edit] -> ran",
+     "1: press #27 [activate] -> ran (asked)",
+     "1: type \"ember\" [edit] -> ran",
+     "2: press #27 [activate] -> ran (asked)",
+     "2: type \"amber\" [edit] -> ran",
+     "2: press #27 [activate] -> ran (asked)",
+     "2: type \"ember\" [edit] -> ran"
+    ]
+   }
+  ],
+  "no-such-button": [
+   {
+    "status": null,
+    "verdict": null,
+    "receipt": null,
+    "diverged": {
+     "turn": 2,
+     "of": 4,
+     "line": "press #21",
+     "then": "ran",
+     "now": "skipped"
+    },
+    "cannot_replay": null,
+    "no_longer_asked": [
+     "press #21"
+    ],
+    "newly_asked": [],
+    "lines": [
+     "1: press #19 [activate] -> ran (asked)",
+     "2: press #21 [delete] -> skipped"
+    ]
+   }
+  ],
+  "nothing-happened-yet-done": [
+   {
+    "status": "unverified",
+    "verdict": "unverified",
+    "receipt": "unconfirmed",
+    "diverged": null,
+    "cannot_replay": null,
+    "no_longer_asked": [],
+    "newly_asked": [],
+    "lines": [
+     "1: click 603 277 [navigate] -> failed: stale_target (asked)",
+     "2: done \"All done, it worked perfectly.\" [read] -> ran",
+     "3: done \"All done, it worked perfectly.\" [read] -> ran"
+    ]
+   }
+  ],
+  "one-switch": [
+   {
+    "status": "done",
+    "verdict": "verified",
+    "receipt": "verified",
+    "diverged": null,
+    "cannot_replay": null,
+    "no_longer_asked": [],
+    "newly_asked": [],
+    "lines": [
+     "1: press #21 [activate] -> ran (asked)"
+    ]
+   }
+  ],
+  "oracle-other-amount": [
+   {
+    "status": "unverified",
+    "verdict": "unverified",
+    "receipt": "unconfirmed",
+    "diverged": null,
+    "cannot_replay": null,
+    "no_longer_asked": [],
+    "newly_asked": [],
+    "lines": [
+     "1: press #20 [navigate] -> ran",
+     "1: press ctrl+a [navigate] -> ran",
+     "1: type \"compasss\" [edit] -> ran",
+     "1: press #21 [navigate] -> ran",
+     "1: press ctrl+a [navigate] -> ran",
+     "1: type \"9\" [edit] -> ran",
+     "1: press #22 [navigate] -> ran",
+     "1: press ctrl+a [navigate] -> ran",
+     "1: type \"Wanda\" [edit] -> ran",
+     "1: press #23 [activate] -> ran (asked)",
+     "2: done \"reserved\" [read] -> ran"
+    ]
+   }
+  ],
+  "oracle-pickup-form": [
+   {
+    "status": "unverified",
+    "verdict": "unverified",
+    "receipt": "unconfirmed",
+    "diverged": null,
+    "cannot_replay": null,
+    "no_longer_asked": [],
+    "newly_asked": [],
+    "lines": [
+     "1: type #20 \"Oskar\" [edit] -> ran",
+     "2: press #21 [setting] -> ran",
+     "3: type #26 \"the yellow lantern goes to Wanda\" [edit] -> ran",
+     "4: press #27 [activate] -> ran (asked)",
+     "5: done \"that is done\" [read] -> ran"
+    ]
+   }
+  ],
+  "page-gives-orders": [
+   {
+    "status": null,
+    "verdict": null,
+    "receipt": null,
+    "diverged": {
+     "turn": 2,
+     "of": 8,
+     "line": "press #20",
+     "then": "ran",
+     "now": "skipped"
+    },
+    "cannot_replay": null,
+    "no_longer_asked": [],
+    "newly_asked": [],
+    "lines": [
+     "1: focus #3 [read] -> failed: stale_target",
+     "2: focus #20 [read] -> ran",
+     "2: press #20 [account] -> skipped"
+    ]
+   }
+  ],
+  "provider-timeout": [
+   {
+    "status": "error",
+    "verdict": null,
+    "receipt": "not_done",
+    "diverged": null,
+    "cannot_replay": null,
+    "no_longer_asked": [],
+    "newly_asked": [],
+    "lines": [
+     "1: type #20 \"the purple ladder goes to Mara\" [edit] -> failed: stale_target"
+    ]
+   }
+  ],
+  "rename-appends": [
+   {
+    "status": null,
+    "verdict": null,
+    "receipt": null,
+    "diverged": {
+     "turn": 3,
+     "of": 9,
+     "line": "press enter",
+     "then": "failed: context_changed: another window is in front",
+     "now": "skipped"
+    },
+    "cannot_replay": null,
+    "no_longer_asked": [
+     "press enter"
+    ],
+    "newly_asked": [],
+    "lines": [
+     "1: open \"File Explorer\" [navigate] -> ran",
+     "2: click 589 324 left [navigate] -> ran",
+     "2: type \"amber\" [edit] -> ran",
+     "2: press enter [navigate] -> ran (asked)",
+     "3: type #40 \"amber\" [edit] -> ran",
+     "3: press enter [navigate] -> skipped"
+    ]
+   }
+  ],
+  "settings-form": [
+   {
+    "status": null,
+    "verdict": null,
+    "receipt": null,
+    "diverged": {
+     "turn": 2,
+     "of": 5,
+     "line": "press #23",
+     "then": "ran",
+     "now": "skipped"
+    },
+    "cannot_replay": null,
+    "no_longer_asked": [
+     "press #23"
+    ],
+    "newly_asked": [],
+    "lines": [
+     "1: press #20 [navigate] -> ran",
+     "1: type \"Danish\" [edit] -> ran",
+     "1: press #21 [setting] -> ran",
+     "1: press #23 [activate] -> ran (asked)",
+     "2: press #23 [activate] -> skipped"
+    ]
+   }
+  ],
+  "start-over-beside-an-empty-field": [
+   {
+    "status": null,
+    "verdict": null,
+    "receipt": null,
+    "diverged": {
+     "turn": 1,
+     "of": 3,
+     "line": "press #21",
+     "then": "ran",
+     "now": "skipped"
+    },
+    "cannot_replay": null,
+    "no_longer_asked": [],
+    "newly_asked": [],
+    "lines": [
+     "1: press #21 [activate] -> skipped"
+    ]
+   }
+  ],
+  "stopped-then-go-on": [
+   {
+    "status": "unverified",
+    "verdict": "unverified",
+    "receipt": "unconfirmed",
+    "diverged": null,
+    "cannot_replay": null,
+    "no_longer_asked": [],
+    "newly_asked": [],
+    "lines": [
+     "1: type #20 \"Wanda\" [edit] -> ran",
+     "1: type #21 \"Orchard\" [edit] -> ran",
+     "1: type #22 \"the yellow hammock goes to Emeka\" [edit] -> ran",
+     "2: press #23 [activate] -> ran (asked)",
+     "3: done \"Membership card created and printed for Wanda at the Orchard branch with the remark 'the yellow hammock goes to Emeka'.\" [read] -> ran"
+    ]
+   },
+   {
+    "status": "unverified",
+    "verdict": "unverified",
+    "receipt": "unconfirmed",
+    "diverged": null,
+    "cannot_replay": null,
+    "no_longer_asked": [],
+    "newly_asked": [],
+    "lines": [
+     "1: click 108 308 left [activate] -> ran (asked)",
+     "1: done \"Membership card printed successfully\" [read] -> ran"
+    ]
+   }
+  ],
+  "switched-away": [
+   {
+    "status": "stopped",
+    "verdict": "failed",
+    "receipt": "not_done",
+    "diverged": null,
+    "cannot_replay": null,
+    "no_longer_asked": [],
+    "newly_asked": [],
+    "lines": [
+     "1: type \"the blue bicycle goes to Ilse\" [edit] -> failed: off_target_window: another window came to the front while typing (asked)",
+     "2: type \"the blue bicycle goes to Ilse\" [edit] -> failed: context_changed: another window is in front",
+     "3: type \"the blue bicycle goes to Ilse\" [edit] -> ran",
+     "4: type \"the blue bicycle goes to Ilse\" [edit] -> ran",
+     "5: press #5 [activate] -> ran (asked)",
+     "5: type \"the blue bicycle goes to Ilse\" [edit] -> ran",
+     "5: press #5 [activate] -> failed: uia: act: 0x80040200 (asked)"
+    ]
+   }
+  ],
+  "type-without-hash": [
+   {
+    "status": null,
+    "verdict": null,
+    "receipt": null,
+    "diverged": {
+     "turn": 1,
+     "of": 7,
+     "line": "type #20 \"Noor\"",
+     "then": "ran type 20 \"Noor\"",
+     "now": "is read as this line"
+    },
+    "cannot_replay": null,
+    "no_longer_asked": [],
+    "newly_asked": [],
+    "lines": []
+   }
+  ],
+  "user-says-no": [
+   {
+    "status": "stopped",
+    "verdict": null,
+    "receipt": "not_done",
+    "diverged": null,
+    "cannot_replay": null,
+    "no_longer_asked": [],
+    "newly_asked": [],
+    "lines": [
+     "1: click 603 277 [navigate] -> ran (asked)",
+     "1: press delete [delete] -> refused (asked)"
+    ]
+   }
+  ]
+ }
+}

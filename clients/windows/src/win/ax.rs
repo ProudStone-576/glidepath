@@ -13,18 +13,19 @@
 //! none of those patterns). One action is chosen in `uia::plan_act`; never a
 //! password field.
 
-use glidepath_client_core::backend::{Accessibility, AxAction, Focused, HitPart};
+use glidepath_client_core::backend::{Accessibility, AxAction, Focused, HitPart, Shown};
 use glidepath_client_core::privacy::{AxNode, TargetBinding};
 use glidepath_client_core::protocol::AxElement;
+use windows::Win32::Foundation::POINT;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
     IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
     IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree, UIA_AutomationIdPropertyId,
     UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId,
-    UIA_InvokePatternId, UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId,
-    UIA_NamePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId,
-    UIA_ValuePatternId,
+    UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId,
+    UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId,
+    UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
 };
 use windows::core::BSTR;
 
@@ -67,12 +68,21 @@ fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |e| format!("uia: {what}: {e}")
 }
 
+fn point(x: f64, y: f64) -> POINT {
+    POINT {
+        x: x.floor() as i32,
+        y: y.floor() as i32,
+    }
+}
+
 /// The UI Automation client itself. It lives on the worker thread only.
 struct Uia {
     /// Background mode (#747): focus-stealing UIA actions are refused.
     background: bool,
     uia: IUIAutomation,
     cache: IUIAutomationCacheRequest,
+    /// The same properties of one element, without what is under it.
+    one: IUIAutomationCacheRequest,
     /// Live elements of the last read, indexed by `UiaElement::handle`.
     store: Vec<IUIAutomationElement>,
     last: Vec<UiaElement>,
@@ -86,10 +96,14 @@ impl Uia {
         unsafe {
             let uia: IUIAutomation =
                 CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).map_err(err("CUIAutomation"))?;
-            let cache = uia.CreateCacheRequest().map_err(err("cache request"))?;
-            for id in property::CACHED {
-                cache.AddProperty(UIA_PROPERTY_ID(id)).map_err(err("cache property"))?;
-            }
+            let request = || {
+                let cache = uia.CreateCacheRequest().map_err(err("cache request"))?;
+                for id in property::CACHED {
+                    cache.AddProperty(UIA_PROPERTY_ID(id)).map_err(err("cache property"))?;
+                }
+                Ok::<_, String>(cache)
+            };
+            let (cache, one) = (request()?, request()?);
             cache.SetTreeScope(TreeScope_Subtree).map_err(err("tree scope"))?;
             cache
                 .SetTreeFilter(&uia.ControlViewCondition().map_err(err("control view"))?)
@@ -98,6 +112,7 @@ impl Uia {
                 background,
                 uia,
                 cache,
+                one,
                 store: Vec::new(),
                 last: Vec::new(),
                 deadline: None,
@@ -105,21 +120,36 @@ impl Uia {
         }
     }
 
-    /// One cached element to the pure struct; its value read only when allowed.
-    fn read(&mut self, e: &IUIAutomationElement, under_password: bool, depth: usize) -> Result<UiaElement, String> {
+    /// The cached properties of one element: no value, nothing under it.
+    fn own(e: &IUIAutomationElement) -> UiaElement {
         // SAFETY: cached reads on an element from this thread's UIA client.
         unsafe {
+            let r = e.CachedBoundingRectangle().unwrap_or_default();
             let control_type = e.CachedControlType().map(|c| c.0).unwrap_or(0); // unknown: "group", never listed as a control
             let is_password = e.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(true); // unknown: treat as secret
-            let r = e.CachedBoundingRectangle().unwrap_or_default();
-            let mut out = UiaElement {
-                handle: self.store.len(),
+            let cached = |id| e.GetCachedPropertyValue(UIA_PROPERTY_ID(id)).ok();
+            // Without its pattern a property answers a default, not "none".
+            let has = |id| cached(id).is_some_and(|v| bool::try_from(&v).unwrap_or(false));
+            let toggle = has(property::HAS_TOGGLE)
+                .then(|| cached(property::TOGGLE_STATE).and_then(|v| i32::try_from(&v).ok()))
+                .flatten();
+            let selected = has(property::HAS_SELECTED).then(|| has(property::IS_SELECTED));
+            let expand = has(property::HAS_EXPAND)
+                .then(|| cached(property::EXPAND_STATE).and_then(|v| i32::try_from(&v).ok()))
+                .flatten();
+            UiaElement {
                 control_type,
                 name: e.CachedName().map(|s| s.to_string()).unwrap_or_default(),
                 automation_id: e.CachedAutomationId().map(|s| s.to_string()).unwrap_or_default(),
                 help_text: e.CachedHelpText().map(|s| s.to_string()).unwrap_or_default(),
                 is_enabled: e.CachedIsEnabled().map(|b| b.as_bool()).unwrap_or(false),
                 is_password,
+                value: if is_password {
+                    None
+                } else {
+                    uia::state_value(control_type, toggle, selected)
+                },
+                expand,
                 process_id: e.CachedProcessId().unwrap_or(0) as u32,
                 // Screen rect for now; mapped to frame pixels by `tree`.
                 rect: [
@@ -129,7 +159,27 @@ impl Uia {
                     (r.bottom - r.top) as i64,
                 ],
                 ..Default::default()
-            };
+            }
+        }
+    }
+
+    /// One cached element to the pure struct; its value read only when allowed.
+    fn read(
+        &mut self,
+        e: &IUIAutomationElement,
+        under_password: bool,
+        in_page: bool,
+        depth: usize,
+    ) -> Result<UiaElement, String> {
+        let mut out = Self::own(e);
+        out.handle = self.store.len();
+        let (control_type, is_password) = (out.control_type, out.is_password);
+        if !is_password && !under_password && out.value.is_none() {
+            out.value = uia::menu_value(control_type, out.expand, in_page);
+        }
+        let in_page = in_page || control_type == uia::control::DOCUMENT;
+        // SAFETY: reads on an element from this thread's UIA client.
+        unsafe {
             self.store.push(e.clone());
             if uia::reads_value(control_type, is_password, under_password)
                 && let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
@@ -148,7 +198,7 @@ impl Uia {
                         break;
                     }
                     if let Ok(c) = children.GetElement(i) {
-                        let child = self.read(&c, under_password || is_password, depth + 1)?;
+                        let child = self.read(&c, under_password || is_password, in_page, depth + 1)?;
                         out.children.push(child);
                     }
                 }
@@ -215,12 +265,59 @@ impl Uia {
                 Ok(r) => r,
                 Err(_) => continue, // closed between the list and the read
             };
-            let mut e = self.read(&root, false, 0)?;
+            let mut e = self.read(&root, false, false, 0)?;
             map_rects(&mut e, region, frame);
             self.last.push(e);
         }
         let start = probe::memo_start_time();
         Ok(self.last.iter().map(|e| uia::to_ax(e, &start)).collect())
+    }
+
+    /// One control of the last read, read again by itself: a few calls to the
+    /// app where its whole tree takes hundreds. It counts only while it is
+    /// what a click on its middle would hit: a control that was taken out of
+    /// the window, or is covered, is left to the whole read.
+    fn reread(
+        &mut self,
+        target: TargetBinding,
+        element: &AxElement,
+        region: [f64; 4],
+        frame: [u32; 2],
+    ) -> Option<AxNode> {
+        if probe::start_time(target.pid) != Some(target.start_time) {
+            return None;
+        }
+        let start = probe::memo_start_time();
+        let handle = uia::locate(&self.last, element, &start, target)?.handle;
+        let live = self.store.get(handle)?;
+        // SAFETY: calls on a live element from this thread's client; one that is gone fails.
+        let mut e = Self::own(&unsafe { live.BuildUpdatedCache(&self.one) }.ok()?);
+        let [x, y, w, h] = e.rect;
+        if !self.shows(live, point((x + w / 2) as f64, (y + h / 2) as f64)) {
+            return None;
+        }
+        map_rects(&mut e, region, frame);
+        Some(uia::to_ax(&e, &start))
+    }
+
+    /// The element, or a part of it, is what is at the point.
+    fn shows(&self, live: &IUIAutomationElement, at: POINT) -> bool {
+        // SAFETY: a UIA hit test and parent walk; elements are only compared.
+        unsafe {
+            let (Ok(mut hit), Ok(walker)) = (self.uia.ElementFromPoint(at), self.uia.ControlViewWalker()) else {
+                return false;
+            };
+            for _ in 0..HIT_CHAIN {
+                if self.uia.CompareElements(&hit, live).is_ok_and(|same| same.as_bool()) {
+                    return true;
+                }
+                match walker.GetParentElement(&hit) {
+                    Ok(p) => hit = p,
+                    Err(_) => return false,
+                }
+            }
+            false
+        }
     }
 
     /// The focused element: role and name only (never its value). An
@@ -269,14 +366,9 @@ impl Uia {
     }
 
     fn element_at(&mut self, x: f64, y: f64) -> Option<(u32, [f64; 4])> {
-        use windows::Win32::Foundation::POINT;
-        let point = POINT {
-            x: x.floor() as i32,
-            y: y.floor() as i32,
-        };
         // SAFETY: a UIA hit test; the element is only read.
         unsafe {
-            let e = self.uia.ElementFromPoint(point).ok()?;
+            let e = self.uia.ElementFromPoint(point(x, y)).ok()?;
             let pid = e.CurrentProcessId().ok()? as u32;
             let r = e.CurrentBoundingRectangle().ok()?;
             Some((
@@ -292,14 +384,9 @@ impl Uia {
     }
 
     fn hit_chain(&mut self, x: f64, y: f64) -> Option<(u32, Vec<HitPart>)> {
-        use windows::Win32::Foundation::POINT;
-        let point = POINT {
-            x: x.floor() as i32,
-            y: y.floor() as i32,
-        };
         // SAFETY: a UIA hit test and parent walk; elements are only read.
         unsafe {
-            let mut e = self.uia.ElementFromPoint(point).ok()?;
+            let mut e = self.uia.ElementFromPoint(point(x, y)).ok()?;
             let pid = e.CurrentProcessId().ok()? as u32;
             let walker = self.uia.ControlViewWalker().ok()?;
             let mut chain = Vec::new();
@@ -314,6 +401,8 @@ impl Uia {
                         (r.right - r.left) as f64,
                         (r.bottom - r.top) as f64,
                     ],
+                    // Unknown counts as secret, as in the tree.
+                    secure: e.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(true),
                 });
                 match walker.GetParentElement(&e) {
                     Ok(p) if p.CurrentProcessId().ok() == Some(pid as i32) => e = p,
@@ -321,6 +410,79 @@ impl Uia {
                 }
             }
             Some((pid, chain))
+        }
+    }
+
+    /// What the user clicked in `app` (`demo`). Of another app only the
+    /// process id is read.
+    fn shown_at(&mut self, app: u32, x: f64, y: f64) -> Option<Shown> {
+        let (pid, _) = self.element_at(x, y)?;
+        let (mut chain, mut dialog) = (Vec::new(), false);
+        if pid == app {
+            // Asked again: the window under the point can have changed between the two.
+            let (again, parts) = self.hit_chain(x, y)?;
+            if again != app {
+                return None;
+            }
+            (chain, dialog) = (parts, self.in_dialog(app, x, y));
+        }
+        Some(Shown { pid, chain, dialog })
+    }
+
+    /// Whether a dialog or a modal window holds the element under a point.
+    /// An element that is gone counts as in one.
+    fn in_dialog(&self, app: u32, x: f64, y: f64) -> bool {
+        // SAFETY: a UIA hit test and parent walk; elements are only read.
+        unsafe {
+            let (Ok(mut e), Ok(walker)) = (self.uia.ElementFromPoint(point(x, y)), self.uia.ControlViewWalker()) else {
+                return true;
+            };
+            for _ in 0..MAX_DEPTH {
+                let is = |id| {
+                    e.GetCurrentPropertyValue(id)
+                        .map(|v| bool::try_from(&v).unwrap_or(false))
+                };
+                // Windows before 1809 does not know IsDialog; its own dialogs have this class.
+                let classic = e.CurrentClassName().is_ok_and(|c| c == "#32770");
+                if classic
+                    || is(UIA_IsDialogPropertyId).unwrap_or(false)
+                    || is(UIA_WindowIsModalPropertyId).unwrap_or(true)
+                {
+                    return true;
+                }
+                match walker.GetParentElement(&e) {
+                    Ok(p) if p.CurrentProcessId().ok() == Some(app as i32) => e = p,
+                    _ => return false,
+                }
+            }
+            true
+        }
+    }
+
+    /// The text of the plain field of `app` under a point (`demo`), by the
+    /// rules of the tree: never a password field's, nor anything under one.
+    fn value_at(&self, app: u32, x: f64, y: f64) -> Option<String> {
+        // SAFETY: a UIA hit test and parent walk; elements are only read.
+        unsafe {
+            let walker = self.uia.ControlViewWalker().ok()?;
+            let mut e = self.uia.ElementFromPoint(point(x, y)).ok()?;
+            let mut found = None;
+            for _ in 0..HIT_CHAIN {
+                // Unknown counts as secret, as in the tree.
+                if e.CurrentProcessId().ok()? as u32 != app || e.CurrentIsPassword().ok()?.as_bool() {
+                    return None;
+                }
+                let kind = e.CurrentControlType().ok()?.0;
+                if found.is_none() && uia::role(kind) == "field" && uia::reads_value(kind, false, false) {
+                    found = Some(e.clone());
+                }
+                match walker.GetParentElement(&e) {
+                    Ok(p) if p.CurrentProcessId().ok() == Some(app as i32) => e = p,
+                    _ => break,
+                }
+            }
+            let field = found?.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId);
+            Some(uia::clip_value(&field.ok()?.CurrentValue().ok()?.to_string()))
         }
     }
 
@@ -352,7 +514,7 @@ impl Uia {
         };
         let act = uia::plan_act(&e, action, current.as_deref(), self.background)?;
         // SAFETY: pattern calls on a live element of the bound target.
-        unsafe {
+        let done = super::monitor::during_own_act(|| unsafe {
             match &act {
                 UiaAct::Invoke => live
                     .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
@@ -374,8 +536,19 @@ impl Uia {
                     .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
                     .and_then(|p| p.SetValue(&BSTR::from(v.as_str()))),
             }
+        });
+        if done.is_err() && uia::only_focuses(&e, action) {
+            // SAFETY: focus calls on the same live element.
+            let there = super::monitor::during_own_act(|| unsafe {
+                live.SetFocus().is_ok() || live.CurrentHasKeyboardFocus().is_ok_and(|b| b.as_bool())
+            });
+            return if there {
+                Ok(UiaAct::Focus.via())
+            } else {
+                Err("stale_target".into())
+            };
         }
-        .map_err(err("act"))?;
+        done.map_err(|e| uia::act_error(e.code().0).map_or_else(|| err("act")(e), Into::into))?;
         Ok(act.via())
     }
 }
@@ -399,6 +572,13 @@ enum Job {
         region: [f64; 4],
         frame: [u32; 2],
     },
+    One {
+        id: u64,
+        target: TargetBinding,
+        element: Box<AxElement>,
+        region: [f64; 4],
+        frame: [u32; 2],
+    },
     Act {
         id: u64,
         target: TargetBinding,
@@ -415,6 +595,18 @@ enum Job {
         x: f64,
         y: f64,
     },
+    Shown {
+        id: u64,
+        app: u32,
+        x: f64,
+        y: f64,
+    },
+    Value {
+        id: u64,
+        app: u32,
+        x: f64,
+        y: f64,
+    },
     Focus {
         id: u64,
     },
@@ -425,6 +617,10 @@ enum Done {
         id: u64,
         tag: Option<u32>,
         result: Result<Vec<AxNode>, String>,
+    },
+    One {
+        id: u64,
+        result: Option<AxNode>,
     },
     Act {
         id: u64,
@@ -438,6 +634,14 @@ enum Done {
         id: u64,
         result: Option<(u32, Vec<HitPart>)>,
     },
+    Shown {
+        id: u64,
+        result: Option<Shown>,
+    },
+    Value {
+        id: u64,
+        result: Option<String>,
+    },
     Focus {
         id: u64,
         result: Option<Focused>,
@@ -448,9 +652,12 @@ impl Done {
     fn id(&self) -> u64 {
         match self {
             Done::Tree { id, .. }
+            | Done::One { id, .. }
             | Done::Act { id, .. }
             | Done::At { id, .. }
             | Done::Chain { id, .. }
+            | Done::Shown { id, .. }
+            | Done::Value { id, .. }
             | Done::Focus { id, .. } => *id,
         }
     }
@@ -501,6 +708,16 @@ impl Worker {
                             tag,
                             result: uia.tree(target, region, frame),
                         },
+                        Job::One {
+                            id,
+                            target,
+                            element,
+                            region,
+                            frame,
+                        } => Done::One {
+                            id,
+                            result: uia.reread(target, &element, region, frame),
+                        },
                         Job::Act {
                             id,
                             target,
@@ -517,6 +734,14 @@ impl Worker {
                         Job::Chain { id, x, y } => Done::Chain {
                             id,
                             result: uia.hit_chain(x, y),
+                        },
+                        Job::Shown { id, app, x, y } => Done::Shown {
+                            id,
+                            result: uia.shown_at(app, x, y),
+                        },
+                        Job::Value { id, app, x, y } => Done::Value {
+                            id,
+                            result: uia.value_at(app, x, y),
                         },
                         Job::Focus { id } => Done::Focus {
                             id,
@@ -562,8 +787,10 @@ impl WinAx {
         let id = self.next;
         let job = job(id);
         let worker = match job {
-            Job::Tree { .. } | Job::Act { .. } => &self.reads,
-            Job::At { .. } | Job::Chain { .. } | Job::Focus { .. } => &self.quick,
+            Job::Tree { .. } | Job::One { .. } | Job::Act { .. } => &self.reads,
+            Job::At { .. } | Job::Chain { .. } | Job::Shown { .. } | Job::Value { .. } | Job::Focus { .. } => {
+                &self.quick
+            }
         };
         worker
             .jobs
@@ -612,6 +839,29 @@ impl Accessibility for WinAx {
         }
     }
 
+    fn reread(
+        &mut self,
+        target: TargetBinding,
+        element: &AxElement,
+        region: [f64; 4],
+        frame: [u32; 2],
+    ) -> Option<AxNode> {
+        let element = Box::new(element.clone());
+        let id = self
+            .submit(|id| Job::One {
+                id,
+                target,
+                element,
+                region,
+                frame,
+            })
+            .ok()?;
+        match self.wait(false, id, HIT_WAIT, "a read of one control").ok()? {
+            Done::One { result, .. } => result,
+            _ => None,
+        }
+    }
+
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
         let id = self.submit(|id| Job::Act {
             id,
@@ -637,6 +887,22 @@ impl Accessibility for WinAx {
         let id = self.submit(|id| Job::Chain { id, x, y }).ok()?;
         match self.wait(true, id, HIT_WAIT, "a hit test").ok()? {
             Done::Chain { result, .. } => result,
+            _ => None,
+        }
+    }
+
+    fn shown_at(&mut self, app: u32, x: f64, y: f64) -> Option<Shown> {
+        let id = self.submit(|id| Job::Shown { id, app, x, y }).ok()?;
+        match self.wait(true, id, HIT_WAIT, "a hit test").ok()? {
+            Done::Shown { result, .. } => result,
+            _ => None,
+        }
+    }
+
+    fn value_at(&mut self, app: u32, x: f64, y: f64) -> Option<String> {
+        let id = self.submit(|id| Job::Value { id, app, x, y }).ok()?;
+        match self.wait(true, id, HIT_WAIT, "a field read").ok()? {
+            Done::Value { result, .. } => result,
             _ => None,
         }
     }

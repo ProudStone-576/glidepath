@@ -190,6 +190,7 @@ fn client_payloads_fit_the_spec() {
             elements: Some(els.clone()),
             truncated: Some(true),
             unchanged: None,
+            window: Some("notes.txt - Notepad".into()),
         },
     );
     keys_fit(

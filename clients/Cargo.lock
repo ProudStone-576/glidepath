@@ -545,6 +545,7 @@ dependencies = [
 name = "glidepath-client-core"
 version = "0.3.0"
 dependencies = [
+ "glidepath-lines",
  "glidepath-protocol",
  "serde",
  "serde_json",
@@ -605,6 +606,7 @@ version = "0.3.0"
 dependencies = [
  "glidepath-client-core",
  "serde_json",
+ "tungstenite",
  "windows",
 ]
 

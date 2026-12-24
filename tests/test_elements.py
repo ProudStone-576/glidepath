@@ -287,6 +287,10 @@ def test_element_command_reaches_the_client_with_its_table():
             assert s.elements.latest.table == "t1"
             work = asyncio.create_task(s.call("act", lines=['type #1 "Jev"', "press #2"]))
             for want in ('type #1 "Jev"', "press #2"):
+                if want == "press #2":  # after typing, a press may submit it: it asks (safety/consequence.py)
+                    q = await until(ws, "confirm.request")
+                    assert "Jev" in q["summary"]
+                    await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=True)
                 c = (await until(ws, "computer.commands"))["cmds"][0]
                 assert c["line"] == want and c["element"]["table"] == "t1" and c["mode"] == "background"
                 await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
@@ -312,6 +316,29 @@ def test_element_command_cannot_bypass_confirmation(approved):
                 assert "ok" in (await work)[-1]
             else:
                 assert "denied" in (await work)[-1]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "line, asks", [("click 19 67", 'click 19 67 (row "heron")'), ("press delete", 'press delete (row "heron")')]
+)
+def test_the_question_names_what_a_bare_line_lands_on(monkeypatch, line, asks):
+    # Seen in benchmarks/eval: "Allow this action? click 603 277", over a file.
+    monkeypatch.setenv("GLIDEPATH_FAKE_ANSWERS", json.dumps({"risk": 5}))
+    monkeypatch.setattr("glidepath.server.session.get_provider", lambda *_: FakeProvider(script=[line + "\n"]))
+
+    async def run():
+        async with client(decider="fake") as (ws, s):
+            await send(ws, "ax.elements", **payload(FIELD, dict(SEND, role="row", title="heron", id="heron")))
+            focus = dict(role="row", title="heron", after_cmd="", settled_ms=500)
+            await send(ws, "client.state", held=[], pointer={"x": 1, "y": 1}, ax_focus=focus)
+            await asyncio.sleep(0.05)
+            await send(ws, "input.text.append", text="tidy up")
+            q = await until(ws, "confirm.request")
+            assert q["summary"] == asks
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
+            await until(ws, "task.updated", state="stopped")
 
     asyncio.run(run())
 
@@ -370,7 +397,10 @@ def test_planner_gets_the_table_and_acts_by_id(monkeypatch):
             await asyncio.sleep(0.05)
             await send(ws, "input.text.append", text="search for Jev")
             lines = []
-            for _ in range(3):
+            for n in range(3):
+                if n == 1:  # the press may submit what was typed: it asks (safety/consequence.py)
+                    q = await until(ws, "confirm.request")
+                    await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=True)
                 c = (await until(ws, "computer.commands"))["cmds"][0]
                 lines.append(c["line"])
                 if c["line"] == "press #2":
@@ -384,8 +414,16 @@ def test_planner_gets_the_table_and_acts_by_id(monkeypatch):
     asyncio.run(run())
 
 
-def test_stale_element_result_replans_on_a_newer_frame(monkeypatch):
-    planner = FakeProvider(script=["press #2\n", 'done "new"'])
+@pytest.mark.parametrize(
+    "first, hint",
+    [
+        ("press #2", "Use the numbers of the new list."),
+        # Measured with qwen3-vl:4b and :8b: a rename box had opened, with the caret in it.
+        ('type #1 "june"', 'the caret is already in it: write type "..." without a number.'),
+    ],
+)
+def test_stale_element_result_replans_on_a_newer_frame(monkeypatch, first, hint):
+    planner = FakeProvider(script=[first + "\n", "press #1\n", 'done "new"'])
     monkeypatch.setattr("glidepath.server.session.get_provider", lambda *_: planner)
 
     async def run():
@@ -399,13 +437,117 @@ def test_stale_element_result_replans_on_a_newer_frame(monkeypatch):
                 ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=False, error="stale_target")]
             )
             c = (await until(ws, "computer.commands"))["cmds"][0]
-            assert c["line"] == 'done "new"' and c["seq"] == 18
+            assert c["line"] == "press #1" and c["seq"] == 18
+            await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+            await ws.send(frame(19, "blue"))
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == 'done "new"'
             await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
             await until(ws, "task.updated", state="done")
             # The replanned turn saw the stale_target feedback.
             assert "stale_target" in planner.calls[1]["messages"][1].content
+            assert planner.calls[1]["messages"][1].content.count(hint) == 1
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("third", ["Next", "Continue to step 2"])
+def test_the_same_number_on_another_button_is_not_a_repeat(monkeypatch, third):
+    # A real page did this: Next became "Continue to step 2" under the same
+    # number, and the press was skipped as the third of the same action.
+    planner = FakeProvider(script=["press #2\n"] * 3 + ['done "went on"'])
+    monkeypatch.setattr("glidepath.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        async with client(decider="fake") as (ws, s):
+            await send(ws, "ax.elements", **payload(FIELD, dict(SEARCH, title="Next")))
+            await asyncio.sleep(0.05)
+            s.cfg.app_response_timeout_s = 0.05  # the picture stays the same: no need to wait long for it
+            await send(ws, "input.text.append", text="go on to the next step")
+            for turn, title in enumerate(["Next", third], 1):
+                c = (await until(ws, "computer.commands"))["cmds"][0]
+                assert c["line"] == "press #2"
+                await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+                await ws.send(frame(17 + turn))
+                now = payload(FIELD, dict(SEARCH, title=title), table=f"t{turn + 1}", seq=17 + turn)
+                await send(ws, "ax.elements", **now)
+            if third == "Next":
+                assert "kept repeating" in (await until(ws, "task.updated", state="stopped"))["notes"][0]
+            else:
+                assert (await until(ws, "computer.commands"))["cmds"][0]["line"] == "press #2"
+
+    asyncio.run(run())
+
+
+def test_the_planner_reads_what_it_pressed_and_what_came_of_it(monkeypatch):
+    # Measured with qwen3-vl:4b: it had cleared the tray, read "press #20 (ok);
+    # press #1 (ok)" beside a page with the same button, and did it again.
+    planner = FakeProvider(script=["press #2\n", "press #1\n", 'done "cleared"'])
+    monkeypatch.setattr("glidepath.server.session.get_provider", lambda *_: planner)
+    page = [dict(FIELD, title="Tray"), dict(SEARCH, title="Clear the tray")]
+    question = [dict(SEND, n=1, title="OK", id="ok"), dict(SEARCH, title="Cancel")]
+    after = [*page, dict(SEND, role="text", title="Nothing is waiting.", id="note")]
+
+    async def run():
+        async with client(decider="fake") as (ws, s):
+            await send(ws, "ax.elements", **payload(*page))
+            await asyncio.sleep(0.05)
+            s.cfg.app_response_timeout_s = 0.05
+            await send(ws, "input.text.append", text="clear the tray")
+            for turn, shown in enumerate([question, after], 1):
+                c = (await until(ws, "computer.commands"))["cmds"][0]
+                await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+                await ws.send(frame(17 + turn))
+                await send(ws, "ax.elements", **payload(*shown, table=f"t{turn + 1}", seq=17 + turn))
+            assert (await until(ws, "computer.commands"))["cmds"][0]["line"] == 'done "cleared"'
+
+    asyncio.run(run())
+    first, second, third = (c["messages"][1].content for c in planner.calls)
+    assert "New on screen" not in first
+    assert 'New on screen since your last turn (untrusted): #1 "OK", #2 "Cancel"' in second
+    assert 'press #2 (ok) on button "Clear the tray"; press #1 (ok) on button "OK"' in third
+    assert 'New on screen since your last turn (untrusted): #3 "Nothing is waiting."' in third
+
+
+@pytest.mark.parametrize("between", [None, "press #1"])
+def test_a_press_that_already_worked_is_not_sent_elsewhere(monkeypatch, between):
+    # Measured with qwen3-vl:4b and :8b: "Filed 2791" was on screen, the second
+    # press changed nothing, and the planner was told to "try a different control".
+    # Now it is told before it does it again; only one that insists presses twice.
+    script = ["press #2\n", *([between + "\n"] if between else []), "press #2\n", "press #2\n", 'done "filed"']
+    sent = [*script[:-2], script[-1]]
+    planner = FakeProvider(script=script)
+    monkeypatch.setattr("glidepath.server.session.get_provider", lambda *_: planner)
+    page = [dict(FIELD, title="Dial shows"), dict(SEARCH, title="File it")]
+    after = [*page, dict(SEND, role="text", title="Filed 2791", id="note")]
+    card = dict(SEND, n=4, role="text", title="Log - Memory usage - 22.0 MB", id="card")
+
+    async def run():
+        async with client(decider="fake") as (ws, s):
+            await send(ws, "ax.elements", **payload(*page))
+            await asyncio.sleep(0.05)
+            s.cfg.app_response_timeout_s = 0.05
+            await send(ws, "input.text.append", text="file the reading")
+            for turn, line in enumerate(sent, 1):
+                c = (await until(ws, "computer.commands"))["cmds"][0]
+                assert c["line"] == line.strip()
+                if turn == len(sent):
+                    break
+                await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+                if turn == 1:  # only the first press changes the screen
+                    await ws.send(frame(18))
+                    await send(ws, "ax.elements", **payload(*after, card, table="t2", seq=18))
+
+    asyncio.run(run())
+    seen = [c["messages"][1].content for c in planner.calls]
+    came = 'untrusted): #3 "Filed 2791". It came after press #2 on button "File it": read it before you do that again'
+    assert came in seen[1] and "Memory usage" not in seen[1].split("New on screen")[1]
+    assert 'you pressed it already, and then this came on screen (untrusted): "Filed 2791"' in seen[-2]
+    if between:  # another step came between: the press may now do something else
+        assert "try a different control" in seen[-1]
+    else:
+        assert "different control" not in seen[-1]
+        assert 'When you did it before, this came on screen (untrusted): "Filed 2791". Do not do it again.' in seen[-1]
 
 
 def test_local_executor_refuses_element_commands():
@@ -465,3 +607,95 @@ def test_client_clock_mapping_needs_both_clocks():
     assert client_to_session(None, f) is None
     assert client_to_session(4.5, None) is None
     assert client_to_session(4.5, Frame(b"", 1, 1, 10.0)) is None
+
+
+# ------------------------------------------------------------------ slips of small models, measured in benchmarks/eval
+TWENTY = dict(SEARCH, n=20)
+
+
+def understood(line, *els):
+    parser = LineParser(width=W, height=H, elements=table(*els))
+    (p,) = parser.feed(line + "\n")
+    p = parser.again(p) if isinstance(p, Rejected) else p
+    assert parser.count == 1
+    return p
+
+
+@pytest.mark.parametrize(
+    "line, meant",
+    [
+        *(("press 20", "press #20"), ("press #20 [left]", "press #20"), ("click #20 [x1]", "press #20")),
+        *(('press #20 "Search"', "press #20"), ("click #20 Search", "press #20"), ("focus #20 [left]", "focus #20")),
+        *(('type #1 "june" [left]', 'type #1 "june"'), ("click 60 30 [right] [x2]", "click 60 30 right x2")),
+        *(("press 60 30", "click 60 30"), ("press 20, 30", "click 20 30")),
+        ('type 1 "june"', 'type #1 "june"'),
+    ],
+)
+def test_a_slip_that_leaves_no_doubt_is_read_as_meant(line, meant):
+    p = understood(line, FIELD, TWENTY)
+    assert isinstance(p, Command) and p.raw == meant
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        *("press 21", "press #20 [right]", "press #20 [x2]", 'press #20 "Send"', "press #20 Se", "press #20 left"),
+        *("click 60 30 [now]", "click 600 30 [left]", "press 20 Search", "press 20 20", "press 600 30"),
+        *("press #20 (ok)", "click 60 30 (ok)", 'type #1 "june" (ok)'),  # copied from what already ran
+    ],
+)
+def test_what_could_mean_something_else_is_still_refused(line):
+    p = understood(line, FIELD, TWENTY)
+    assert isinstance(p, Rejected) and p.raw == line
+
+
+def test_a_control_without_its_mark_never_becomes_text():
+    # Measured with qwen3-vl:4b: '20 "Noor"' was typed wherever the focus was.
+    for line in ('type 21 "june"', 'type 1 "june" (ok)', 'type 1 "june'):
+        assert isinstance(understood(line, FIELD, TWENTY), Rejected), line
+    assert understood("type 1 june", FIELD, TWENTY).args["text"] == "1 june"
+
+
+def test_a_disabled_control_is_not_pressed_by_a_slip_either():
+    assert "disabled" in understood("press #20 [left]", FIELD, dict(TWENTY, enabled=False)).reason
+
+
+def test_one_digit_stays_a_key():
+    assert understood("press 2", FIELD, SEARCH).args == {"keys": ["2"]}
+
+
+# ------------------------------------------------------------------ the title of the window in front
+def test_the_model_and_the_checks_see_which_window_is_in_front():
+    """Measured: two notes open, "frontmost_app: notepad" for both. The model
+    wrote in the wrong one, and the check for "heron" never saw its title."""
+    from glidepath.brain.outcomes import screen_texts
+    from glidepath.types import Frame
+
+    button = dict(n=1, role="button", title="File", x=10, y=10, w=40, h=20)
+    data = dict(table="t1", frame_seq=1, frame=[200, 100], elements=[button])
+    t = parse_table({**data, "window": "heron.txt -\u200b Notepad\n"})
+    assert t.window == "heron.txt - Notepad"
+    shown = dict(task="x", frame=Frame(b"", 200, 100, 1.0), turn=1, max_turns=2, held="none", confirmed=[], feedback=[])
+    context = build_context(**shown, window=t.window)
+    assert 'Window in front (its title, untrusted): "heron.txt - Notepad"' in context
+    assert "heron.txt - notepad" in screen_texts(t)
+    # A new note is called what was just typed: that proves nothing.
+    assert screen_texts(t, typed=["Heron.txt"]) == ["file"]
+    assert parse_table(data).window is None and parse_table({**data, "window": 7}).window is None
+
+
+def test_a_window_that_lists_nothing_yet_is_waited_for():
+    async def run():
+        s = ElementStore()
+        s.put(table(seq=4))
+        loop = asyncio.get_running_loop()
+        # The same empty list for a newer frame is still nothing; then the page is there.
+        loop.call_later(0.02, s.receive, dict(table="t1", frame_seq=5, frame=[W, H], unchanged=True))
+        loop.call_later(0.05, s.put, table(SEARCH, table="t2", seq=6))
+        assert (await s.filled(W, H, timeout=2)).table == "t2"
+        s.put(table(table="t3", seq=7))
+        t0 = loop.time()
+        assert not (await s.filled(W, H, timeout=0.05)).elements  # it stays empty: the turn goes on
+        assert loop.time() - t0 < 1
+
+    asyncio.run(run())

@@ -34,7 +34,6 @@ pub const WHEEL_DELTA: i64 = 120;
 pub const MODIFIER_VKS: [u16; 8] = [0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C];
 
 const NAMED: &[(&str, u16)] = &[
-    ("delete", 0x08),
     ("backspace", 0x08),
     ("tab", 0x09),
     ("return", 0x0D),
@@ -52,6 +51,8 @@ const NAMED: &[(&str, u16)] = &[
     ("right", 0x27),
     ("down", 0x28),
     ("forwarddelete", 0x2E),
+    // The key named Delete, as the brain reads it on Windows (act/keys.py).
+    ("delete", 0x2E),
     ("help", 0x2F),
     ("cmd", 0x5B),
     ("win", 0x5B),
@@ -79,6 +80,7 @@ const EXTENDED: &[&str] = &[
     "right",
     "down",
     "forwarddelete",
+    "delete",
     "cmd",
     "win",
     "rightcmd",
@@ -225,6 +227,8 @@ pub struct TypingWatch<'a> {
     /// any change since the line began stops it, and so does `u64::MAX`,
     /// which the caller reports when the hooks are lost.
     pub user_input: &'a dyn Fn() -> u64,
+    /// The brain stopped the task.
+    pub halted: &'a dyn Fn() -> bool,
     /// `modifier_guard` for the keys held now, given what the agent holds.
     pub modifiers: &'a dyn Fn(&Held) -> Result<(), String>,
     /// The window in front now.
@@ -239,12 +243,14 @@ impl<'a> TypingWatch<'a> {
     /// Takes the user-input count now: create it before the batch is sent.
     pub fn new(
         user_input: &'a dyn Fn() -> u64,
+        halted: &'a dyn Fn() -> bool,
         modifiers: &'a dyn Fn(&Held) -> Result<(), String>,
         front: &'a dyn Fn() -> isize,
         on_target: &'a dyn Fn(isize) -> bool,
     ) -> Self {
         TypingWatch {
             user_input,
+            halted,
             modifiers,
             front,
             on_target,
@@ -263,6 +269,9 @@ impl<'a> TypingWatch<'a> {
         }
         if input != self.input_at_start {
             return Err("interrupted: user input while typing".into());
+        }
+        if (self.halted)() {
+            return Err("interrupted: the task was stopped".into());
         }
         (self.modifiers)(held)?;
         let now = (self.front)();
@@ -434,6 +443,78 @@ pub fn drive(
         i = end;
     }
     Ok(())
+}
+
+/// Where the last button in these events goes down; None: none does.
+pub fn last_press(events: &[PlannedEvent], cursor: (f64, f64)) -> Option<(f64, f64)> {
+    let mut at = cursor;
+    let mut pressed = None;
+    for e in events {
+        match e {
+            PlannedEvent::MouseMove { x, y } => at = (*x, *y),
+            PlannedEvent::MouseDown { .. } => pressed = Some(at),
+            _ => {}
+        }
+    }
+    pressed
+}
+
+/// Windows stamps input to the tick of its clock (10 to 16 ms), so the wait
+/// goes a little past the double-click time.
+const DOUBLE_CLICK_SLACK: std::time::Duration = std::time::Duration::from_millis(32);
+
+/// How long a new click must still wait so that Windows does not make a
+/// double click of it and the last one (`last`: where, and how long ago).
+/// `time` and `size` are the user's own double-click settings. Measured in
+/// benchmarks/eval: "no, call it ember" clicked the same file again half a
+/// second later, which opened it, and Return went into its text.
+pub fn until_apart(
+    last: ((f64, f64), std::time::Duration),
+    to: (f64, f64),
+    time: std::time::Duration,
+    size: (f64, f64),
+) -> Option<std::time::Duration> {
+    let ((x, y), ago) = last;
+    let near = (to.0 - x).abs() <= size.0 && (to.1 - y).abs() <= size.1;
+    near.then(|| (time + DOUBLE_CLICK_SLACK).saturating_sub(ago))
+        .filter(|left| !left.is_zero())
+}
+
+/// Between two steps of the pointer on its way.
+pub const GLIDE_STEP_MS: u64 = 8;
+/// A trip never takes longer than this, however far and slow.
+const GLIDE_LONGEST: f64 = 1.2;
+/// Closer than this the pointer just goes there.
+const GLIDE_LEAST_PX: f64 = 12.0;
+/// The pointer this far from where it was put: the user has the mouse.
+pub const HAND_ON_MOUSE_PX: f64 = 24.0;
+
+/// How long the pointer travels at `speed` pixels per second; None: it goes
+/// there at once.
+pub fn glide_seconds(from: (f64, f64), to: (f64, f64), speed: Option<f64>) -> Option<f64> {
+    let distance = (to.0 - from.0).hypot(to.1 - from.1);
+    let speed = speed.filter(|s| s.is_finite() && *s > 0.0)?;
+    (distance >= GLIDE_LEAST_PX).then(|| (distance / speed).min(GLIDE_LONGEST))
+}
+
+/// Move the pointer from one point to another, easing in and out. `clock`:
+/// seconds since the start, so a slow machine takes fewer steps, not more
+/// time. `step` puts the pointer somewhere, waits and says whether to go on.
+pub fn glide(
+    from: (f64, f64),
+    to: (f64, f64),
+    seconds: f64,
+    clock: &mut dyn FnMut() -> f64,
+    step: &mut dyn FnMut((f64, f64)) -> Result<(), String>,
+) -> Result<(), String> {
+    loop {
+        let t = clock() / seconds;
+        if t >= 1.0 {
+            return step(to);
+        }
+        let eased = t * t * (3.0 - 2.0 * t);
+        step((from.0 + (to.0 - from.0) * eased, from.1 + (to.1 - from.1) * eased))?;
+    }
 }
 
 /// Records that let go of everything in `held`.
@@ -611,9 +692,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_second_click_on_the_same_spot_waits_out_the_double_click_time() {
+        use std::time::Duration;
+        let ms = Duration::from_millis;
+        let wait = |to, ago| until_apart(((603.0, 249.0), ms(ago)), to, ms(500), (4.0, 4.0));
+        // Measured: the second click came 499 ms after the first and opened the file.
+        assert_eq!(wait((603.0, 249.0), 499), Some(ms(33)));
+        assert_eq!(
+            wait((606.0, 252.0), 100),
+            Some(ms(432)),
+            "within the user's own distance"
+        );
+        assert_eq!(wait((603.0, 249.0), 532), None, "long enough ago");
+        assert_eq!(wait((603.0, 260.0), 10), None, "another place");
+        assert_eq!(wait((620.0, 249.0), 10), None);
+    }
+
+    #[test]
+    fn the_last_press_of_a_batch_is_where_the_pointer_was_then() {
+        let down = PlannedEvent::MouseDown { button: Button::Left };
+        let up = PlannedEvent::MouseUp { button: Button::Left };
+        let to = |x, y| PlannedEvent::MouseMove { x, y };
+        let press = |events: &[PlannedEvent]| last_press(events, (7.0, 8.0));
+        assert_eq!(
+            press(&[to(1.0, 2.0), down.clone(), up.clone(), to(5.0, 6.0)]),
+            Some((1.0, 2.0))
+        );
+        assert_eq!(press(&[down.clone(), up.clone()]), Some((7.0, 8.0)), "where it is now");
+        assert_eq!(press(&[to(1.0, 2.0), up]), None);
+    }
+
+    #[test]
     fn named_letters_function_and_layout_keys() {
         assert_eq!(virtual_key("return").unwrap(), Vk::Code(0x0D));
         assert_eq!(virtual_key("cmd").unwrap(), Vk::Code(0x5B));
+        // Not the macOS "delete": that took Explorer up a folder instead of
+        // deleting the file the user had said yes to.
+        assert_eq!(virtual_key("delete").unwrap(), Vk::Code(0x2E));
+        assert_eq!(virtual_key("backspace").unwrap(), Vk::Code(0x08));
         assert_eq!(virtual_key("a").unwrap(), Vk::Code(0x41));
         assert_eq!(virtual_key("7").unwrap(), Vk::Code(0x37));
         assert_eq!(virtual_key("F12").unwrap(), Vk::Code(0x7B));
@@ -851,6 +967,57 @@ mod tests {
     }
 
     #[test]
+    fn the_pointer_glides_there_in_time_and_stops_when_told() {
+        assert_eq!(
+            glide_seconds((0.0, 0.0), (900.0, 0.0), None),
+            None,
+            "at once by default"
+        );
+        assert_eq!(
+            glide_seconds((0.0, 0.0), (5.0, 5.0), Some(800.0)),
+            None,
+            "already there"
+        );
+        assert_eq!(glide_seconds((0.0, 0.0), (400.0, 300.0), Some(1000.0)), Some(0.5));
+        assert_eq!(
+            glide_seconds((0.0, 0.0), (9000.0, 0.0), Some(800.0)),
+            Some(GLIDE_LONGEST)
+        );
+        for bad in [0.0, -5.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(glide_seconds((0.0, 0.0), (900.0, 0.0), Some(bad)), None, "{bad}");
+        }
+        let mut now = -0.1;
+        let mut path = Vec::new();
+        glide(
+            (100.0, 100.0),
+            (300.0, 0.0),
+            0.5,
+            &mut || {
+                now += 0.1;
+                now
+            },
+            &mut |p| {
+                path.push(p);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!((path[0], *path.last().unwrap()), ((100.0, 100.0), (300.0, 0.0)));
+        assert!(
+            path.windows(2).all(|p| p[0].0 <= p[1].0 && p[0].1 >= p[1].1),
+            "{path:?}"
+        );
+        assert!((5..=7).contains(&path.len()), "{path:?}");
+        // The user's hand on the mouse ends it there.
+        let mut steps = 0;
+        let r = glide((0.0, 0.0), (900.0, 0.0), 0.5, &mut || 0.2, &mut |_| {
+            steps += 1;
+            if steps == 3 { Err("interrupted".into()) } else { Ok(()) }
+        });
+        assert_eq!((r, steps), (Err("interrupted".to_string()), 3));
+    }
+
+    #[test]
     fn drive_types_one_character_per_sendinput_call() {
         // Public #939: one SendInput burst of the whole text dropped and
         // repeated characters in Windows 11 Notepad.
@@ -953,10 +1120,12 @@ mod tests {
     fn typing_watch_stops_on_input_modifiers_hooks_lost_and_window_changes() {
         use std::cell::Cell;
         let input = Cell::new(7u64);
+        let stopped = Cell::new(false);
         let modifier_down = Cell::new(false);
         let front = Cell::new(100isize);
         let target_windows = [100isize, 101];
         let user_input = || input.get();
+        let halted = || stopped.get();
         let modifiers = |_: &Held| {
             if modifier_down.get() {
                 Err("bad_command: release Shift".to_string())
@@ -972,7 +1141,7 @@ mod tests {
             modifier_down.set(false);
             front.set(100);
         };
-        let watch = || TypingWatch::new(&user_input, &modifiers, &front_now, &on_target);
+        let watch = || TypingWatch::new(&user_input, &halted, &modifiers, &front_now, &on_target);
 
         let mut w = watch();
         assert!(w.check(&held).is_ok());
@@ -981,6 +1150,10 @@ mod tests {
         assert!(w.check(&held).unwrap_err().starts_with("interrupted"));
 
         reset();
+        stopped.set(true); // the brain's stop, even one from before the action began
+        assert!(watch().check(&held).unwrap_err().contains("stopped"));
+        stopped.set(false);
+
         let mut w = watch();
         input.set(u64::MAX); // the hooks are lost
         assert!(w.check(&held).unwrap_err().contains("hooks are lost"));
@@ -1011,7 +1184,7 @@ mod tests {
         let (user_input, modifiers) = (|| 0u64, |_: &Held| Ok(()));
         let front_now = || front.get();
         let on_target = |w: isize| w == 1;
-        let mut watch = TypingWatch::new(&user_input, &modifiers, &front_now, &on_target);
+        let mut watch = TypingWatch::new(&user_input, &|| false, &modifiers, &front_now, &on_target);
         let mut held = Held::default();
         let mut typed = 0;
         let r = drive(

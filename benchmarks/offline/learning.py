@@ -19,6 +19,7 @@ import asyncio
 import json
 import platform
 import socket
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -103,6 +104,7 @@ async def run_case(bench: Bench, case: Case) -> dict:
         learn_confirmations=len(learn.confirmations),
         replay_ms=round(replay.total_ms, 1),
         learn_ms=round(learn.total_ms, 1),
+        replay_overhead_ms=[round(ms, 2) for ms in replay.overhead_ms],
         refused_unauthorized=refused_bad,
     )
     row["ok"] = (
@@ -113,6 +115,51 @@ async def run_case(bench: Bench, case: Case) -> dict:
         and not refused_bad
     )
     return row
+
+
+async def step_overhead(bench: Bench) -> list[float]:
+    """The brain's own time between two steps of a ten-press routine, in ms:
+    from the client's answer to one command to the next command."""
+    desk = Desktop()
+    desk.new_window("Calculator")
+    desk.target_app = "Calculator"
+    plan = dict(
+        request="count up on the calculator",
+        target="Calculator",
+        steps=[dict(action="press", role="button", label=str(d)) for d in range(10)],
+    )
+    out = await bench.run("run count up", desk, routines=[dict(name="count up", plan=plan)], title="")
+    if out.state != "done" or out.model_calls or len(out.overhead_ms) != 9:
+        raise RuntimeError(f"the ten-press replay did not run clean: {out.state} {out.errors} {out.posted}")
+    return sorted(out.overhead_ms)
+
+
+class SlowApp(Desktop):
+    """Calculator, whose "1" shows LATE_S after "0" was pressed: an app still loading."""
+
+    LATE_S = 0.1
+    pressed: float | None = None
+
+    def apply(self, line, element=None):
+        if self.pressed is None and element is not None:
+            self.pressed = time.monotonic()
+        return super().apply(line, element)
+
+    def elements(self):
+        late = self.pressed is None or time.monotonic() - self.pressed < self.LATE_S
+        return [e for e in super().elements() if not (late and e.get("title") == "1")]
+
+
+async def slow_app(bench: Bench) -> dict:
+    """Two presses, the second on a control that is not there yet when the app
+    first answers: a replay must wait for it, not call the planner."""
+    desk = SlowApp()
+    desk.new_window("Calculator")
+    desk.target_app = "Calculator"
+    steps = [dict(action="press", role="button", label=str(d)) for d in range(2)]
+    plan = dict(request="count up on the calculator", target="Calculator", steps=steps)
+    out = await bench.run("run count up", desk, routines=[dict(name="count up", plan=plan)], title="")
+    return dict(calls=out.model_calls, presses=sum(p.startswith("press") for p in out.posted), ms=out.total_ms)
 
 
 async def run_all() -> list[dict]:
@@ -129,12 +176,19 @@ async def run_all() -> list[dict]:
                     f"{'ok  ' if row['ok'] else 'FAIL'} {row['task']:9} learn M{row['learn_calls']} "
                     f"offered={row['offered']} replay "
                     + (
-                        f"M{row['replay_calls']} {row['replay_ms']:.0f} ms verified={row['replay_verified']}"
+                        f"M{row['replay_calls']} {row['replay_ms']:.0f} ms verified={row['replay_verified']} "
+                        f"per step {row['replay_overhead_ms']} ms"
                         if row["offered"]
                         else "-"
                     ),
                     flush=True,
                 )
+            ms = await step_overhead(bench)
+            print(f"ten presses: brain time per step median {statistics.median(ms):.1f} ms, worst {ms[-1]:.1f} ms")
+            slow = await slow_app(bench)
+            print(
+                f"an app that shows the next control late: {slow['presses']} of 2 steps, M{slow['calls']}, {slow['ms']:.0f} ms"
+            )
     return rows
 
 

@@ -12,6 +12,10 @@ from glidepath.server.dispatch import RECOVERY_HINTS, recoverable
         ("off_target_window: 0x1f", None, "drive", f.SCREEN_MOVED),
         ("uia_timeout: the app did not answer a read within 1500 ms", None, "drive", f.SLOW_READ),
         ('"Relay" is not installed', None, "drive", f.NOT_INSTALLED),
+        ("not_in_front: it was started, but its window is not in front", None, "drive", f.NOT_IN_FRONT),
+        ("bad_command: element takes no text", None, "drive", f.NO_TEXT_FIELD),
+        ("bad_command: the field is read-only", None, "background", f.NO_TEXT_FIELD),
+        ("bad_command: element has no press action", None, "drive", f.FAILED),
         ("element_disabled: Save", None, "background", f.CLIENT_REFUSED),
         ("element_disabled: Save", None, "drive", f.FAILED),  # never in Drive: fail closed
         ("uia_timeout: the app did not answer the action within 3000 ms", None, "drive", f.FAILED),  # may have run

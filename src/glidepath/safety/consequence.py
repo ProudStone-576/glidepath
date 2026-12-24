@@ -64,6 +64,10 @@ PENDING_CAP = 32
 PREVIEW_CHARS = 60
 
 COMMIT = "submits content typed or pasted in this task"
+# Asked all the same: what an earlier task left in an app is still there. The
+# question must not say this task wrote it (seen in benchmarks/eval: nothing
+# was typed, and "Remove the report" asked about "ember" from three tasks ago).
+EARLIER = "may submit content typed or pasted earlier"
 
 
 @dataclass
@@ -73,6 +77,7 @@ class Entry:
     preview: str
     digest: str
     chars: int
+    earlier: bool = False  # from before this task
 
 
 def digest(text: str) -> str:
@@ -97,8 +102,15 @@ class PendingContent:
             self.entries = self.entries[-PENDING_CAP:]
             self.overflow = True  # some content is no longer listed: every commit check counts it
 
+    def new_task(self) -> None:
+        for e in self.entries:
+            e.earlier = True
+
     def pending(self) -> bool:
         return bool(self.entries) or self.overflow
+
+    def all_earlier(self) -> bool:
+        return bool(self.entries) and not self.overflow and all(e.earlier for e in self.entries)
 
     def committed(self, window: str | None) -> None:
         """A Return or Enter in `window` was allowed: what was typed there is
@@ -166,7 +178,18 @@ def content_added(cmd: Command, held: Iterable[str] = ()) -> str | None:
     return None
 
 
+# What the Windows client says of a program's own menu item that opens a menu
+# (clients/windows/src/uia.rs). It never says so of an item in a web page.
+MENU_STATES = frozenset({"opens a menu", "its menu is open"})
+
+
+def opens_menu(el: object) -> bool:
+    return isinstance(el, dict) and el.get("role") == "menuitem" and el.get("value") in MENU_STATES
+
+
 def _cannot_submit(el: object) -> bool:
+    if opens_menu(el):
+        return True  # "File" shows a list: measured, the question about it closed the menu it had opened
     return isinstance(el, dict) and str(el.get("role") or "") in TEXT_TARGET_ROLES | SELECTING_ROLES
 
 
@@ -228,4 +251,4 @@ def commit_reason(
     what = pending.describe() if pending.pending() else f'"{own[:PREVIEW_CHARS]}"'
     el = command_element(cmd) or (targets[0] if targets else None)
     where = f" via {element_describe(el)}" if isinstance(el, dict) else ""
-    return f"{COMMIT}: {what}{where}"
+    return f"{EARLIER if pending.all_earlier() and not own else COMMIT}: {what}{where}"

@@ -320,6 +320,33 @@ def language(supported: tuple[str, ...]) -> str:
     return supported[0]
 
 
+def looping(tokens: list[int]) -> bool:
+    """A transcript that only repeats itself: at least 12 tokens long, one
+    piece of up to six tokens four times or more."""
+    for size in range(1, 7):
+        tail = tokens[-max(12, 4 * size) :]
+        if len(tail) >= max(12, 4 * size) and tail[size:] == tail[:-size]:
+            return True
+    return False
+
+
+def end_loops(whisper) -> None:
+    """Whisper may write one token for ever when it hears no speech (keys, a
+    fan): 448 of them, up to a minute on a laptop, and nothing said meanwhile
+    is heard, "stop" included. Once it loops, the transcript ends."""
+    decode, end = whisper._decode, whisper._eos_token_id
+
+    def bounded(tokens, state, encoded):
+        logits, state = decode(tokens, state, encoded)
+        for row, said in enumerate(tokens.tolist()):
+            if looping(said):
+                logits = logits.copy()
+                logits[row, -1, end] = float("inf")
+        return logits, state
+
+    whisper._decode = bounded
+
+
 class Model:
     def __init__(self, spec: str):
         import numpy as np
@@ -335,6 +362,8 @@ class Model:
         self.asr = onnx_asr.load_model(
             m.kind, str(model_dir(spec)), quantization=m.variant, sess_options=opts, providers=["CPUExecutionProvider"]
         )
+        if m.kind == "whisper":
+            end_loops(self.asr.asr)
 
     def transcribe(self, pcm: bytes, rate: int, language_hint: str = "") -> str:
         np = self.np

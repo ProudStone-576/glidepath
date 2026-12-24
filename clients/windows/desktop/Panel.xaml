@@ -48,7 +48,7 @@
       </ControlTemplate.Triggers>
      </ControlTemplate></ToggleButton.Template>
     </ToggleButton>
-    <ContentPresenter x:Name="Shown" IsHitTestVisible="False" Margin="9,6,28,6" VerticalAlignment="Center" Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"/>
+    <ContentPresenter x:Name="Shown" IsHitTestVisible="False" Margin="9,6,28,6" VerticalAlignment="Center" Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"/>
     <TextBox x:Name="PART_EditableTextBox" Visibility="Hidden" Margin="5,3,28,3" Background="Transparent" BorderThickness="0" Foreground="{DynamicResource Ink}" CaretBrush="{DynamicResource Ink}" VerticalContentAlignment="Center" IsReadOnly="{TemplateBinding IsReadOnly}"/>
     <Popup x:Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True" Focusable="False" PopupAnimation="Fade">
      <Border Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Edge}" BorderThickness="1" CornerRadius="8" Padding="4" Margin="0,4,0,0" MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}" MaxHeight="260">
@@ -102,13 +102,21 @@
    </DockPanel>
    <TextBlock Name="KeyHint" Margin="0,4,0,0" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" FontSize="12.5"/>
    <Button Name="KeyHelp" HorizontalAlignment="Left" Margin="0,4,0,0" Padding="0,2" Background="Transparent" Foreground="{DynamicResource Ink}" FontSize="12.5"><TextBlock TextDecorations="Underline" Text="Where do I get a key?"/></Button>
-   <TextBlock Text="Voice: who turns your speech into text?" FontWeight="SemiBold" Margin="0,10,0,0"/>
+   <TextBlock Text="Hands-free voice: who do you talk to?" FontWeight="SemiBold" Margin="0,10,0,0"/>
+   <ComboBox Name="LiveVoice" Margin="0,5,0,6" DisplayMemberPath="Name"/>
+   <TextBlock Name="LiveHint" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" FontSize="12.5"/>
+   <StackPanel Name="LiveKeyRow" Visibility="Collapsed" Margin="0,6,0,0">
+    <PasswordBox Name="LiveKey" Padding="6" ToolTip="API key for the voice model. Saved encrypted for your Windows account."/>
+    <TextBlock Name="LiveKeyHint" Margin="0,4,0,0" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" FontSize="12.5"/>
+   </StackPanel>
+   <TextBlock Text="Phrase by phrase: who turns your speech into text?" FontWeight="SemiBold" Margin="0,10,0,0"/>
    <ComboBox Name="SpeechSource" SelectedIndex="0" Margin="0,5,0,0" Padding="6">
     <ComboBoxItem Content="Local speech · English (offline)"/>
     <ComboBoxItem Content="Whisper on this PC (needs a Whisper server)"/>
     <ComboBoxItem Content="OpenAI (best accuracy, needs an OpenAI key)"/>
     <ComboBoxItem Content="Windows Speech · system language"/>
    </ComboBox>
+   <CheckBox Name="SpeechEarly" Margin="0,8,0,0" Visibility="Collapsed" Foreground="{DynamicResource Ink}"><TextBlock TextWrapping="Wrap" Text="React sooner: send a phrase as soon as I pause. If I then go on, it is sent, and billed, twice."/></CheckBox>
    <TextBlock Text="Microphone" FontWeight="SemiBold" Margin="0,10,0,0"/>
    <DockPanel Margin="0,5,0,0">
     <Button DockPanel.Dock="Right" Name="MicTest" Content="Test microphone" Padding="10,5" Background="{DynamicResource Accent}" Foreground="{DynamicResource OnAccent}"/>
@@ -117,10 +125,21 @@
    </DockPanel>
    <Border Name="MicTestTrack" Background="{DynamicResource Edge}" CornerRadius="3" Height="6" Margin="0,8,0,0"><Border Name="MicTestLevel" Background="{DynamicResource Ink}" CornerRadius="3" HorizontalAlignment="Left" Width="0"/></Border>
    <TextBlock Name="MicTestResult" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" FontSize="12.5" Margin="0,6,0,0" Text="Press Test, then say a short sentence. You see the level and the words Windows heard."/>
+   <TextBlock Text="On your screen" FontWeight="SemiBold" Margin="0,10,0,0"/>
+   <Grid Margin="0,5,0,0">
+    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="8"/><ColumnDefinition/></Grid.ColumnDefinitions>
+    <Grid.RowDefinitions><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+    <StackPanel><TextBlock Text="Text" FontSize="12.5" Foreground="{DynamicResource Muted}"/><ComboBox Name="TextColor" Margin="0,3,0,0"/></StackPanel>
+    <StackPanel Grid.Column="2"><TextBlock Text="Background" FontSize="12.5" Foreground="{DynamicResource Muted}"/><ComboBox Name="BackColor" Margin="0,3,0,0"/></StackPanel>
+    <StackPanel Grid.Row="1" Margin="0,6,0,0"><TextBlock Text="Text size" FontSize="12.5" Foreground="{DynamicResource Muted}"/><ComboBox Name="TextSize" Margin="0,3,0,0"/></StackPanel>
+    <StackPanel Grid.Row="1" Grid.Column="2" Margin="0,6,0,0"><TextBlock Text="Cursor speed" FontSize="12.5" Foreground="{DynamicResource Muted}"/><ComboBox Name="PointerSpeed" Margin="0,3,0,0"/></StackPanel>
+   </Grid>
+   <CheckBox Name="DrawOnScreen" Margin="0,8,0,0" Foreground="{DynamicResource Ink}" Content="Let Glidepath draw on the screen to show you things"/>
+   <TextBlock Name="LookResult" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" FontSize="12.5" Margin="0,6,0,0" Text="Or just ask: “make your text yellow”, “bigger text for your answers”, “slow down your cursor”."/>
    <CheckBox Name="KeepHistory" Margin="0,10,0,0" Foreground="{DynamicResource Ink}" Content="Keep request history on this PC"/>
   </StackPanel>
  </Border>
- <Border Background="{DynamicResource Card}" BorderBrush="{DynamicResource Edge}" BorderThickness="1" Padding="6" CornerRadius="12">
+ <Border Name="PromptBar" Background="{DynamicResource Card}" BorderBrush="{DynamicResource Edge}" BorderThickness="1" Padding="6" CornerRadius="12">
   <DockPanel>
     <Button Name="Mic" Padding="0" Background="Transparent" ToolTip="Dictate a request, then press Enter to run">
     <Border CornerRadius="18" BorderBrush="{DynamicResource Ink}" BorderThickness="1.4" Width="34" Height="34"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE720;" HorizontalAlignment="Center" Foreground="{DynamicResource Ink}" FontSize="17"/></Border>
@@ -141,17 +160,30 @@
  <TextBlock Name="Description" Foreground="{DynamicResource Muted}" TextWrapping="Wrap"/>
  <Button Name="UseLocal" Content="Use local Qwen3 VL 2B" Margin="0,8,0,0" Background="{DynamicResource Accent}" Foreground="{DynamicResource OnAccent}" Padding="8,7"/>
  <ComboBox Name="Target" Margin="0,10,0,0" ToolTip="Where Glidepath may look: your whole screen, or just one app"/>
+ <Button Name="ShowHow" Visibility="Collapsed" Content="Show it how" Margin="0,8,0,0" Padding="8,6" Background="{DynamicResource Card}" ToolTip="Do the task above once yourself, and save it as a routine. It asks first."/>
  <Button Name="Live" Background="{DynamicResource AccentSoft}" Foreground="{DynamicResource AccentInk}" Content="●   Talk to Glidepath (hands-free)" FontWeight="SemiBold" Margin="0,10,0,0" Padding="10,7" ToolTip="Ctrl+L"/>
  </StackPanel>
+ <Border Name="Teach" Visibility="Collapsed" Background="{DynamicResource AccentSoft}" CornerRadius="12" Padding="14" Margin="0,12,0,0">
+  <StackPanel>
+   <TextBlock Name="TeachTitle" FontWeight="SemiBold" TextWrapping="Wrap" Foreground="{DynamicResource AccentInk}"/>
+   <TextBlock Name="TeachText" TextWrapping="Wrap" Margin="0,6,0,0" Foreground="{DynamicResource AccentInk}"/>
+   <TextBlock Name="TeachNote" TextWrapping="Wrap" Margin="0,6,0,0" FontSize="12.5" Foreground="{DynamicResource AccentInk}"/>
+   <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+    <Button Name="TeachStart" Content="Start showing" Background="{DynamicResource Accent}" Foreground="{DynamicResource OnAccent}" FontWeight="SemiBold" Padding="12,6" Margin="0,0,8,0"/>
+    <Button Name="TeachDone" Visibility="Collapsed" Content="Done showing" Background="{DynamicResource Accent}" Foreground="{DynamicResource OnAccent}" FontWeight="SemiBold" Padding="12,6" Margin="0,0,8,0"/>
+    <Button Name="TeachCancel" Content="Cancel" Padding="12,6"/>
+   </StackPanel>
+  </StackPanel>
+ </Border>
  <Separator Margin="-16,14,-16,12" Background="{DynamicResource Edge}"/>
  <DockPanel Margin="0,0,0,8"><TextBlock Text="Now" FontWeight="SemiBold" Foreground="{DynamicResource Muted}"/><TextBlock Name="Model" HorizontalAlignment="Right" MaxWidth="320" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Muted}" FontSize="13"/></DockPanel>
  <Border Background="{DynamicResource Card}" CornerRadius="11" Padding="12">
   <StackPanel>
-   <DockPanel><Button Name="Stop" Visibility="Collapsed" Content="■  Stop" Foreground="{DynamicResource Danger}" DockPanel.Dock="Right"/><Button Name="SaveRoutine" Visibility="Collapsed" Content="Save as routine" DockPanel.Dock="Right" Padding="8,4" Margin="6,0,0,0" ToolTip="Replay this task later by typing: run &lt;its request&gt;. No AI needed; confirmations still apply."/><Button Name="Copy" Content="Copy" DockPanel.Dock="Right" Padding="8,4" Margin="6,0,0,0" Background="Transparent" Foreground="{DynamicResource Muted}" ToolTip="Copy this log"/><TextBlock Name="Time" DockPanel.Dock="Right" Margin="8,0" Foreground="{DynamicResource Muted}"/><TextBlock Name="TaskName" Text="Try a demo" FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/></DockPanel>
+   <DockPanel><Button Name="Stop" Visibility="Collapsed" Content="■  Stop" Foreground="{DynamicResource Danger}" DockPanel.Dock="Right"/><Button Name="SaveRoutine" Visibility="Collapsed" Content="Save as routine" DockPanel.Dock="Right" Padding="8,4" Margin="6,0,0,0" ToolTip="Replay this task later by typing: run &lt;its request&gt;. No AI needed; confirmations still apply."/><Button Name="ShowAgain" Visibility="Collapsed" Content="Show it how" DockPanel.Dock="Right" Padding="8,4" Margin="6,0,0,0" ToolTip="Do it once yourself, so that next time it is done your way. It asks first."/><Button Name="Copy" Content="Copy" DockPanel.Dock="Right" Padding="8,4" Margin="6,0,0,0" Background="Transparent" Foreground="{DynamicResource Muted}" ToolTip="Copy this log"/><TextBlock Name="Time" DockPanel.Dock="Right" Margin="8,0" Foreground="{DynamicResource Muted}"/><TextBlock Name="TaskName" Text="Try a demo" FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/></DockPanel>
    <TextBox Name="Log" Background="Transparent" IsReadOnly="True" BorderThickness="0" TextWrapping="Wrap" MaxHeight="200" VerticalScrollBarVisibility="Auto" Padding="0" Margin="0,7,0,0" Foreground="{DynamicResource Muted}" FontFamily="Cascadia Mono, Consolas" FontSize="12.5"/>
   </StackPanel>
  </Border>
- <DockPanel Margin="0,9,0,-4"><Button Name="History" Content="History" Padding="0,4" Background="Transparent" Foreground="{DynamicResource Muted}" ToolTip="Recent requests (Up arrow recalls the last one)"/><TextBlock Name="Shortcut" Text="Ctrl + Space to show Glidepath" HorizontalAlignment="Right" Foreground="{DynamicResource Muted}" FontSize="12"/></DockPanel>
+ <DockPanel Margin="0,9,0,-4"><Button Name="History" Content="History" Padding="0,4" Background="Transparent" Foreground="{DynamicResource Muted}" ToolTip="Recent requests (Up arrow recalls the last one)"/><Button Name="Routines" Visibility="Collapsed" Content="Routines" Padding="0,4" Margin="14,0,0,0" Background="Transparent" Foreground="{DynamicResource Muted}" ToolTip="Saved routines: their versions and how their replays went"/><TextBlock Name="Shortcut" Text="Ctrl + Space to show Glidepath" HorizontalAlignment="Right" Foreground="{DynamicResource Muted}" FontSize="12"/></DockPanel>
  <ListBox Name="Recent" Visibility="Collapsed" MaxHeight="160" BorderThickness="0" Background="Transparent" Foreground="{DynamicResource Ink}">
   <ListBox.ItemTemplate><DataTemplate>
    <DockPanel Margin="0,2">
@@ -160,4 +192,19 @@
    </DockPanel>
   </DataTemplate></ListBox.ItemTemplate>
  </ListBox>
+ <StackPanel Name="Saved" Visibility="Collapsed">
+  <ListBox Name="SavedList" MaxHeight="200" BorderThickness="0" Background="Transparent" Foreground="{DynamicResource Ink}" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+   <ListBox.ItemTemplate><DataTemplate>
+    <StackPanel Margin="0,2">
+     <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"/>
+     <TextBlock Text="{Binding Detail}" TextWrapping="Wrap" Foreground="{DynamicResource Muted}" FontSize="12"/>
+    </StackPanel>
+   </DataTemplate></ListBox.ItemTemplate>
+  </ListBox>
+  <WrapPanel Name="RoutineActions" Visibility="Collapsed" Margin="0,6,0,0">
+   <Button Name="RoutineUse" Content="Use" Margin="0,0,6,6"/>
+   <Button Name="RoutineBack" Margin="0,0,6,6"/>
+   <Button Name="RoutineSwitch" Margin="0,0,6,6"/>
+  </WrapPanel>
+ </StackPanel>
 </StackPanel></ScrollViewer></Border></Window>

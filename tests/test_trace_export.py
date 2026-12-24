@@ -104,3 +104,8 @@ def test_a_real_run_exports_without_what_was_typed_and_replays_the_same_timings(
     assert [[e.get(f) for f in numeric] for e in timings] == [
         [e.get(f) for f in numeric] for e in copy if e["type"] == "timing"
     ]
+
+
+def test_what_went_wrong_and_by_whose_doing_is_kept():
+    row = dict(type="failure", failure="wrong_one", cause="incorrect_reasoning", effect="send", verb="el_press")
+    assert trace_export.value(None, row) == row

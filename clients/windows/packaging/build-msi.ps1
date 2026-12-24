@@ -270,7 +270,10 @@ if (-not $SkipSelfTest) {
   New-Item -ItemType Directory -Force -Path $Reports | Out-Null
   foreach ($Test in @("--settings-test", "--smoke")) {
     $Run = Start-Process -FilePath (Join-Path $Stage "Glidepath.exe") -ArgumentList $Test -WorkingDirectory $Reports -Wait -PassThru
-    if ($Run.ExitCode -ne 0) { throw "Glidepath.exe $Test failed (see $Reports)" }
+    if ($Run.ExitCode -ne 0) {
+      Get-ChildItem -LiteralPath $Reports -Filter "*.txt" | Get-Content | Where-Object { -not $_.StartsWith("ok ") } | ForEach-Object { Write-Host "  $_" }
+      throw "Glidepath.exe $Test failed (see $Reports)"
+    }
   }
   Get-Content -LiteralPath (Join-Path $Reports "smoke.txt") | Select-Object -First 3 | ForEach-Object { Write-Host "  $_" }
   Get-ChildItem -LiteralPath $PyDir -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force

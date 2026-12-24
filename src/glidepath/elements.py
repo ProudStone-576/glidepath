@@ -112,6 +112,7 @@ class ElementTable:
     height: int
     elements: dict[int, dict]
     truncated: bool = False
+    window: str | None = None  # the title of the window they are in, when it is in front
     t: float = field(default_factory=time.monotonic)
 
     def get(self, n: int) -> dict | None:
@@ -202,7 +203,8 @@ def parse_table(data: dict) -> ElementTable:
         if len(out) >= MAX_ELEMENTS:
             break
     capped = len(out) >= MAX_ELEMENTS and len(els) > len(out)
-    return ElementTable(table, seq, w, h, out, truncated=data.get("truncated") is True or capped)
+    truncated = data.get("truncated") is True or capped
+    return ElementTable(table, seq, w, h, out, truncated=truncated, window=_clean_text(data.get("window")))
 
 
 class ElementStore:
@@ -251,6 +253,32 @@ class ElementStore:
             self._replaced.clear()
             await self._replaced.wait()
         return self.latest
+
+    async def filled(self, width: int, height: int, timeout: float) -> ElementTable | None:
+        """The newest table for this frame size, waiting (bounded) for one
+        that lists anything: a window that is still opening lists nothing."""
+        loop = asyncio.get_running_loop()
+        end = loop.time() + timeout
+        while (t := self.for_frame(width, height)) is None or not t.elements:
+            left = end - loop.time()
+            if left <= 0 or not await self.news(left):
+                break
+        return self.for_frame(width, height)
+
+    async def news(self, timeout: float) -> bool:
+        """Wait for the next report from the client: a table, or its state
+        (`poke`). False when none came in time."""
+        self._changed.clear()
+        try:
+            async with asyncio.timeout(timeout):
+                await self._changed.wait()
+        except TimeoutError:
+            return False
+        return True
+
+    def poke(self) -> None:
+        """The client reported something else a waiter may look at: the focus."""
+        self._changed.set()
 
     async def wait_for(self, seq: int, width: int, height: int, timeout: float = 0.3) -> ElementTable | None:
         """The newest table for this frame size, waiting (bounded) for one

@@ -50,6 +50,8 @@ ENUM_KEYS = frozenset(
         "task_id",
         "cmd_id",
         "failure",
+        "cause",
+        "effect",
         "verb",
     }
 )

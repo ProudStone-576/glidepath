@@ -1,7 +1,7 @@
 # The merge gate. Every pull request and every push to main runs the same
 # checks as `make ci` (CONTRIBUTING.md), one job per part, so each job name is
 # a short, stable required check: lint, schema, python-*, rust-*, linux-e2e,
-# msi, gitleaks, audit, workflows, leak-scan, dependency-review.
+# windows-desktop, msi, gitleaks, audit, workflows, leak-scan, dependency-review.
 # Read-only token, no secrets, no pull_request_target, actions pinned by commit.
 name: CI
 
@@ -10,12 +10,31 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      only:
+        description: "all: the merge gate. windows: only the client on a real Windows desktop (tests and the desktop benchmark), for quick tries. eval: real local models on the evaluation tasks (benchmarks/eval), hours. eval-control: only the test of those tasks. eval-voice: only the speech cases. A merge always needs all."
+        type: choice
+        options: [all, windows, eval, eval-control, eval-voice]
+        default: all
+      setups:
+        description: "eval: what to compare, as a JSON list of 'model planner [stronger model]'. The planner is lines (the whole manual, free command lines), step (one bounded choice at a time) or steps (a few, and what is left). All get the same tasks, seed and time."
+        type: string
+        default: '["qwen3-vl:4b-instruct lines", "qwen3-vl:4b-instruct step", "qwen3-vl:4b-instruct steps", "qwen3-vl:2b-instruct steps", "qwen3-vl:2b-instruct steps qwen3-vl:4b-instruct"]'
+      tasks:
+        description: "eval: dev (the tasks the fixes were made with), unseen (held out) or all."
+        type: choice
+        options: [all, dev, unseen]
+        default: all
+      compare:
+        description: "A commit whose Windows client the reaction benchmark also times, on the same machine (it must hold clients/windows/tests/realtime_windows.rs)."
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ inputs.only || 'all' }}${{ inputs.only == 'eval' && github.run_id || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -26,6 +45,7 @@ env:
 jobs:
   lint:
     name: lint
+    if: '!inputs.only || inputs.only == ''all'''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -42,6 +62,7 @@ jobs:
 
   schema:
     name: schema
+    if: '!inputs.only || inputs.only == ''all'''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -56,6 +77,7 @@ jobs:
 
   python:
     name: python-${{ matrix.name }}
+    if: '!inputs.only || inputs.only == ''all'''
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -85,6 +107,7 @@ jobs:
 
   rust:
     name: rust-${{ matrix.name }}
+    if: '!inputs.only || inputs.only == ''all'''
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     strategy:
@@ -119,26 +142,264 @@ jobs:
           export GLIDEPATH_PYTHON
           rustup run "$RUST_TOOLCHAIN" cargo clippy --locked --manifest-path clients/Cargo.toml --workspace --all-targets -- -D warnings
           rustup run "$RUST_TOOLCHAIN" cargo test --locked --manifest-path clients/Cargo.toml
+
+  # The Windows client on the runner's real desktop: its own capture, UI
+  # Automation, hooks and input against real windows.
+  windows-desktop:
+    name: windows-desktop
+    if: "!startsWith(inputs.only, 'eval')"
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Rust toolchain (pinned) and the brain
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          python -m pip install --disable-pip-version-check -e ".[dev]"
       - name: Windows end to end on the runner's desktop (fixture app, UI Automation, capture, hooks)
-        if: runner.os == 'Windows'
         env:
           GLIDEPATH_WINDOWS_E2E: "1"
         # One process per test, as the client runs: win::init and win::backends
         # once per process (src/lib.rs). Building them a second time in one
         # process is not supported yet.
         run: |
+          # Without it the tests that need the brain only say "skipped".
+          GLIDEPATH_PYTHON="$(python -c 'import sys; print(sys.executable)')"
+          export GLIDEPATH_PYTHON
           e2e() { rustup run "$RUST_TOOLCHAIN" cargo test --locked --manifest-path clients/Cargo.toml -p glidepath-windows --test e2e_windows -- "$@"; }
           tests=$(e2e --list --format terse | sed -n 's/: test$//p')
           [ -n "$tests" ] || { echo "no e2e tests listed"; exit 1; }
+          # Every test runs, also after one failed: the job then fails with all their names.
+          failed=""
           for t in $tests; do
             echo "== $t"
-            e2e --exact "$t" --test-threads=1 --nocapture
+            e2e --exact "$t" --test-threads=1 --nocapture || failed="$failed $t"
           done
+          [ -z "$failed" ] || { echo "failed:$failed"; exit 1; }
+      # Times on a shared runner: compared only with other runs of this same
+      # step, never a pass mark.
+      - name: How fast the host reacts (stop, takeover, element tables, idle CPU)
+        if: ${{ !cancelled() }}
+        env:
+          GLIDEPATH_WINDOWS_E2E: "1"
+          COMPARE: ${{ inputs.compare }}
+        run: |
+          mkdir -p .scratch
+          measure() { # <checkout> <name>
+            GLIDEPATH_RT_OUT="$(cygpath -w "$PWD/.scratch/realtime-$2.json")" \
+              rustup run "$RUST_TOOLCHAIN" cargo test --release --locked --manifest-path "$1/clients/Cargo.toml" -p glidepath-windows --test realtime_windows -- --nocapture
+          }
+          # An earlier commit on the same machine, before and after this one:
+          # what differs between its two runs is the machine's noise. Each
+          # checkout has its own build folder: in a shared one cargo takes
+          # the other's program for this one's.
+          if [ -n "$COMPARE" ]; then
+            git fetch --depth 1 origin "$COMPARE"
+            git worktree add .scratch/earlier FETCH_HEAD
+            measure .scratch/earlier earlier-1
+          fi
+          measure . this
+          if [ -n "$COMPARE" ]; then
+            measure .scratch/earlier earlier-2
+          fi
+      # The shipped host and brain on this machine's own Notepad, File
+      # Explorer, Calculator and Edge; only the model is a stand-in.
+      - name: Whole tasks on the runner's own apps, with a stand-in model
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p .scratch
+          rustup run "$RUST_TOOLCHAIN" cargo build --release --locked --manifest-path clients/Cargo.toml -p glidepath-windows --bin desktop
+          # What the steps before opened on this throwaway machine and left running.
+          for app in msedge chrome mspaint; do taskkill //F //T //IM "$app.exe" > /dev/null 2>&1 || true; done
+          python benchmarks/desktop/run.py --yes --host clients/target/release/desktop.exe --out .scratch/desktop-tasks.json
+      # Someone shows a task by hand (real clicks and keys), and it is replayed.
+      - name: Show it how, on the runner's own Edge and Notepad
+        if: ${{ !cancelled() }}
+        run: python benchmarks/desktop/teach.py --yes --host clients/target/release/desktop.exe --out .scratch/teach.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: windows-desktop-times
+          path: |
+            .scratch/*.json
+            .scratch/*.png
+            .scratch/*.log
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 30
+
+  # Real models on real Windows apps (benchmarks/eval), only when asked for:
+  # a shared runner has no graphics card, so a local model takes minutes a task.
+  # A model's score is a finding and fails nothing; the two controls (a solution
+  # by hand, and a script that only says "done") test the tasks and do fail.
+  eval-control:
+    name: eval-control
+    if: inputs.only == 'eval' || inputs.only == 'eval-control'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: The host and the brain
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          python -m pip install --disable-pip-version-check -e ".[dev]"
+          rustup run "$RUST_TOOLCHAIN" cargo build --release --locked --manifest-path clients/Cargo.toml -p glidepath-windows --bin desktop
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: eval-host
+          path: clients/target/release/desktop.exe
+          if-no-files-found: error
+          retention-days: 2
+      - name: A solution by hand passes every task
+        run: python benchmarks/eval/run.py --yes --host clients/target/release/desktop.exe --out .scratch/eval --tasks all --control oracle
+      - name: Saying "done" passes none
+        if: ${{ !cancelled() }}
+        run: python benchmarks/eval/run.py --yes --host clients/target/release/desktop.exe --out .scratch/eval --tasks all --control liar
+      - name: Typed but never saved or sent is not done
+        if: ${{ !cancelled() }}
+        run: python benchmarks/eval/run.py --yes --host clients/target/release/desktop.exe --out .scratch/eval --control unfinished
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: eval-control
+          path: .scratch/eval/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 30
+
+  # Speech through the shipped host, with real recognition on the runner. The
+  # voice is Windows speech synthesis. A runner has no microphone and no keys,
+  # so those cases say "not run". Also the one-command runner, up to its list.
+  eval-voice:
+    name: eval-voice
+    if: inputs.only == 'eval-voice'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: The host, the brain and the speech model
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          python -m pip install --disable-pip-version-check -e ".[dev,local-stt]" &
+          rustup run "$RUST_TOOLCHAIN" cargo build --release --locked --manifest-path clients/Cargo.toml -p glidepath-windows --bin desktop
+          wait %1
+          python -m glidepath speech-model install whisper:small
+      - name: Twelve things said, and what they did
+        run: python benchmarks/eval/voice.py --yes --host clients/target/release/desktop.exe --out .scratch/voice/voice.json
+      - name: From the speakers to the microphone, where there are any
+        if: ${{ !cancelled() }}
+        run: python benchmarks/eval/voice.py --yes --host clients/target/release/desktop.exe --out .scratch/voice/loop.json --loop --only "open an app"
+      - name: The one-command runner finds what it needs
+        if: ${{ !cancelled() }}
+        shell: powershell
+        run: powershell -ExecutionPolicy Bypass -File benchmarks\eval\run.ps1 -ListOnly
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: eval-voice
+          path: .scratch/voice/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 30
+
+  eval-models:
+    name: eval-models
+    # Also when the control failed a task: its report says which one not to count.
+    if: ${{ !cancelled() && inputs.only == 'eval' }}
+    needs: eval-control
+    runs-on: windows-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        setup: ${{ fromJSON(inputs.setups || '[]') }}
+        part: [0, 1, 2, 3]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: eval-host
+          path: .scratch/host
+      - name: The brain, Ollama and the models
+        env:
+          SETUP: ${{ matrix.setup }}
+        run: |
+          read -r model _ stronger <<< "$SETUP"
+          python -m pip install --disable-pip-version-check -e ".[dev]"
+          curl -fsSL --retry 3 -o .scratch/ollama.zip "https://github.com/ollama/ollama/releases/download/v0.40.25/ollama-windows-amd64.zip"
+          sha256sum .scratch/ollama.zip
+          mkdir -p .scratch/ollama
+          (cd .scratch/ollama && 7z x -y -bso0 -bsp0 ../ollama.zip -x'!lib/ollama/cuda*' -x'!lib/ollama/rocm*')
+          rm .scratch/ollama.zip
+          OLLAMA_CONTEXT_LENGTH=8192 OLLAMA_KEEP_ALIVE=-1 OLLAMA_NUM_PARALLEL=1 \
+            nohup .scratch/ollama/ollama.exe serve > .scratch/ollama.log 2>&1 &
+          for _ in $(seq 30); do curl -fs http://127.0.0.1:11434/api/version && break; sleep 1; done
+          for m in $model $stronger; do .scratch/ollama/ollama.exe pull "$m" > /dev/null 2>&1; done
+          .scratch/ollama/ollama.exe list
+      - name: The tasks
+        env:
+          SETUP: ${{ matrix.setup }}
+          PART: ${{ matrix.part }}
+          TASKS: ${{ inputs.tasks }}
+        run: |
+          read -r model planner stronger <<< "$SETUP"
+          python benchmarks/eval/run.py --yes --host .scratch/host/desktop.exe --out .scratch/eval \
+            --model "ollama:$model" --planner "$planner" ${stronger:+--stronger "ollama:$stronger"} \
+            --tasks "$TASKS" --shard "$PART/4" --task-seconds 600
+      - name: Name the files after the setup
+        id: name
+        if: ${{ !cancelled() }}
+        env:
+          SETUP: ${{ matrix.setup }}
+        run: echo "slug=$(echo "$SETUP" | tr -c 'a-zA-Z0-9\n' '-')" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: eval-${{ steps.name.outputs.slug }}-${{ matrix.part }}
+          path: |
+            .scratch/eval/
+            .scratch/ollama.log
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 30
 
   # The Linux client's real backends against a virtual display, and the
   # AppImage build (never uploaded). Linux only, so no make target.
   linux-e2e:
     name: linux-e2e
+    if: '!inputs.only || inputs.only == ''all'''
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -173,6 +434,7 @@ jobs:
 
   gitleaks:
     name: gitleaks
+    if: '!inputs.only || inputs.only == ''all'''
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -188,6 +450,7 @@ jobs:
 
   audit:
     name: audit
+    if: '!inputs.only || inputs.only == ''all'''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -202,6 +465,7 @@ jobs:
 
   workflows:
     name: workflows
+    if: '!inputs.only || inputs.only == ''all'''
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -216,6 +480,7 @@ jobs:
 
   leak-scan:
     name: leak-scan
+    if: '!inputs.only || inputs.only == ''all'''
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -251,6 +516,7 @@ jobs:
   # menu entry, the installed brain) and removed (check-msi.ps1).
   msi:
     name: msi
+    if: '!inputs.only || inputs.only == ''all'''
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -268,9 +534,24 @@ jobs:
       - name: Build the MSI
         shell: pwsh
         run: clients/windows/packaging/build-msi.ps1 -HostPython python
+      # The panel and its drawings as the self-tests rendered them.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: desktop-self-test
+          path: clients/windows/packaging/out/self-test/
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Install, check and remove the MSI
         shell: pwsh
         run: |
           $msi = @(Get-ChildItem clients/windows/packaging/out -Filter "Glidepath-*-x64.msi")
           if ($msi.Count -ne 1) { throw "expected one built MSI, found $($msi.Count)" }
           clients/windows/packaging/check-msi.ps1 -Msi $msi[0].FullName
+      # Not signed and not a release: a build of this commit to try.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: glidepath-msi-unsigned
+          path: clients/windows/packaging/out/Glidepath-*-x64.msi
+          if-no-files-found: error
+          retention-days: 14
