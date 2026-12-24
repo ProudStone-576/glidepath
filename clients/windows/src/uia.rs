@@ -285,6 +285,14 @@ pub fn act_error(hresult: i32) -> Option<&'static str> {
     matches!(hresult as u32, NOT_ENABLED | NOT_AVAILABLE).then_some("stale_target")
 }
 
+/// A press that has nothing to do but put the caret in a text field. When its
+/// pattern call fails, focusing it is the same step and not a second one, and
+/// when that fails too nothing was done. Measured: Edge's address bar offers
+/// Invoke and answers E_FAIL to it, which ended the whole task.
+pub fn only_focuses(e: &UiaElement, action: &AxAction) -> bool {
+    matches!(action, AxAction::Press | AxAction::Focus) && role(e.control_type) == "field" && !e.is_password
+}
+
 /// Pick the pattern for an action, without the pointer. `current` is the
 /// field's ValuePattern.Value read just before (never for a password field);
 /// typed text is appended to it. `background` is the session mode: in
@@ -533,6 +541,21 @@ mod tests {
             ..Default::default()
         };
         assert!(plan_act(&text, &AxAction::Press, None, false).is_err());
+    }
+
+    #[test]
+    fn only_a_press_on_a_plain_text_field_may_end_as_focus() {
+        let of = |control_type, is_password| UiaElement {
+            control_type,
+            is_password,
+            ..Default::default()
+        };
+        assert!(only_focuses(&of(control::EDIT, false), &AxAction::Press));
+        assert!(!only_focuses(&of(control::EDIT, true), &AxAction::Press), "password");
+        assert!(!only_focuses(&of(control::EDIT, false), &AxAction::Insert("x".into())));
+        // A button that failed may have acted: never a second try.
+        assert!(!only_focuses(&of(control::BUTTON, false), &AxAction::Press));
+        assert!(!only_focuses(&of(control::DOCUMENT, false), &AxAction::Press));
     }
 
     #[test]

@@ -500,7 +500,7 @@ impl Uia {
         };
         let act = uia::plan_act(&e, action, current.as_deref(), self.background)?;
         // SAFETY: pattern calls on a live element of the bound target.
-        unsafe {
+        let done = unsafe {
             match &act {
                 UiaAct::Invoke => live
                     .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
@@ -522,8 +522,17 @@ impl Uia {
                     .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
                     .and_then(|p| p.SetValue(&BSTR::from(v.as_str()))),
             }
+        };
+        if done.is_err() && uia::only_focuses(&e, action) {
+            // SAFETY: focus calls on the same live element.
+            let there = unsafe { live.SetFocus().is_ok() || live.CurrentHasKeyboardFocus().is_ok_and(|b| b.as_bool()) };
+            return if there {
+                Ok(UiaAct::Focus.via())
+            } else {
+                Err("stale_target".into())
+            };
         }
-        .map_err(|e| uia::act_error(e.code().0).map_or_else(|| err("act")(e), Into::into))?;
+        done.map_err(|e| uia::act_error(e.code().0).map_or_else(|| err("act")(e), Into::into))?;
         Ok(act.via())
     }
 }

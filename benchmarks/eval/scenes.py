@@ -420,7 +420,9 @@ def best_branch(w):
     return Plan(
         f"open the page of the branch that has the most {thing}s left",
         lambda: wait_for(lambda: w.opened()[-1:] == [f"branch-{best.lower()}"]),
-        walk(hit(best, roles=("link",))),
+        # The address bar first: pressing it ended the task of three models (it refuses the
+        # press Windows offers for it).
+        walk(hit("Address and search bar", roles=("field",)), hit(best, roles=("link",))),
     )
 
 

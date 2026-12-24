@@ -110,6 +110,7 @@ What the runs and the controls found in Glidepath itself, all fixed since:
   nor which button its last number had meant (it did a finished task four more times).
 - The question before a deletion by key did not name what would be deleted.
 - `type 20 "Noor"`, a control without its `#`, was typed as those characters.
+- Pressing the browser's address bar ended the whole task, every time.
 - An answer that repeats one line was read to its end, for up to three minutes.
 
 ## Speech
