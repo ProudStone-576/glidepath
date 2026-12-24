@@ -26,14 +26,14 @@ The installer puts in the app, the Windows clients and a private Python runtime 
 | | |
 |---|---|
 | **Four modes** | **Preview** shows the plan on your real screen and clicks nothing. **One app** works inside an app you pick while your mouse stays yours. **Take over** moves your mouse and types. **Teach me** points at each step while you click. |
-| **Any model** | One `vendor:model` string. Keys are saved encrypted with Windows DPAPI for your account. Local models need no key and send nothing off your PC. |
+| **Any model** | One `vendor:model` string. Keys are saved encrypted with Windows DPAPI for your account. Local models need no key and send nothing off your PC. They are asked small questions, a few steps at a time among the controls on the screen, because they cannot carry a whole task. |
 | **Warm planner** | The planner starts as soon as you pick a model and stays warm, so a request on a warm planner runs in about 0.4 s from Run to the last step of the offline demo. |
 | **Live voice** | Two ways, chosen in Settings. **Phrase by phrase** starts a task for each sentence; Windows Speech or local Whisper keep audio on your PC. **A real conversation** with Gemini Live or OpenAI Realtime (your own key) hears you while you speak, watches the screen, can start on a step before you finish, and answers aloud. |
 | **Type or talk** | While Glidepath listens you can also type: it is the same conversation. |
 | **Draws on your screen** | Circles, arrows, numbered steps, ink, labels and written answer cards appear on a click-through layer over your apps, on the thing they are about. They fade by themselves; `Esc` clears them. |
 | **Looks how you like** | Say or type “make your text yellow”, “bigger text for your answers” or “slow down your cursor”. It changes at once, without the AI. Also in Settings. |
 | **On-screen companion** | A click-through marker flies to where Glidepath is about to act and shows its replies. |
-| **Safety** | Asks before sending, deleting, paying or entering credentials. Esc twice stops everything. A key, click or scroll of yours while it acts, or up to 1.5 seconds after, stops it; hands-free it goes on listening. |
+| **Safety** | What you asked for sets the limits, not what the model or a page says: a step you did not ask for, such as closing an account because a page says so, is refused. Asks before sending, deleting, paying or entering credentials. Esc twice stops everything. A key, click or scroll of yours while it acts, or up to 1.5 seconds after, stops it; hands-free it goes on listening. |
 | **History** | The last 50 requests with result and duration. Turn it off and it is cleared. |
 | **Easy for everyone** | A welcome guide on first launch, one-click example requests, plain-language settings with a "Where do I get a key?" link, and a microphone test that tells you exactly what is wrong (muted, too quiet, or not understood). |
 | **Fits Windows** | Light and dark theme that follows Windows, a tray menu with Stop, a notification when a hidden request finishes, one instance. |
@@ -138,6 +138,13 @@ glidepath run --provider fake:demo --decider local --text hi
 glidepath mcp                                          # let other agents use Glidepath through MCP
 glidepath update check                                 # signed updates only
 ```
+
+A small local model can hand over to a stronger one when it gets nowhere:
+`GLIDEPATH_STRONGER_PROVIDER=anthropic:...` (or `stronger_provider` in
+`~/.config/glidepath/config.toml`). It is off until you name one, because it sends your
+screen to that provider and uses your key. `planner` chooses how a model is asked
+(`auto`, `lines`, `step`, `steps`); [benchmarks/eval](benchmarks/eval/README.md) has the
+measurements.
 
 ## Repository layout
 

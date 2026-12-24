@@ -41,7 +41,7 @@ from ..act.keys import KEY_CODES, normalize_key
 from ..safety.authority import Grants, binding, expectation
 from ..safety.consequence import digest
 from ..safety.gate import MODIFIER_KEYS, UNKNOWN_FOCUS, SafetyGate, _unside, Verdict
-from ..safety.scope import ASK, CONSEQUENTIAL, NO, SETTING_ROLES, Ruling, Scope, effect_of
+from ..safety.scope import ASK, CONSEQUENTIAL, NO, OK, SETTING_ROLES, Ruling, Scope, effect_of
 from ..tasks.routines import Recording
 
 
@@ -1009,11 +1009,19 @@ class SessionBrain(Brain):
         may be a slip. A planner that comes back to it follows the page."""
         if cmd.verb not in MUTATING:
             return False
+        if label := self._label_as_text(cmd):
+            self._not_run(cmd)
+            self._failure(failures.LABEL_AS_TEXT, True, verb=cmd.verb)
+            self._soft_skip(
+                cmd, timing, assessment, f"{quote(label)} is what the field is called, not what to write in it"
+            )
+            return True
         r = self.gate.ruling(cmd, targets)
         el = command_element(cmd) or next((t for t in targets if isinstance(t, dict)), None)
-        other = self.gate.scope.other_one(el) if r.action == ASK and self.gate.scope and el else ""
+        other = self.gate.scope.other_one(el) if r.action != OK and self.gate.scope and el else ""
         if other and other not in self._others_told:
-            # A slip of the model, most likely: it is told, and the user is asked only if it insists.
+            # A slip of the model, most likely: it is told, and only if it insists is the
+            # user asked, or the step refused where the request leaves no doubt.
             self._others_told.add(other)
             self._not_run(cmd)
             self._failure(failures.WRONG_ONE, True, verb=cmd.verb, effect=r.effect)
@@ -1036,6 +1044,15 @@ class SessionBrain(Brain):
         if self._outside > OUTSIDE_STEPS:
             self.killswitch.trigger(f"it kept going for something you did not ask for ({r.reason.split(': ', 1)[-1]})")
         return True
+
+    def _label_as_text(self, cmd) -> str:
+        """The name of a field where its content belongs. Measured with
+        qwen3-vl:8b: a card printed with "Branch Name" as the branch."""
+        if cmd.verb not in ("type", "el_type") or self.table is None:
+            return ""
+        text = str(cmd.args.get("text") or "").strip()
+        fields = {element_name(e) for e in self.table.elements.values() if str(e.get("role") or "") in TEXT_ROLES}
+        return text if text in fields and text.casefold() not in self.task.casefold() else ""
 
     def _note_done(self, cmd) -> None:
         """Remember the last consequential step, and what ran after it; and
@@ -1621,7 +1638,7 @@ class SessionBrain(Brain):
             self._log("subgoal_met", turn=turn, goals=[g.goal for g in met])
             self._grow(TURNS_PER_SUBGOAL * len(met))
             return
-        if not self._turn_actions:
+        if not self._turn_actions or self._only_looked:
             return
         self._quiet += 1
         nxt = o.next_goal()

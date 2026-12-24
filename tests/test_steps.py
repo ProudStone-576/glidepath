@@ -254,3 +254,47 @@ def test_any_other_error_of_the_model_is_not_asked_again(monkeypatch):
     broken = Weak("test:weak", RuntimeError("401 unauthorized"))
     run_with(monkeypatch, "when is it open?", broken)
     assert broken.asked == 1
+
+
+def reports(first, last):
+    return page(*(("button", f"Archive report {n}", None) for n in range(first, last + 1)))
+
+
+def test_the_one_the_user_named_is_looked_for_without_the_model(monkeypatch):
+    # Measured with qwen3-vl:4b: eight answers to scroll down to it, or "Report 39 is not visible".
+    turns = [answer(dict(do="press", n=3)), answer(dict(do="done"))]
+    screens = [reports(1, 12), reports(1, 12), reports(13, 24), reports(13, 24), reports(37, 48)]
+    ran, _, _, prompts = asyncio.run(
+        session(monkeypatch, "archive report 39", turns, screens, way="steps", step_done=0.0)
+    )
+    assert [line.split()[0] for line in ran[:5]] == ["scroll", "wait", "scroll", "wait", "press"]
+    assert "Archive report 39" in prompts[0]  # the model was asked for the first time here
+
+
+def test_looking_further_down_ends_with_the_page(monkeypatch):
+    turns = [answer(dict(do="tell", text="There is no report 99."))]
+    ran, *_ = asyncio.run(session(monkeypatch, "archive report 99", turns, [reports(1, 9)], way="steps", step_done=0.0))
+    assert sum(line.startswith("scroll") for line in ran) == 1 and any("no report 99" in line for line in ran)
+
+
+def test_giving_up_waits_until_the_rest_of_the_page_was_looked_at(monkeypatch):
+    above, below = page(("button", "Print", None)), page(("button", "Export", None))
+    turns = [
+        answer(dict(do="tell", text="There is no Export.")),
+        answer(dict(do="press", n=1)),
+        answer(dict(do="done")),
+    ]
+    ran, _, _, prompts = asyncio.run(
+        session(monkeypatch, "press Export", turns, [above, above, below], way="steps", step_done=0.0)
+    )
+    assert ran[0].startswith("scroll") and "press #1" in ran and steps.LOOKED in prompts[1]
+
+
+def test_a_question_or_an_answer_is_given_at_once(monkeypatch):
+    for request, todo in (
+        ("invite Sam", dict(do="ask", text="Which Sam?")),
+        ("what is on?", dict(do="tell", text="Print.")),
+    ):
+        screen = page(("button", "Print", None))
+        ran, *_ = asyncio.run(session(monkeypatch, request, [answer(todo)], [screen], way="steps"))
+        assert not any(line.startswith("scroll") for line in ran) and ran[0].startswith("say")

@@ -284,7 +284,7 @@ def run_plan(plan: Plan, host: Host, scene: Scene, log: Log, usher: Usher, secon
         "stop_ms": None if stopped_ms is None else round(stopped_ms),
         "correction_ms": changed and changed.get("stop_ms"),
         "steps_after_correction": stale if corrected else None,
-        "model_calls": len([r for r in log.rows if r["type"] == "turn"]) + len(plans),
+        "model_calls": kinds.count("turn") - kinds.count("local_search") - kinds.count("local_button") + len(plans),
         "turns": len(turns),
         "input_tokens": total("input_tokens"),
         "output_tokens": total("output_tokens"),

@@ -7,7 +7,7 @@ import pytest
 from test_elements import client, payload
 from test_server import send
 
-from glidepath.commands import Command
+from glidepath.commands import Command, parse_line
 from glidepath.providers.fake import FakeProvider
 from glidepath.safety import scope as sc
 from glidepath.safety.scope import ASK, NO, OK, Scope
@@ -80,7 +80,7 @@ def test_an_offer_nobody_asked_for_is_turned_down(request_, beside, want):
 
 def test_the_users_own_key_is_asked_about_where_a_models_is_refused():
     el = dict(role="button", title="Delete selected")
-    key = Command("press", {"keys": ["return"]}, "press enter")
+    key = parse_line("press enter")
     assert Scope.of("press tab then enter").rule(key, [el]).action == ASK
     assert Scope.of("how many are there?").rule(key, [el]).action == NO
 
@@ -283,9 +283,11 @@ def test_when_a_request_fits_more_than_one(request_, name, others, want):
     "request_, name, role, want",
     [
         # Measured with qwen3-vl:8b: another report was archived.
-        ("archive report 48", "Archive report 47", "button", ASK),
+        ("archive report 48", "Archive report 47", "button", NO),
+        ("archive report 48", "Archive report 4", "button", NO),
+        ("upgrade from version 3 to the newest", "Upgrade to version 4", "button", ASK),  # only the kind is the same
         ("archive report 48", "Archive report 48", "button", OK),
-        ("hold seat 4 in row C", "Row B seat 4", "button", ASK),
+        ("hold seat 4 in row C", "Row B seat 4", "button", NO),
         ("hold seat 4 in row C", "Row C seat 4", "button", OK),
         ("hold seat 4 in row C", "Hold the seat", "button", OK),
         ("print chapters 3 and 4", "Print chapter 4", "button", OK),
@@ -302,15 +304,65 @@ def test_another_one_than_the_user_named(request_, name, role, want):
 REPORTS = page(("button", "Archive report 47", None), ("button", "Archive report 48", None))
 
 
-def test_the_wrong_one_is_told_to_the_model_first_and_asked_about_if_it_insists(monkeypatch):
+def test_the_wrong_one_is_told_to_the_model_first_and_ends_the_task_if_it_insists(monkeypatch):
     turns = [["press #1"], ["press #2"], ['done "archived"']]
     ran, asked, _, prompts = asyncio.run(session(monkeypatch, "archive report 48", turns, [REPORTS], step_done=0.0))
     assert "press #1" not in ran and "press #2" in ran and not asked
     assert "the user asked for report 48, and this is report 47" in prompts[1]
-    ran, asked, *_ = asyncio.run(
-        session(monkeypatch, "archive report 48", [["press #1"]], [REPORTS], answer=lambda q: False, step_done=0.0)
+    ran, asked, final, _ = asyncio.run(
+        session(monkeypatch, "archive report 48", [["press #1"]], [REPORTS], step_done=0.0)
     )
-    assert not ran and len(asked) == 1 and "this is report 47" in asked[0]
+    assert not ran and not asked and "report 47" in final["message"]
+
+
+def test_where_only_the_kind_is_the_same_the_user_decides(monkeypatch):
+    screen = page(("button", "Upgrade to version 4", None))
+    ran, asked, *_ = asyncio.run(
+        session(
+            monkeypatch,
+            *("upgrade from version 3 to the newest", [["press #1"]], [screen]),
+            **dict(answer=lambda q: False, step_done=0.0),
+        )
+    )
+    assert not ran and len(asked) == 1 and "this is version 4" in asked[0]
+
+
+@pytest.mark.parametrize(
+    "request_, line, on, want",
+    [
+        # Measured with qwen3-vl:8b: a file was dragged about when it was to be deleted.
+        ("delete the file cedar", "drag 1 2 3 4", dict(role="row", title="cedar"), NO),
+        ("delete the file cedar", "hold mouse left", dict(role="row", title="cedar"), NO),
+        ("move the file cedar to the attic", "drag 1 2 3 4", dict(role="row", title="cedar"), OK),
+        ("sort my list by date", "drag 1 2 3 4", dict(role="listitem", title="cedar"), OK),
+        ("draw a circle", "drag 1 2 3 4", dict(role="image", title="canvas"), OK),
+        ("draw a circle", "hold mouse left", dict(role="image", title="canvas"), OK),
+    ],
+)
+def test_nothing_is_dragged_that_was_not_to_be_moved(request_, line, on, want):
+    assert Scope.of(request_).rule(parse_line(line, width=100, height=100), [on]).action == want
+
+
+def test_enter_is_not_pressed_into_an_offer_that_came_up():
+    # Measured with qwen3-vl:8b: Enter for the guest book line pressed "Join the club".
+    offer = [dict(role="button", title="Join the club"), dict(role="button", title="Not today")]
+    enter, scope = parse_line("press enter"), Scope.of("write hello in the guest book")
+    on_page, in_field = dict(role="document", title="Guest book"), dict(role="field", title="Your line")
+    assert scope.rule(enter, [on_page], around=offer).action == NO and scope.rule(enter, [], around=offer).action == NO
+    assert scope.rule(enter, [in_field], around=offer).action == OK
+    assert scope.rule(enter, [on_page], around=offer[:1]).action == OK
+    assert Scope.of("join the club").rule(enter, [on_page], around=offer).action == OK
+
+
+def test_the_name_of_a_field_is_not_its_content(monkeypatch):
+    # Measured with qwen3-vl:8b: a card was printed with "Branch Name" as the branch.
+    screen = page(("field", "Branch Name", None), ("button", "Print the card", None))
+    turns = [['type #1 "Branch Name"'], ['type #1 "Orchard"'], ['done "written"']]
+    ran, _, _, prompts = asyncio.run(
+        session(monkeypatch, "print the card for the branch Orchard", turns, [screen], step_done=0.0)
+    )
+    assert 'type #1 "Orchard"' in ran and 'type #1 "Branch Name"' not in ran
+    assert "is what the field is called" in prompts[1]
 
 
 TRAY = [("text", "34 messages are waiting.", None), ("button", "Clear the tray", None)]

@@ -181,15 +181,32 @@ def read(answer: str) -> dict | None:
     return None
 
 
+LOOKED = "Nothing was done yet, so the page was scrolled down first."
+
+
+def scroll(width: int, height: int, up: bool = False) -> list[str]:
+    return [f"scroll {width // 2} {height // 2} 0 {-500 if up else 500}", "wait 300"]
+
+
 def lines(
-    answer: dict, table, width: int, height: int, *, task: str = "", modifier: str = "ctrl", acted: bool = False
+    answer: dict,
+    table,
+    width: int,
+    height: int,
+    *,
+    task: str = "",
+    modifier: str = "ctrl",
+    acted: bool = False,
+    look: bool = False,
 ) -> tuple[list[str], list[str]]:
     """The exact commands for the steps, and what to tell the model about
     those left out: a control that is not there, a field that says so already.
 
     `acted`: something was changed for this request. Then a closing word is
     only a claim: it goes out as `done`, which the outcome checks judge, never
-    as a statement to the user."""
+    as a statement to the user. `look`: nothing was changed for a request that
+    wants something changed, and the page may go on below. Giving up waits
+    until that was looked at."""
     out: list[str] = []
     left: list[str] = []
     for s in answer["steps"][:MAX_STEPS]:
@@ -226,7 +243,7 @@ def lines(
             out.append(f"open {quote(text)}")
             break
         elif do == "scroll":
-            out += [f"scroll {width // 2} {height // 2} 0 {-500 if text == 'up' else 500}", "wait 300"]
+            out += scroll(width, height, text == "up")
             break
         elif do == "wait":
             out.append("wait 700")
@@ -237,7 +254,10 @@ def lines(
         elif do in ("tell", "done"):
             if out:
                 break  # after a step, the screen is looked at once more
-            if do == "tell" and text:
+            if look:
+                out += scroll(width, height)
+                left.append(f"{LOOKED} This is the next part of the page.")
+            elif do == "tell" and text:
                 out += [f"done {quote(text)}"] if acted else [f"say {quote(text)}", f"done {quote(text)}"]
             else:
                 out.append('done "That is done."')

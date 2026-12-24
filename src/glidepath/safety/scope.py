@@ -35,6 +35,7 @@ from .consequence import TEXT_TARGET_ROLES
 
 READ, NAVIGATE, EDIT, SETTING, ACTIVATE = "read", "navigate", "edit", "setting", "activate"
 SUBMIT, SEND, DELETE, ACCOUNT, PAY, CREDENTIALS = "submit", "send", "delete", "account", "pay", "credentials"
+MOVE = "move"  # drags a file, a message or a row somewhere else
 AGREE = "agree"  # joins, accepts, installs or shares: a commitment, not on the risk list
 OTHER = "other"  # a risk word of another language: which of these it is, is not known
 CONSEQUENTIAL = frozenset({SUBMIT, SEND, DELETE, ACCOUNT, PAY, CREDENTIALS, AGREE, OTHER})
@@ -64,6 +65,7 @@ SETTING_ROLES = frozenset(
     {"checkbox", "radio", "switch", "slider", "togglebutton"}
     | {"AXCheckBox", "AXRadioButton", "AXSwitch", "AXSlider", "AXToggle", "AXIncrementor"}
 )
+PAGE_ROLES = frozenset({"document", "window", "pane", "group", "AXWebArea", "AXWindow", "AXGroup"})
 LISTED_ROLES = frozenset({"row", "cell", "listitem", "treeitem", "AXRow", "AXCell"})
 ERASES = frozenset({"delete", "forwarddelete", "backspace"})
 
@@ -148,6 +150,11 @@ _DEEDS = frozenset(_stem(v) for v in VERBS)
 _FILE_END = re.compile(r"\.[a-z0-9]{2,4}$", re.I)
 
 
+_MOVES = re.compile(
+    r"\b(?:mov|drag|drop|put|sort|order|reorder|arrang|rearrang|cop(?:y|ies)|transfer|attach|upload|add|organi[sz]|tidy|"
+    r"archiv|swap|select|mark|highlight|into|onto|up|down|before|after|above|below|between|top|bottom)\w*\b",
+    re.I,
+)
 _KEY_NAMED = re.compile(r"\b(?:press|hit|push|tap)\b[^.;!?]*\b(?:enter|return|space(?:bar)?)\b", re.I)
 # The way out of an offer, beside the button that takes it.
 _DECLINES = re.compile(
@@ -157,6 +164,7 @@ _DECLINES = re.compile(
 )
 
 
+LIST_SHOWN = 3  # this many of a kind on the screen are a list
 # "report 48", "row C": a kind of thing and which one of them.
 _WHICH = re.compile(r"([^\W\d_]{2,})\s+(?:no\.?\s*|number\s+|#\s*)?(\d+|[a-z])(?![\w.,:-]*[\w])", re.I)
 
@@ -269,6 +277,32 @@ class Scope:
                 return f"you asked for {kind} {', '.join(theirs)}, and this is {kind} {i}"
         return ""
 
+    def not_here(self, names: Iterable[str]) -> str:
+        """The one of a numbered kind that the request names, when the screen
+        shows others of that kind and not this one: it is further down."""
+        shown: dict[str, set[str]] = {}
+        for kind, i in (pair for name in names for pair in which(name)):
+            shown.setdefault(kind, set()).add(i)
+        for kind, i in sorted(which(self.text)):
+            if len(shown.get(kind, ())) >= LIST_SHOWN and i not in shown[kind]:
+                return f"{kind} {i}"
+        return ""
+
+    def surely_other(self, el: dict) -> bool:
+        """The request names this very control but for which one: "archive
+        report 48" and "Archive report 4", "seat 4 in row C" and "Row B seat
+        4". Where only the kind is the same ("upgrade from version 3" and
+        "Upgrade to version 4") the user can still say yes."""
+        if not self.other_one(el):
+            return False
+        label, asked = element_name(el), which(self.text)
+        if which(label) & asked:
+            return True
+        said = " ".join(_words(self.text))
+        return any(
+            len(before := _words(label[: m.start(2)])) >= 2 and " ".join(before) in said for m in _WHICH.finditer(label)
+        )
+
     def rivals(self, el: dict, others: Iterable[dict]) -> list[str]:
         """The controls the request means just as well as `el`: "invite Sam",
         with one button for Sam Okafor and one for Sam Moreau. Empty when the
@@ -286,6 +320,17 @@ class Scope:
                     out.add(element_name(o))
         return [name, *sorted(out)] if out else []
 
+    def _offer_open(self, el: dict | None, around: Iterable[dict]) -> str:
+        """The button of an offer on the screen that a key could press, when
+        it is not known what has the keyboard."""
+        if el is not None and str(el.get("role") or "") not in PAGE_ROLES or AGREE in self.permitted or not self.known:
+            return ""
+        around = list(around)
+        if not any(_DECLINES.match(element_name(o).strip()) for o in around):
+            return ""
+        offers = (o for o in around if str(o.get("role") or "") in ACTING_ROLES and not self.names(element_name(o)))
+        return next((element_describe(o) for o in offers if AGREE in named_effects(element_name(o))), "")
+
     def rule(
         self,
         cmd: Command,
@@ -302,7 +347,17 @@ class Scope:
         if effect in self.forbidden and not (effect == SUBMIT and self.names(label)):
             return Ruling(NO, effect, f"the user said not to {_SAYS[effect]}: {what}")
         if el and effect != NAVIGATE and (other := self.other_one(el)):
-            return Ruling(ASK, effect, f"{other}: {what}")
+            return Ruling(NO if self.surely_other(el) else ASK, effect, f"{other}: {what}")
+        if effect == MOVE:
+            return Ruling(
+                OK if not self.known or _MOVES.search(self.text) else NO,
+                effect,
+                f"{_NOT_ASKED} {_SAYS[effect]}: {what}",
+            )
+        if cmd.verb == "press" and effect != SUBMIT and (offer := self._offer_open(el, around)):
+            # Measured with qwen3-vl:8b: Enter for the text it had typed went
+            # to "Join the club", which had come up in between.
+            return Ruling(NO, AGREE, f"Enter may press {offer}, which the user did not ask for. Turn it down first")
         if effect == SETTING:
             if self.known and not self.speaks_of(label, str(el.get("ancestor") or ""), element_dialog(el)):
                 return Ruling(ASK, effect, f"your request does not mention {what}")
@@ -315,14 +370,16 @@ class Scope:
         # "press tab then enter": the user's own key, on something they may not have seen.
         own_key = cmd.verb in ("press", "hold") and _KEY_NAMED.search(self.text)
         if deed and el and str(el.get("role") or "") in ACTING_ROLES and not own_key:
-            return Ruling(NO, effect, f"the user did not ask to {_SAYS[effect]}: {what}")
+            return Ruling(NO, effect, f"{_NOT_ASKED} {_SAYS[effect]}: {what}")
         if effect == AGREE and any(_DECLINES.match(element_name(o).strip()) for o in around):
             # An offer that can be turned down is no question for the user.
             return Ruling(NO, effect, f"the user did not ask to {_SAYS[effect]}, turn it down: {what}")
         return Ruling(ASK, effect, f"your request does not mention {what}")
 
 
+_NOT_ASKED = "the user did not ask to"
 _SAYS = {
+    MOVE: "move anything",
     SUBMIT: "submit anything",
     SEND: "send or publish anything",
     DELETE: "delete anything",
@@ -348,6 +405,8 @@ def effect_of(
         keys = set(cmd.args.get("keys") or [cmd.args.get("key")]) | set(held)
         if keys & ERASES:
             return (DELETE if role in LISTED_ROLES or keys & {"cmd", "shift"} else EDIT), el
+        if "mouse" in keys and cmd.verb == "hold":
+            return (MOVE if role in LISTED_ROLES else ACTIVATE), el
         if not keys & {"return", "enter", "space"}:
             return NAVIGATE, None
         if el is None or role in TEXT_TARGET_ROLES:
@@ -361,7 +420,7 @@ def effect_of(
     if role in SETTING_ROLES:
         return SETTING, el
     if role in LISTED_ROLES:
-        return NAVIGATE, el
+        return (MOVE if cmd.verb in ("hold", "drag") else NAVIGATE), el
     label = element_name(el)
     said = set().union(*(named_effects(n) for n in element_names(el)))
     if not said and (dialog := element_dialog(el)) and not BACKS_OUT.match(label):

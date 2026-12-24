@@ -432,6 +432,9 @@ class Brain:
         self.user_idle = user_idle
         self.confirmed: list[str] = []
         self._acted_on: dict[int, str] = {}  # entry of `confirmed` -> the control its number stood for
+        self._looked_at: set[str] = set()  # what was on the screen while looking for something further down
+        self._only_looked = False  # this turn only looked further down, and no model was asked
+        self._more_below = False  # the last look down still brought something new
         self._seen_names: set[str] = set()  # every control and text shown to the planner so far
         self.feedback: list[str] = []
         self.transcript: list[str] = []
@@ -799,6 +802,23 @@ class Brain:
         if self._hit(x, y) is not button:
             return None
         return f"click {x} {y}"
+
+    def _look_down(self, table, history: list[str]) -> list[str]:
+        """Lines that look further down a list for the one the request names
+        ("report 48", and 1 to 12 are on the screen), without a model. Until
+        it is there, or the screen brings nothing new. Measured with
+        qwen3-vl:4b: it took eight answers to scroll to it, or gave up."""
+        scope = getattr(self.gate, "scope", None)
+        self._more_below = False
+        if scope is None or not scope.permitted or self.cfg.dry_run or any(CHANGED.match(h) for h in history):
+            return []
+        names = {name for el in table.elements.values() if (name := element_name(el))}
+        self._more_below = not names <= self._looked_at
+        self._looked_at |= names
+        if not self._more_below or not (gone := scope.not_here(names)):
+            return []
+        self.print(f"looking further down for {gone}")
+        return steps.scroll(table.width, table.height)
 
     def _hit(self, x: int, y: int) -> dict | None:
         """The smallest element of this turn's table under a point, or None."""
@@ -1786,6 +1806,15 @@ class Brain:
 
             self._log("local_button", action=action)
             stream = direct_press()
+        elif stepwise and (search := self._look_down(table, parts["confirmed"])):
+            parser.space = PIXELS
+            self._only_looked = True
+
+            async def look_down():
+                yield "\n".join(search) + "\n"
+
+            self._log("local_search", lines=search)
+            stream = look_down()
         elif stepwise:
             parser.space = PIXELS
             stream = steps.stream(
@@ -1800,6 +1829,7 @@ class Brain:
                 tell=self._left_out,
                 most=1 if self.cfg.planner == "step" else steps.MAX_STEPS,
                 barred=barred,
+                look=self._more_below,
                 log=lambda **f: self._log("step", turn=turn, model=provider.name, **f),
             )
         else:
@@ -1815,7 +1845,7 @@ class Brain:
 
         def handle(parsed: list, now: float, ls: float | None) -> None:
             nonlocal n_cmds, done_queued, adrift, aimed, aims, runaway
-            pt = getattr(provider, "timing", None) if action is None else None
+            pt = getattr(provider, "timing", None) if action is None and not self._only_looked else None
             headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
             for p in parsed:
                 if runaway is not None:
@@ -1947,7 +1977,7 @@ class Brain:
                     await aclose()
                 except Exception as exc:
                     self._log("stream_close_failed", error=type(exc).__name__)
-        pt = getattr(provider, "timing", None) if action is None else None
+        pt = getattr(provider, "timing", None) if action is None and not self._only_looked else None
         ttft = None
         if pt is not None and pt.first_token_at is not None:
             ttft = (pt.first_token_at - pt.request_start) * 1000
@@ -2439,7 +2469,7 @@ class Brain:
                 # judges it; the planner's commands wait for the answer.
                 self._hold = asyncio.Event()
                 early = asyncio.create_task(self._early_done())
-            self._turn_mutated = False
+            self._turn_mutated = self._only_looked = False
             self._inspected = self._showed = self._refused_turn = False
             self._turn_strokes = self._stroke_points = 0
             self._stroke_capped = False
@@ -2488,6 +2518,8 @@ class Brain:
                     result.failed_model = str(getattr(self.provider, "name", "") or "the model")[:80]
                 break
             result.commands += n
+            if self._only_looked:
+                turn -= 1  # the turns are the model's; this one ends when the screen brings nothing new
             if self.killswitch.stopped:  # also when a line stopped it after the stream ended
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
                 break
