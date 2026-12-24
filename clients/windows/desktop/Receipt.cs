@@ -9,6 +9,7 @@ static class ReceiptText {
         switch (verdict) {
             case "verified": return "✓  Confirmed on screen";
             case "unchecked": return "✓  Done (nothing on screen could confirm it)";
+            case "answered": return "✓  Answered (nothing on the screen was changed)";
             case "unconfirmed": return "?  Not confirmed: the screen did not show it";
             default: return "×  Not finished";
         }

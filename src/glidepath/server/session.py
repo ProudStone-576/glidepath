@@ -177,12 +177,18 @@ def log(line: str) -> None:
     print(line, file=sys.stderr, flush=True)
 
 
+# Said, not claimed: a model that did nothing and says it did is not believed.
+ANSWERED = "Answered. Nothing on the screen was changed."
+
+
 def failure_message(result) -> str:
     """What the user sees when a planned task ends without `done`: the
     status in plain words, plus the error when there is one (keys scrubbed,
     one line). "without verification" is kept for a model that said done
     without the screen showing it."""
     reason = " ".join(redact(result.error or "").split())
+    if getattr(result, "answered", False) is True:
+        return ANSWERED
     if result.status == "error":
         model = getattr(result, "failed_model", "")
         if model:
@@ -228,7 +234,8 @@ def failure_note(result, message: str) -> str:
     model's claim, marked as unverified so it never reads as a success."""
     if result.status == "unverified" and result.summary:
         claim = " ".join(redact(result.summary).split())
-        return f"Not verified: {claim}"[:300]
+        kind = "Answered" if getattr(result, "answered", False) is True else "Not verified"
+        return f"{kind}: {claim}"[:300]
     return message
 
 
@@ -1333,7 +1340,7 @@ class Session:
             else:
                 said = " ".join(b.said[-2:])
                 outcome = result.summary or said or result.status
-                if result.status != "done":
+                if result.status != "done" and not result.answered:
                     outcome = (
                         f"not finished ({result.status}); {outcome}"
                         if outcome != result.status

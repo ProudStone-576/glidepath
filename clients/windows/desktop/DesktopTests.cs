@@ -237,7 +237,8 @@ sealed partial class Desktop {
             "{\"verdict\":\"unconfirmed\",\"checks\":[{\"goal\":\"start it at 3:15\",\"shows\":[\"3:15\"],\"seen\":false}],\"turns\":3,\"steps\":4}"));
         return verified[0].StartsWith("✓  Confirmed") && verified[1].Contains("✓ play the first video") &&
             verified[1].Contains("seen)") && verified[2].Contains("all checks hold") && verified[3].Contains("3 steps, 2 model turns") &&
-            missing[0].StartsWith("?  Not confirmed") && missing[1].Contains("· start it at 3:15") && missing[1].Contains("not seen)");
+            missing[0].StartsWith("?  Not confirmed") && missing[1].Contains("· start it at 3:15") && missing[1].Contains("not seen)") &&
+            ReceiptText.Header("answered").Contains("nothing on the screen was changed");
     }
 
     static void LookCheck(Dictionary<string,bool> checks, string path) {

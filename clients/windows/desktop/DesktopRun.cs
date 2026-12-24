@@ -38,6 +38,8 @@ sealed partial class Desktop {
             Replayed((Dictionary<string,object>)item["replayed"]);
         } else if (item.ContainsKey("unconfirmed")) {
             unconfirmed = true;
+        } else if (item.ContainsKey("answered")) {
+            answered = true;
         } else if (item.ContainsKey("say")) {
             answer = (string)item["say"];
             Append(answer);
@@ -46,7 +48,7 @@ sealed partial class Desktop {
             string state = (string)item["state"];
             stopped = state == "Stopped";
             Label("Status", state);
-            buddy.Tell(state, state == "Finished" ? answer : state);
+            buddy.Tell(state, state == "Finished" || state == "Answered" ? answer : state);
         } else if (item.ContainsKey("warning")) Append((string)item["warning"]);
         else if (item.ContainsKey("ok")) {
             if (!(bool)item["ok"]) Append("×  " + item["reason"]);
@@ -226,7 +228,7 @@ sealed partial class Desktop {
         if (speech != null || micTest != null || localVoice != null) { Log.Text = "Finish dictation or the microphone test first."; return; }
         live = continuous;
         stopped = false;
-        unconfirmed = false;
+        unconfirmed = answered = false;
         routineOffer = null;
         routineName = null;
         ShowPart("SaveRoutine", false);
@@ -273,7 +275,7 @@ sealed partial class Desktop {
                     ProcessId = target == null ? 0 : instances[target], Text = live ? null : task, Transcriber = stt,
                     Routines = settings.RoutineRows()
                 });
-                Label("Status", stopped ? "Stopped" : unconfirmed ? "Not confirmed" : "Finished");
+                Label("Status", stopped ? "Stopped" : unconfirmed ? "Not confirmed" : answered ? "Answered" : "Finished");
             } catch (OperationCanceledException) { Label("Status", "Stopped"); }
             catch (Exception e) { Label("Status", "Failed"); Append(e.Message); }
             finally {
@@ -286,7 +288,7 @@ sealed partial class Desktop {
                     if (routineName == null) routineName = Settings.RoutineName(task);
                     OfferRoutine();
                     Append("Confirmed on screen. Save it as a routine to replay it later without the AI.");
-                } else if (end != "Finished" && target != null && !live) {
+                } else if (end != "Finished" && end != "Answered" && target != null && !live) {
                     routineRequest = task;
                     teachApp = target;
                     ShowPart("ShowAgain", true);
@@ -294,7 +296,7 @@ sealed partial class Desktop {
                 pause.Stop();
                 if (end == "Stopped") buddy.Wipe();
                 else if (buddy.Board.Count > 0) Append("The drawings fade by themselves. Esc clears them now.");
-                buddy.Tell(end, end == "Finished" ? answer : end, true);
+                buddy.Tell(end, end == "Finished" || end == "Answered" ? answer : end, true);
                 double seconds = clock.Elapsed.TotalSeconds;
                 CompactDrive(false);
                 Busy(false);

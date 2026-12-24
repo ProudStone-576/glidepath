@@ -265,11 +265,18 @@ mod host {
             // The model said done and the screen did not show it: an honest
             // end of the task, not a failure of this host.
             BrainEvent::Error(e) if e.code == "unverified" => {
+                // A question it answered without touching anything left nothing to confirm.
+                let answered = e.receipt.as_ref().is_some_and(|r| r["verdict"] == "answered");
                 if let Some(r) = e.receipt {
                     emit(json!({ "receipt": r }));
                 }
-                emit(json!({"unconfirmed": e.message}));
-                emit(json!({"state": if live { "Listening" } else { "Not confirmed" }}));
+                let (kind, end) = if answered {
+                    ("answered", "Answered")
+                } else {
+                    ("unconfirmed", "Not confirmed")
+                };
+                emit(json!({ kind: e.message }));
+                emit(json!({"state": if live { "Listening" } else { end }}));
                 return Ok(!live);
             }
             BrainEvent::Error(e) => {

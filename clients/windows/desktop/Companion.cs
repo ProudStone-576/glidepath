@@ -128,7 +128,7 @@ sealed class Companion : Window {
             dc.Pop();
         }
         var color = status == "Failed" ? Brushes.Crimson : status == "Waiting" ? Brushes.DarkOrange :
-            status == "Not confirmed" ? Brushes.Goldenrod : status == "Finished" ? Brushes.SeaGreen : Accent;
+            status == "Not confirmed" ? Brushes.Goldenrod : status == "Finished" || status == "Answered" ? Brushes.SeaGreen : Accent;
         for (int i = 1; i < trail.Length; i++) {
             if (trail[i] == new Point() || (trail[i] - position).Length < 3) continue;
             dc.PushOpacity((12 - i) / 20.0);
@@ -143,7 +143,7 @@ sealed class Companion : Window {
         dc.DrawEllipse(color, null, new Point(14,14), 15 + Level * 8, 15 + Level * 8);
         dc.Pop();
         dc.DrawGeometry(color, new Pen(Brushes.White, 1.4), drop);
-        string glyph = status == "Finished" ? "✓" : status == "Failed" ? "!" : status == "Waiting" ? "Ⅱ" :
+        string glyph = status == "Finished" || status == "Answered" ? "✓" : status == "Failed" ? "!" : status == "Waiting" ? "Ⅱ" :
             status == "Not confirmed" ? "?" : "•";
         dc.DrawText(Text(glyph, Brushes.White, 12), new Point(10,6));
         dc.Pop(); dc.Pop(); dc.Pop();

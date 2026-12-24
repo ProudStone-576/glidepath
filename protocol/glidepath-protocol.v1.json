@@ -583,7 +583,7 @@
       "description": "Proof of done (src/glidepath/receipt.py): the verdict, each planned check and whether a screen read saw it, and the last check's detail. Only goals and texts the check plan named, never typed text or screen content.",
       "type": "object", "required": ["verdict", "checks", "turns", "steps"], "additionalProperties": false,
       "properties": {
-        "verdict": {"enum": ["verified", "unchecked", "unconfirmed", "not_done"]},
+        "verdict": {"enum": ["verified", "unchecked", "answered", "unconfirmed", "not_done"]},
         "checks": {"type": "array", "maxItems": 6, "items": {
           "type": "object", "required": ["goal", "shows", "seen"], "additionalProperties": false,
           "properties": {"goal": {"type": "string", "maxLength": 120}, "shows": {"type": "array", "items": {"type": "string", "maxLength": 120}}, "seen": {"type": "boolean"}}}},

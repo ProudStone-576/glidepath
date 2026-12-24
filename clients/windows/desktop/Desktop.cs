@@ -75,7 +75,7 @@ sealed partial class Desktop {
     Microphone mic;
     LocalVoice localVoice;
     SpeechRecognitionEngine speech, micTest;
-    bool live, stopped, loading, unconfirmed;
+    bool live, stopped, loading, unconfirmed, answered;
     string mode, answer, releasesUrl;
     int steps;
     Point savedPosition;

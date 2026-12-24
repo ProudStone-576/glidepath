@@ -3,6 +3,8 @@ from unittest.mock import patch
 
 from brain_host import as_brain_host
 
+import pytest
+
 from glidepath.act.ax import AXElement
 from glidepath.act.executor import Executor
 from glidepath.act.quartz import DryRunBackend
@@ -473,6 +475,30 @@ def test_scrolling_that_changes_nothing_is_stuck():
     brain, provider, backend, _ = _live("scroll 640 400 0 500\n")
     result = asyncio.run(brain.run("find the pricing table"))
     assert result.status == "stuck" and result.turns == 3
+
+
+@pytest.mark.parametrize(
+    "script, answered",
+    [
+        ('say "Fjord, 8 euros."\ndone "told"\n', True),
+        ('done "Fjord, 8 euros."\n', False),  # nobody was told
+        ('scroll 640 400 0 500\nsay "Fjord, 8 euros."\ndone "told"\n', False),  # it did something, so look
+    ],
+)
+def test_an_answer_that_changed_nothing_is_not_called_unconfirmed(script, answered):
+    # Measured with qwen3-vl:8b: a right answer on the card, and the app said
+    # "Not confirmed: the screen did not show it".
+    brain, *_ = make([script], dry_run=False, app_response_timeout_s=0.01, verify_done=True)
+
+    async def no_verdict(summary):
+        return None
+
+    async def settled():
+        return False
+
+    brain._verify_done, brain._settle = no_verdict, settled
+    result = asyncio.run(brain.run("which plan costs the least?"))
+    assert result.status == "unverified" and result.answered is answered
 
 
 def test_press_return_with_no_screen_change_gives_actionable_feedback():

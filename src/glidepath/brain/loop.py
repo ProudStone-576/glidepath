@@ -292,6 +292,9 @@ class RunResult:
     # call itself failed (bad key, rate limit, network, a reply that could not
     # be read); "" for any other failure.
     failed_model: str = ""
+    # status "unverified": it told the user something and changed nothing, so
+    # there was nothing on the screen to check.
+    answered: bool = False
 
 
 class Printer:
@@ -440,6 +443,7 @@ class Brain:
         self._settled_cmd: Command | None = None  # the click or press the last turn ended with
         self._came_of: dict[str, str] = {}  # such a press -> what was new on screen after it
         self._ran: set[str] = set()  # the lines that succeeded, with the control each was on
+        self._told = False  # a say or an answer reached the user
         self._undone: str | None = None  # the last action, when it was refused before any input
         self._changes_at_mutation: int | None = None  # the ring's change count before that command
         self._seq_at_mutation: int | None = None  # the ring's newest frame seq before that command
@@ -1417,6 +1421,7 @@ class Brain:
                 f"The text of {_called(cmd)} was added to {had!r}, which was already there. "
                 "To replace it instead: press that field, select all, then type."
             )
+        self._told |= res.error is None and cmd.verb in ("say", "answer")
         if self.cfg.dry_run and res.events:
             status = "ok, simulated"
         if verdict.action == "confirm":
@@ -2427,6 +2432,7 @@ class Brain:
                     # The action may have succeeded. A missing verdict is no reason to repeat it.
                     result.status, result.summary = "unverified", summary
                     result.error = "model said done but step_done returned no verdict"
+                    result.answered = self._told and not self._ran
                     break
                 if p is not None and p < self.cfg.done_threshold:
                     # Verification already waited for the screen. Count this

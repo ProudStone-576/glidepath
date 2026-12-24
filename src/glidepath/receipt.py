@@ -7,6 +7,8 @@
                "unchecked"    done, with nothing that could check it (a local
                               command, or no check planned and no judge)
                "unconfirmed"  the model said done; the screen did not show it
+               "answered"     it told the user something and changed nothing,
+                              so the screen had nothing to show
                "not_done"     the run ended without done (stopped, stuck,
                               out of turns or time, an error)
     checks     each planned subgoal: its goal, the text that shows it, and
@@ -35,7 +37,7 @@ def _clip(text: str) -> str:
 def verdict(result, brain) -> str:
     status = getattr(result, "status", "")
     if status == "unverified":
-        return "unconfirmed"
+        return "answered" if getattr(result, "answered", False) is True else "unconfirmed"
     if status not in ("done", "asked"):
         return "not_done"
     last = getattr(brain, "last_check", None)
