@@ -192,6 +192,7 @@ async def replay(
     plan_with_turn=0,
     base_url=None,
     calls=None,
+    first_refused=False,
 ):
     """Run a planned task in Background with a planner that writes `turns`
     (and PLAN when asked for checks). `after_first`: the element the screen
@@ -199,7 +200,8 @@ async def replay(
     new frame (the screen reacts, the subgoal stays unmet). `after_second`: the
     same for the second line. `plan_with_turn`: the checks come once the planner
     was asked for that turn (a slow answer). `base_url`: where the model is.
-    `calls`: gets "turn" and "plan" as the model is asked. Returns (lines run, final task update, planner prompts)."""
+    `calls`: gets "turn" and "plan" as the model is asked. `first_refused`: the
+    client did not run the first line. Returns (lines run, final task update, planner prompts)."""
     import asyncio
     import json
 
@@ -247,7 +249,8 @@ async def replay(
                 if kind == "computer.commands":
                     for c in data["cmds"]:
                         ran.append(c["line"])
-                        await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+                        no = dict(ok=False, error="stale_target") if first_refused and len(ran) == 1 else dict(ok=True)
+                        await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, **no)])
                         if every_line_changes:
                             seq = 17 + len(ran)
                             await ws.send(frame(seq=seq, color="black" if len(ran) % 2 else "white"))
@@ -334,6 +337,28 @@ def test_a_done_without_a_plan_is_not_taken_from_a_blind_decider(monkeypatch):
     turns = [["press #1", 'done "played it"']]
     _, final, _ = asyncio.run(replay(monkeypatch, turns, after_first=after, plan="sorry", decider="local"))
     assert final["state"] != "done"
+
+
+@pytest.mark.parametrize("plan_with_turn", [0, 2])
+@pytest.mark.parametrize("refused", [True, False])
+def test_what_shows_before_anything_ran_proves_nothing(monkeypatch, refused, plan_with_turn):
+    # Measured in benchmarks/eval: "delete the file cedar", the one click was
+    # refused, Explorer's list came up, and "cedar" on it made it "done".
+    import asyncio
+
+    turns = [["press #1"], ['done "played it"'], ['done "played it"']]
+    video = address("https://www.youtube.com/watch?v=abc")
+    _, final, _ = asyncio.run(
+        replay(
+            monkeypatch,
+            turns,
+            after_first=video,
+            decider="local",
+            first_refused=refused,
+            plan_with_turn=plan_with_turn,
+        )
+    )
+    assert (final["state"] == "done") is not refused
 
 
 def test_a_step_seen_before_the_checks_came_counts(monkeypatch):

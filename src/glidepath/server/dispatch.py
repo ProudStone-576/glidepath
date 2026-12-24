@@ -498,6 +498,15 @@ OTHER_WINDOW_HINT = (
     'If the task needs the window from before, bring it back with open "its name or title"; if a box is in the way, '
     "deal with it first."
 )
+# Measured with qwen3-vl:4b and :8b: "Rename" opened its box with the caret in
+# it, and they went on typing at the number the name had had before.
+STALE_HINT = (
+    "that control changed or went away after your last step, so nothing was done. Use the numbers of the new list."
+)
+STALE_FIELD_HINT = (
+    STALE_HINT + ' If your last step opened a box for the text, the caret is already in it: write type "..." without '
+    "a number."
+)
 OTHER_FOCUS_HINT = (
     "the focus had moved to something else since your last step, so nothing was done. Look at the new screenshot: "
     "press the control this is meant for first, or deal with the box that is in the way."
@@ -988,6 +997,8 @@ class SessionBrain(Brain):
             # user had brought up, and wrote there (benchmarks/eval, qwen3-vl:4b).
             title = " ".join(str(getattr(self.table, "window", None) or "").split())[:80]
             self.gate.stranger = f'the window "{title}"' if title else "the window in front"
+        if cmd.verb in MUTATING:
+            self._held_before()
         try:
             await super()._dispatch(cmd, timing, frame, assessment, plan)
         finally:
@@ -1051,7 +1062,11 @@ class SessionBrain(Brain):
                 self.feedback.append(f"{cmd.raw} did not run: {hint}")
             elif failure == failures.SCREEN_MOVED:
                 self.feedback.append(f"{cmd.raw} did not run: {MOVED_HINT}")
-            elif failure != failures.STALE_TARGET:
+            elif failure == failures.STALE_TARGET:
+                if cmd.verb.startswith("el_"):
+                    hint = STALE_FIELD_HINT if cmd.verb == "el_type" else STALE_HINT
+                    self.feedback.append(f"{cmd.raw} did not run: {hint}")
+            else:
                 self.feedback.append(f"{cmd.raw} did not run ({failures.code(error)}): {recoverable(error, s.mode)}")
             if failures.POLICIES[failure].fresh_frame and not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                 self.killswitch.trigger("no fresh frame")
@@ -1287,6 +1302,20 @@ class SessionBrain(Brain):
 
         self._outcome_task = asyncio.create_task(go())
 
+    def _held_before(self) -> bool:
+        """Until a first step has run, what the screen shows was there before
+        and proves nothing. Measured in benchmarks/eval: Explorer listed its
+        files a moment after the task began, the one click was refused, and
+        "cedar" on that list was taken for the proof."""
+        if self._ran:
+            return False
+        if now := self._screen_now():
+            seen = self._start_texts or []
+            self._start_texts = seen + [t for t in now if t not in seen]
+            if self.outcomes is not None:
+                self.outcomes.baseline(self._start_texts + self._browser_facts)
+        return True
+
     def _grow(self, turns: int) -> None:
         if turns > 0:
             self.cfg.max_turns = min(self._turn_cap, self.cfg.max_turns + turns)
@@ -1296,10 +1325,10 @@ class SessionBrain(Brain):
         act without meeting one are named back to the planner, then end it."""
         o = self.outcomes
         if o is None:
-            if self._outcome_task is not None and not self._outcome_task.done():
+            if self._outcome_task is not None and not self._outcome_task.done() and not self._held_before():
                 self._reads_before_plan.append((turn, self._screen_now()))
             return
-        met = o.progress(self._screen_now(), turn)
+        met = [] if self._held_before() else o.progress(self._screen_now(), turn)
         if met:
             self._quiet, self._tried = 0, []
             self._log("subgoal_met", turn=turn, goals=[g.goal for g in met])

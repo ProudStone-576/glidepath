@@ -116,6 +116,9 @@ What the runs and the controls found in Glidepath itself, all fixed since:
 - The question before a deletion by key did not name what would be deleted.
 - `type 20 "Noor"`, a control without its `#`, was typed as those characters.
 - Pressing the browser's address bar ended the whole task, every time.
+- What the screen showed before the first step had run could pass for proof of the task.
+- A right answer to a question ended as "Not confirmed", and a refused step was blamed on the
+  user or on a window that had never come up.
 - A second press of a button that had already done its work was answered with "no visible
   change, try a different control". The planner now reads what its press brought up, and that
   it is not to be done again.
