@@ -710,6 +710,11 @@ class Session:
                     await asyncio.wait({self.job})
             if not self.guard_tripped():
                 self.request_pointer = pointer
+                if not routines.match(self.routines, text) and (near := routines.sounds_like(self.routines, text)):
+                    raise RoutineRefused(
+                        f"That sounded like your routine “{near.name}”, but “{text}” is what was understood, so "
+                        f"nothing was started. Say “run {near.name}” again, or type it."
+                    )
                 await self.ask(text)  # spoken by the user
         except RoutineRefused as exc:
             await self.emit("error", code="routine", message=str(exc))

@@ -125,13 +125,27 @@ impl Uia {
         // SAFETY: cached reads on an element from this thread's UIA client.
         unsafe {
             let r = e.CachedBoundingRectangle().unwrap_or_default();
+            let control_type = e.CachedControlType().map(|c| c.0).unwrap_or(0); // unknown: "group", never listed as a control
+            let is_password = e.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(true); // unknown: treat as secret
+            let cached = |id| e.GetCachedPropertyValue(UIA_PROPERTY_ID(id)).ok();
+            // Without its pattern a property answers a default, not "none".
+            let has = |id| cached(id).is_some_and(|v| bool::try_from(&v).unwrap_or(false));
+            let toggle = has(property::HAS_TOGGLE)
+                .then(|| cached(property::TOGGLE_STATE).and_then(|v| i32::try_from(&v).ok()))
+                .flatten();
+            let selected = has(property::HAS_SELECTED).then(|| has(property::IS_SELECTED));
             UiaElement {
-                control_type: e.CachedControlType().map(|c| c.0).unwrap_or(0), // unknown: "group", never listed as a control
+                control_type,
                 name: e.CachedName().map(|s| s.to_string()).unwrap_or_default(),
                 automation_id: e.CachedAutomationId().map(|s| s.to_string()).unwrap_or_default(),
                 help_text: e.CachedHelpText().map(|s| s.to_string()).unwrap_or_default(),
                 is_enabled: e.CachedIsEnabled().map(|b| b.as_bool()).unwrap_or(false),
-                is_password: e.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(true), // unknown: treat as secret
+                is_password,
+                value: if is_password {
+                    None
+                } else {
+                    uia::state_value(control_type, toggle, selected)
+                },
                 process_id: e.CachedProcessId().unwrap_or(0) as u32,
                 // Screen rect for now; mapped to frame pixels by `tree`.
                 rect: [

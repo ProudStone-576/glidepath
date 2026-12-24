@@ -179,6 +179,7 @@ press #N                  (press a button, link, checkbox, tab or menu item; on 
 type #N "text"            (focus field #N and type into it; what it holds stays: to replace that, press #N, then MODIFIER+a, then type)
 focus #N                  (focus element #N)
 - Prefer these over coordinates whenever the element you need is in the list: they are faster and do not miss.
+- = "on" or = "off" after a switch or checkbox is its state now: press it only when that is not the one wanted.
 - Elements marked (in open menu), (in open popover), (in open sheet) or (in open dialog) are on top and listed first. When one matches, use it: a control with the same name behind it may be covered.
 - Use coordinates only for things the list does not have. If an element command fails with stale_target, the app changed: use the next turn's list.
 """

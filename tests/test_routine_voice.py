@@ -56,6 +56,33 @@ def test_a_similar_name_is_never_taken_for_a_saved_one(said):
     assert routines.match(saved("weekly report"), said) is None
 
 
+def test_words_that_only_sound_like_a_routine_are_asked_about_and_never_run(tmp_path, monkeypatch):
+    """Measured on Windows: whisper:small wrote "Ron Weakley Report"."""
+
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as client:
+            await client.register(send_plan())
+            client.session.cfg.stt = "fake:Ron Weakley Report"
+            await client.session.listen(SPEECH)
+            (error,) = client.data("error")
+            assert error["code"] == "routine" and "Say “run weekly report” again" in error["message"]
+            assert client.session.job is None and not client.lines
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "said", ["Run weekly reports", "Read weekly report", "Weekly report", "Run the report", "Rename weekly report"]
+)
+def test_other_words_do_not_sound_like_a_routine(said):
+    assert routines.sounds_like(saved("weekly report"), said) is None
+
+
+def test_two_routines_that_sound_the_same_are_not_guessed_between():
+    assert routines.sounds_like(saved("send bills", "send balls"), "Ron send bells") is None
+    assert routines.sounds_like(saved("tea"), "Run toe") is None  # too short to tell
+
+
 def test_the_run_button_takes_only_the_exact_name():
     assert routines.match(saved("weekly report"), "run my weekly report", exact=True) is None
     assert routines.match(saved("weekly report"), "run Weekly  Report", exact=True)

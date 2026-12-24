@@ -134,6 +134,28 @@ def match(routines: dict[str, Routine], text: str, *, exact: bool = False, name_
     return routines[fits[0]] if fits else None if name_only else _with_words(routines, text.strip().removesuffix("."))
 
 
+_SOUNDS = (("ph", "f"), ("ck", "k"), ("c", "k"), ("q", "k"), ("z", "s"), ("v", "f"))
+MIN_SOUNDS = 4  # fewer consonants fit too many words
+
+
+def _sounds(words: str) -> str:
+    """The consonants as they sound, without the gaps between words: "Ron
+    Weakley Report" and "run weekly report" are both "rnwklrprt"."""
+    s = re.sub(r"[^a-z]", "", _ear(words))
+    for written, heard in _SOUNDS:
+        s = s.replace(written, heard)
+    return re.sub(r"(.)\1+", r"\1", re.sub(r"[aeiouyh]", "", s))
+
+
+def sounds_like(routines: dict[str, Routine], said: str) -> Routine | None:
+    """The one routine whose "run <name>" sounds like what speech-to-text
+    wrote, for a phrase that names none. It is only ever asked about: a
+    similar name is never run."""
+    heard = _sounds(spoken(said))
+    near = [r for k, r in routines.items() if len(_sounds(k)) >= MIN_SOUNDS and _sounds("run " + k) == heard]
+    return near[0] if len(near) == 1 else None
+
+
 def _with_words(routines: dict[str, Routine], text: str) -> Routine | None:
     """ "run <name> with <words>": the routine, typing those words of the user
     where it typed words of its own request."""

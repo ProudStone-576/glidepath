@@ -487,3 +487,18 @@ def test_a_link_that_came_up_in_another_app_is_named_to_the_planner():
     assert link_landed_elsewhere([("Microsoft Edge", "msedge"), (url, "msedge")]) is None
     assert link_landed_elsewhere([(url, "firefox")]) is None  # no app opened before it
     assert link_landed_elsewhere([("Microsoft Edge", "msedge"), ("Notepad", "notepad")]) is None  # not a link
+
+
+def test_a_switch_shows_as_its_name_and_state():
+    """The state alone says nothing: "on" is not a text on screen."""
+    before = table(
+        dict(role="button", title="Roof vents", value="on"), dict(role="checkbox", title="Mist", value="off")
+    )
+    after = table(
+        dict(role="button", title="Roof vents", value="off"), dict(role="checkbox", title="Mist", value="off")
+    )
+    assert screen_texts(before) == ["roof vents", "roof vents on", "mist", "mist off"]
+    o = Outcomes([Subgoal("turn the roof vents off", [Check("roof vents off")])])
+    o.baseline(screen_texts(before))
+    assert o.judge(screen_texts(before)).kind == "failed"
+    assert o.judge(screen_texts(after)).kind == "verified"

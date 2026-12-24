@@ -21,7 +21,9 @@ from ..clock import ActionTiming
 from ..config import _is_loopback
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
+from ..instant import is_browser
 from ..open_links import SCHEME
+from ..platforms import resolve_platform
 from ..act.keys import KEY_CODES, normalize_key
 from ..safety.authority import Grants, binding, expectation
 from ..safety.gate import MODIFIER_KEYS, UNKNOWN_FOCUS, SafetyGate, _unside
@@ -450,6 +452,10 @@ NOT_INSTALLED_HINT = (
     "no installed app has that name, so nothing was opened. If it is already on screen, use that window; "
     "if it is a web app, open its address; otherwise say the app is missing."
 )
+NO_TEXT_HINT = (
+    "that element takes no text, so nothing was typed. Type into a field of the list, or press the element if "
+    "that is what the step needs."
+)
 NOT_IN_FRONT_HINT = (
     "it was started, but its window did not come to the front in time, so nothing was typed or clicked. Look at "
     "the new screenshot: wait if it is still loading, or open it again to bring its window forward."
@@ -610,6 +616,7 @@ def recoverable(error, mode):
         failures.SLOW_READ: SLOW_READ_HINT,
         failures.NOT_INSTALLED: NOT_INSTALLED_HINT,
         failures.NOT_IN_FRONT: NOT_IN_FRONT_HINT,
+        failures.NO_TEXT_FIELD: NO_TEXT_HINT,
     }.get(failure)
 
 
@@ -651,6 +658,7 @@ def texts_unread(v: outcomes.Verdict) -> bool:
 # ten times in 15 ms when an app's element reads timed out (offline suite,
 # rec-03, 19 Dec 2026).
 MAX_REJECTED_TURNS = 3
+PAGE_READ_S = 1.5  # a browser lists its page's controls this long after it is first asked, or not at all
 FRONT_REPORT_S = 0.15  # by then the client has said which window is in front of the frame just sent
 
 
@@ -691,6 +699,7 @@ class SessionBrain(Brain):
         self.outcomes: outcomes.Outcomes | None = None
         self._outcome_task: asyncio.Task | None = None
         self._first_reply = asyncio.Event()  # the first turn is over
+        self._page_waited = False  # a browser's page was waited for and did not come
         self._plan_first = False  # the checks' plan is ahead of the next turn in the model's queue
         self._start_texts: list[str] | None = None
         self._reads_before_plan: list[tuple[int, list[str] | None]] = []  # turns that ended before the checks came
@@ -959,7 +968,31 @@ class SessionBrain(Brain):
                 await self.report(t)
                 t.extra["reported"] = (t.app_response_t, t.feedback_t)
 
+    async def _page_listed(self) -> None:
+        """A browser builds the list of its page's controls only when it is
+        first asked, and until then answers with its own buttons alone. A
+        turn on that list has one field to type in, the address bar
+        (measured with gemma4:e2b: it typed the meter reading there). Wait
+        once for the page, not again before one was listed."""
+        if (
+            self.elements is None
+            or resolve_platform(self.cfg.platform) != "windows"
+            or not is_browser(self.notes_app())
+        ):
+            return
+        frame = self.ring.newest()
+        if frame is None or await self.elements.wait_for(frame.seq, frame.width, frame.height) is None:
+            return
+        loop = asyncio.get_running_loop()
+        end = loop.time() + PAGE_READ_S
+        while not any(el["role"] == "document" for el in self.elements.latest.elements.values()):
+            if self._page_waited or not await self.elements.news(max(0.0, end - loop.time())):
+                self._page_waited = True
+                return
+        self._page_waited = False
+
     async def _turn(self, turn):
+        await self._page_listed()
         self._turn_no, self._turn_t = turn, time.monotonic()
         self._front_kept = self._front_entered = None
         frame = self.ring.newest()

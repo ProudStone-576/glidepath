@@ -20,6 +20,7 @@ SCREEN_MOVED = "screen_moved"  # the window under the point is not the one the p
 SLOW_READ = "slow_read"  # the app did not answer the element read (before any input)
 NOT_INSTALLED = "not_installed"  # open found no installed app of that name
 NOT_IN_FRONT = "not_in_front"  # open ran, but the app's window did not come to the front in time
+NO_TEXT_FIELD = "no_text_field"  # `type #N` named a control that takes no text (read before any input)
 CLIENT_REFUSED = "client_refused"  # a refusal with a hint (Background and dry-run only)
 SAFETY_DENIED = "safety_denied"  # the gate or the user said no
 FAILED = "failed"  # anything else: it may have run, or nobody knows
@@ -45,6 +46,7 @@ POLICIES = {
     SLOW_READ: Policy(retry=True, group=REFUSALS, budget=2),
     NOT_INSTALLED: Policy(retry=True, group=REFUSALS, budget=2),
     NOT_IN_FRONT: Policy(retry=True, group=REFUSALS, budget=2, fresh_frame=True),
+    NO_TEXT_FIELD: Policy(retry=True, group=REFUSALS, budget=2),
     CLIENT_REFUSED: Policy(retry=True, group=REFUSALS, budget=2),
     SAFETY_DENIED: Policy(retry=False),
     FAILED: Policy(retry=False),
@@ -52,6 +54,9 @@ POLICIES = {
 
 SLOW_READ_ERROR = "uia_timeout: the app did not answer a read"
 NOT_INSTALLED_SUFFIX = " is not installed"
+# The client looks at the control first (clients/windows/src/uia.rs plan_act):
+# a tab or a read-only field takes no text, and nothing was typed.
+NO_TEXT_ERRORS = frozenset({"bad_command: element takes no text", "bad_command: the field is read-only"})
 # Refusals the planner may work around in Background and dry-run, where the
 # real pointer and keyboard are not in play.
 HINTED = frozenset(
@@ -90,6 +95,8 @@ def classify(error, verdict: str | None, mode: str) -> str:
         return NOT_INSTALLED
     if code(error) == NOT_IN_FRONT:
         return NOT_IN_FRONT
+    if error in NO_TEXT_ERRORS:
+        return NO_TEXT_FIELD
     if mode in ("background", "dry-run") and code(error) in HINTED:
         return CLIENT_REFUSED
     return FAILED
@@ -97,7 +104,14 @@ def classify(error, verdict: str | None, mode: str) -> str:
 
 def nothing_ran(error) -> bool:
     """The step was refused before any input was posted."""
-    return classify(error, None, "") in (STALE_TARGET, CONTEXT_CHANGED, SCREEN_MOVED, SLOW_READ, NOT_INSTALLED)
+    return classify(error, None, "") in (
+        STALE_TARGET,
+        CONTEXT_CHANGED,
+        SCREEN_MOVED,
+        SLOW_READ,
+        NOT_INSTALLED,
+        NO_TEXT_FIELD,
+    )
 
 
 class Budget:

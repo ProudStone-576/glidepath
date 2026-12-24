@@ -21,7 +21,11 @@ from glidepath.brain.prompt import BACKGROUND_HINT, system_prompt
 from glidepath.decide.fake import FakeDecider
 from glidepath.providers.fake import FakeProvider
 from glidepath.server.dispatch import CLIPBOARD_NOTICE, MAX_RECOVERIES, RECOVERY_HINTS, recoverable
-from glidepath.server.session import HISTORY_END, HISTORY_START, HISTORY_TTL_S, history_hint
+from glidepath.config import Config
+from glidepath.elements import parse_table
+from glidepath.server import dispatch
+from glidepath.server.session import HISTORY_END, HISTORY_START, HISTORY_TTL_S, Session, history_hint
+from glidepath.types import Frame
 from brain_host import as_brain_host
 from test_server import HEADER, ack, client, frame, send, until
 
@@ -528,3 +532,67 @@ def test_a_click_refused_because_a_window_moved_over_it_is_retried_on_a_new_fram
 
     asyncio.run(run())
     assert f"click 10 10 did not run: {MOVED_HINT}" in seen[1][1]
+
+
+def test_a_control_that_takes_no_text_is_feedback_in_drive_too(monkeypatch):
+    """The client looks at the control before any input, so nothing was typed.
+    Measured with gemma4:e2b: the whole task stopped on its first line."""
+    as_brain_host(monkeypatch, "windows")
+    seen = []
+    planner(monkeypatch, [["press end"], ['done "typed"']], seen)
+
+    async def run():
+        async with client("drive", platform="windows", drive_consent=True) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="type Ada into the name field")
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            await refuse(ws, first, "bad_command: element takes no text")
+            await ws.send(frame(18))
+            last = (await until(ws, "computer.commands"))["cmds"][0]
+            assert last["line"] == 'done "typed"' and not s.stopped
+            await ack(ws, last)
+
+    asyncio.run(run())
+    assert "press end did not run (bad_command): that element takes no text" in seen[1][1]
+
+
+# ------------------------------------------------------------------ a browser that has not listed its page yet
+BUTTON = dict(n=1, role="button", title="Back", x=1, y=1, w=9, h=9)
+PAGE = dict(n=2, role="document", title="Meter", x=1, y=20, w=90, h=70)
+
+
+@pytest.mark.parametrize(
+    "app, after, listed, waited",
+    [("msedge", 0.05, True, True), ("msedge", None, False, True), ("notepad", None, False, False)],
+)
+def test_the_first_turn_waits_once_for_the_page_of_a_browser(monkeypatch, app, after, listed, waited):
+    monkeypatch.setattr(dispatch, "PAGE_READ_S", 0.3)
+
+    def table(seq, *els):
+        return parse_table(dict(table=f"t{seq}", frame_seq=seq, frame=[100, 100], elements=list(els)))
+
+    async def run():
+        s = Session(Config(provider="fake", decider="fake"))
+        s.local = False
+        s.state["frontmost_app"] = app
+        s.ring.push(Frame(b"x", 100, 100, 0))
+        s.elements.put(table(s.ring.newest().seq, BUTTON))
+        brain = s.brain(model=FakeProvider(script=[]))
+        brain.elements = s.elements
+        brain.cfg.platform = "windows"
+        loop = asyncio.get_running_loop()
+        if after is not None:
+            loop.call_later(after, s.elements.put, table(9, BUTTON, PAGE))
+        try:
+            t0 = loop.time()
+            await brain._page_listed()
+            first = loop.time() - t0
+            assert (first > 0.02) is waited
+            assert any(e["role"] == "document" for e in s.elements.latest.elements.values()) is listed
+            t0 = loop.time()
+            await brain._page_listed()  # the next turn: never a second wait for a page that did not come
+            assert loop.time() - t0 < 0.1
+        finally:
+            await s.close()
+
+    asyncio.run(run())

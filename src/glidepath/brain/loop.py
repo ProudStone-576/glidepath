@@ -21,6 +21,7 @@ from ..act.events import HeldState, OSEvent
 from ..act.executor import ExecResult
 from ..act.focus import FrontApp, bring_to_front
 from ..act.mapping import Mapping
+from ..capture.gate import same_picture
 from ..clock import ActionTiming, SessionClock
 from .. import draw
 from ..commands import (
@@ -140,6 +141,19 @@ def _action(cmd: Command) -> str:
     compared, never shown to the model."""
     el = cmd.args.get("element")
     return f"{cmd.as_written}\n{el.get('role')} {element_name(el)}" if isinstance(el, dict) else cmd.as_written
+
+
+def _same_view(before, now) -> bool:
+    """Two turns showed the planner the same app: the same controls and
+    values, and the same picture where those controls are. Without a list of
+    controls nobody can say."""
+    if not (before and now and now[1] and before[1] and before[1].lines() == now[1].lines()):
+        return False
+    (a, _), (b, table) = before, now
+    els = table.elements.values()
+    left, top = min(e["x"] for e in els), min(e["y"] for e in els)
+    right, bottom = max(e["x"] + e["w"] for e in els), max(e["y"] + e["h"] for e in els)
+    return same_picture(a.jpeg, b.jpeg, (left, top, right, bottom))
 
 
 @dataclass
@@ -420,6 +434,7 @@ class Brain:
         # right after an action: a video, a ticker, an animated ad.
         self._changing_areas: list[list[int]] = []
         self._repeat_blocked: list[str] = []  # display lines for the stuck result
+        self._views: tuple = (None, None)  # frame and element table of the last two turns
 
     # ------------------------------------------------------------------ utils
     def _log(self, type_: str, **fields) -> None:
@@ -1590,6 +1605,7 @@ class Brain:
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
         )
+        self._views = (self._views[1], (frame, table))
         context = build_context(**parts)
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
         logged = build_context(
@@ -1821,6 +1837,11 @@ class Brain:
         # Counted, not timed: a changed frame pushed during the turn can carry
         # the same clock reading as the turn's start where the clock is coarse.
         moved = changes0 is not None and getattr(self.ring, "changes", changes0) > changes0
+        if moved and acts == self._prev_actions:
+            # Text typed twice into the same field always moves the screen and
+            # is never progress. Nor is a change that is not the app's: a
+            # clock, a video or a log in another window.
+            moved = not all(a.startswith("type #") for a in acts) and not _same_view(*self._views)
         if acts == self._prev_actions and not moved:
             self._repeat_streak += 1
         else:

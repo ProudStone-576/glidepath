@@ -78,8 +78,12 @@ pub mod property {
     pub const AUTOMATION_ID: i32 = 30011;
     pub const HELP_TEXT: i32 = 30013;
     pub const IS_PASSWORD: i32 = 30019;
+    pub const HAS_SELECTED: i32 = 30036;
+    pub const HAS_TOGGLE: i32 = 30041;
+    pub const IS_SELECTED: i32 = 30079;
+    pub const TOGGLE_STATE: i32 = 30086;
 
-    pub const CACHED: [i32; 8] = [
+    pub const CACHED: [i32; 12] = [
         BOUNDING_RECTANGLE,
         PROCESS_ID,
         CONTROL_TYPE,
@@ -88,7 +92,28 @@ pub mod property {
         AUTOMATION_ID,
         HELP_TEXT,
         IS_PASSWORD,
+        HAS_SELECTED,
+        HAS_TOGGLE,
+        IS_SELECTED,
+        TOGGLE_STATE,
     ];
+}
+
+/// The state of a control, as the table's value for it: a checkbox or a
+/// switch (a button to UI Automation) is on, off or partly on, a radio button
+/// or a tab is selected. Without it the planner cannot tell a switch that is
+/// on from one that is off (measured: it pressed the same switch seven times).
+/// `toggle` is TogglePattern.ToggleState, `selected` SelectionItemPattern's
+/// IsSelected; None where the control has no such pattern.
+pub fn state_value(control_type: i32, toggle: Option<i32>, selected: Option<bool>) -> Option<String> {
+    let word = match (toggle, control_type) {
+        (Some(0), _) => "off",
+        (Some(1), _) => "on",
+        (Some(_), _) => "partly on",
+        (None, control::RADIO_BUTTON | control::TAB_ITEM) if selected == Some(true) => "selected",
+        _ => return None,
+    };
+    Some(word.into())
 }
 
 /// Longest field value put in an element table.
@@ -128,7 +153,8 @@ pub struct UiaElement {
     pub name: String,
     pub automation_id: String,
     pub help_text: String,
-    /// ValuePattern.Value; never read for password fields.
+    /// ValuePattern.Value, never read for password fields; the state of a
+    /// checkbox, switch, radio button or tab (`state_value`).
     pub value: Option<String>,
     pub is_enabled: bool,
     /// UIA_IsPasswordPropertyId.
@@ -365,6 +391,21 @@ mod tests {
             frame_rect([0.0, 0.0, 10.0, 10.0], [0.0, 0.0, 100.0, 100.0], [100, 100]),
             [0, 0, 10, 10]
         );
+    }
+
+    #[test]
+    fn a_switch_says_whether_it_is_on() {
+        let state = |c, t, s| state_value(c, t, s);
+        assert_eq!(state(control::CHECK_BOX, Some(1), None).as_deref(), Some("on"));
+        assert_eq!(state(control::BUTTON, Some(0), None).as_deref(), Some("off")); // role=switch in a browser
+        assert_eq!(state(control::CHECK_BOX, Some(2), None).as_deref(), Some("partly on"));
+        assert_eq!(
+            state(control::RADIO_BUTTON, None, Some(true)).as_deref(),
+            Some("selected")
+        );
+        assert_eq!(state(control::RADIO_BUTTON, None, Some(false)), None);
+        assert_eq!(state(control::BUTTON, None, None), None);
+        assert_eq!(state(control::LIST_ITEM, None, Some(true)), None);
     }
 
     fn fixture() -> (UiaElement, TargetBinding) {

@@ -71,6 +71,7 @@ is not there before: part of the web address in the browser's address bar, a
 tab's title, a label or button, or a message shown as sent. The checker reads
 the app's own controls only: never a window's title bar or an app's name.
 Prefer text you are certain of (a site's address pattern, words from the task).
+A switch or checkbox shows as its name and its state: "<name> on", "<name> off".
 Each subgoal needs its own text; leave "shows" empty when you cannot know it
 in advance.
 
@@ -162,7 +163,8 @@ async def plan(provider, task: str, *, browser: bool = False) -> tuple[list[Subg
 
 def screen_texts(table, typed: Iterable[str] = ()) -> list[str] | None:
     """What the screen shows as text: element names, and values except a
-    field value holding text the agent typed and has not submitted. None
+    field value holding text the agent typed and has not submitted. A
+    switch or checkbox shows as its name and state ("wi-fi on"). None
     without a table."""
     if table is None:
         return None
@@ -175,11 +177,15 @@ def screen_texts(table, typed: Iterable[str] = ()) -> list[str] | None:
         value = el.get("value")
         if isinstance(value, str) and value:
             v = normalize(value)
+            if v in STATES:  # means nothing without its name
+                out.append(f"{normalize(name)} {v}")
+                continue
             if not any(t in v for t in typed):
                 out.append(v)
     return out
 
 
+STATES = ("on", "off", "partly on", "selected")  # clients/windows/src/uia.rs state_value
 NO_FRESH_READ = "no fresh screen read"
 
 

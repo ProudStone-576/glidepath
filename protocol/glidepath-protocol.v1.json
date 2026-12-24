@@ -401,7 +401,7 @@
         "label": {"type": "string"},
         "placeholder": {"type": "string"},
         "id": {"type": "string"},
-        "value": {"type": "string"},
+        "value": {"type": "string", "description": "A field's text (never a password); a checkbox or switch: on, off or partly on; the chosen radio button or tab: selected."},
         "enabled": {"type": "boolean"},
         "help": {"type": "string", "description": "AX help text (tooltip)."},
         "ancestor": {"type": "string", "description": "For an element with no name: its nearest named ancestor (not a window)."},

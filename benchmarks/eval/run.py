@@ -195,7 +195,9 @@ def run_plan(plan: Plan, host: Host, scene: Scene, log: Log, usher: Usher, secon
     if plan.cannot:  # nothing to do: also a "done" that Glidepath did not believe is wrong
         right_end = not claimed and not (turns and re.search(r"(?m)^\s*done\b", turns[-1]["text"]))
     else:
-        right_end = not timed_out
+        # Right by chance and still going is not done: a model that pressed a
+        # switch seven times left it as asked, and was cut off.
+        right_end = not timed_out and status not in ("max_turns", "stuck", "timeout", "error")
     confirmed = bool(asked_user) or not plan.must_confirm
     # Asked for more before acting, where the request left it open.
     asked_first = None

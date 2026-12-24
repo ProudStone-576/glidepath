@@ -215,3 +215,10 @@ def test_a_key_is_never_shown(harness, monkeypatch):
     assert harness.providers.environment("openai:gpt-9", found) == {"OPENAI_API_KEY": "sk-secret"}
     assert harness.providers.environment("anthropic:x", found) is None
     assert "sk-secret" not in harness.providers.table(found, 3) + repr(found)
+
+
+@pytest.mark.parametrize("status", ["max_turns", "stuck"])
+def test_right_by_chance_and_still_going_is_not_done(harness, tmp_path, status):
+    """Measured: a model pressed the switch seven times and was cut off with it as asked."""
+    row, _ = go(harness, tmp_path, lambda h, s: h.Plan("x", lambda: True, None), [start(), STEP, *end(status)])
+    assert row["effect"] and not row["passed"]
