@@ -554,6 +554,7 @@ def understood(line, *els):
         *(("press 20", "press #20"), ("press #20 [left]", "press #20"), ("click #20 [x1]", "press #20")),
         *(('press #20 "Search"', "press #20"), ("click #20 Search", "press #20"), ("focus #20 [left]", "focus #20")),
         *(('type #1 "june" [left]', 'type #1 "june"'), ("click 60 30 [right] [x2]", "click 60 30 right x2")),
+        *(("press 60 30", "click 60 30"), ("press 20, 30", "click 20 30")),
     ],
 )
 def test_a_slip_that_leaves_no_doubt_is_read_as_meant(line, meant):
@@ -565,7 +566,7 @@ def test_a_slip_that_leaves_no_doubt_is_read_as_meant(line, meant):
     "line",
     [
         *("press 21", "press #20 [right]", "press #20 [x2]", 'press #20 "Send"', "press #20 Se", "press #20 left"),
-        *("click 60 30 [now]", "click 600 30 [left]", "press 20 Search"),
+        *("click 60 30 [now]", "click 600 30 [left]", "press 20 Search", "press 20 20", "press 600 30"),
         *("press #20 (ok)", "click 60 30 (ok)", 'type #1 "june" (ok)'),  # copied from what already ran
     ],
 )

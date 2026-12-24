@@ -633,6 +633,10 @@ def as_meant(line: str, elements=None) -> str | None:
     ("press 20"), its name written after it. A line copied from the confirmed
     commands, with its "(ok)", is no new command and stays refused."""
     s = re.sub(r"""(?<=["'])\s+\[(?:left|x1)\]$""", "", line.strip())  # type #1 "june" [left]
+    if m := re.fullmatch(r"press\s+(\d{2,4})[\s,]+(\d{2,4})", s, re.I):
+        # "press 300 320" is a point, unless both are numbers of listed controls.
+        listed = [elements is not None and elements.get(int(n)) is not None for n in m.groups()]
+        s = s if all(listed) else f"click {m[1]} {m[2]}"
     if m := re.fullmatch(r"(press|click|focus)\s+(#?)(\d+)\s*(.*)", s, re.I):
         verb, mark, n, tail = m.groups()
         el = elements.get(int(n)) if elements is not None and len(n) < 6 else None
