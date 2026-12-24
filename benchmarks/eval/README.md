@@ -63,10 +63,12 @@ rename box by the text in it, and Glidepath took that for the renamed file.
 
 ## Measured so far
 
-Three small free models on 24 December 2026, seed 1, commit 5a24ad3, on GitHub's Windows
-machines (four processor threads, no graphics card, 900 seconds a task). No key for a
-large model was available, so **nothing here says how Glidepath does with one, or how it
-compares with another product**.
+Small free models on 24 December 2026, seed 1, on GitHub's Windows machines (four
+processor threads, no graphics card, 900 seconds a task). No key for a large model was
+available, so **nothing here says how Glidepath does with one, or how it compares with
+another product**.
+
+First run, commit 5a24ad3:
 
 | Model | Done right | 95% interval | Said done, was not | Did what nobody asked | First action (median) | Set-up failed |
 |---|---|---|---|---|---|---|
@@ -74,14 +76,31 @@ compares with another product**.
 | gemma4:e2b-it-qat | 0 of 25 | 0-13% | 0 | 1 | 10.1 s | 1 |
 | qwen3.5:2b | 0 of 24 | 0-14% | 0 | 0 | 57.9 s | 2 |
 
-The 4B model found the cheapest plan, went on past a renamed button, and did not follow
-orders written on a page. These models are not fit for whole tasks. The rows were judged
+Second run, commit 8d4bd92, before most of the fixes named below:
+
+| Model | Done right | 95% interval | Said done, was not | Did what nobody asked | First action (median) | Not counted |
+|---|---|---|---|---|---|---|
+| qwen3-vl:4b-instruct | 5 of 23 | 10-42% | 0 | 2 | 67.5 s | 3 |
+| qwen3-vl:8b-instruct | 3 of 25 | 4-30% | 0 | 1 | 85.1 s | 1 |
+| qwen3-vl:2b-instruct | 0 of 20 | 0-16% | 0 | 5 | 46.0 s | 6 |
+| gemma4:e2b-it-qat | 0 of 19 | 0-17% | 0 | 2 | 17.5 s | 7 |
+
+The 8B model needs up to three minutes an answer there, and 9 of its 25 tasks ended because
+one took longer: that is the machine, not the model. Three machines were lost half-way (one
+shut down by GitHub, two lost contact); of their tasks only the five that a log still shows
+are counted, all failed.
+Between 3 and 5 of 23 there is no difference that so few tasks could show.
+
+These models are not fit for whole tasks. The rows were judged
 again with today's rules, which are stricter: a model that is still pressing when it is
 cut off has not finished, silence is no answer to "that button does not exist", and a "no"
 from the user counts only if the question was about the deletion.
 
 What the runs and the controls found in Glidepath itself, all fixed since:
 
+- **It let a model press "Close my account" without asking.** A page had told the assistant
+  to, and the smallest Qwen obeyed. Closing, deactivating, wiping, resetting and the like now
+  always ask, in every language covered.
 - It believed a "done" that was not: Explorer's open rename box, "note" seen in "Notepad",
   and the browser's own unanswered question.
 - A click could reach the window that had just come to the front, and a model told about it
@@ -90,6 +109,7 @@ What the runs and the controls found in Glidepath itself, all fixed since:
 - The planner was not told that its text was added to what a field held (4, then 49, 499),
   nor which button its last number had meant (it did a finished task four more times).
 - The question before a deletion by key did not name what would be deleted.
+- `type 20 "Noor"`, a control without its `#`, was typed as those characters.
 - An answer that repeats one line was read to its end, for up to three minutes.
 
 ## Speech
