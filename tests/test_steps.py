@@ -398,3 +398,12 @@ def test_what_was_named_and_pressed_is_not_called_undone(monkeypatch):
     )
     assert sum(line == "press #2" for line in ran) == 1
     assert not any("You wrote done, but" in p for p in prompts)
+
+
+def test_a_button_the_user_spoke_of_does_not_wait_for_the_fields(monkeypatch):
+    form = [("button", "Table 12", None), ("field", "Guest", ""), ("button", "Book", None)]
+    turns = [answer(dict(do="press", n=1)), answer(dict(do="write", n=2, text="Mara"), dict(do="press", n=3))]
+    ran, *_ = asyncio.run(
+        session(monkeypatch, "get table 12 for Mara", turns, [page(*form)], way="steps", step_done=0.0)
+    )
+    assert ran[:3] == ["press #1", 'type #2 "Mara"', "press #3"]

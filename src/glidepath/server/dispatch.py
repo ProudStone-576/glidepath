@@ -1117,6 +1117,8 @@ class SessionBrain(Brain):
             ]
             if cmd.verb == "press" or not empty or el is None or str(el.get("role") or "") != "button":
                 return []
+            if self.gate.scope.speaks_of(element_name(el)):
+                return []  # the user spoke of this very button: a seat to pick before the name is written
         ran = [f"{c} {self._acted_on.get(i, '')}" for i, c in enumerate(self.confirmed) if "(ok" in c]
         inputs = [e for e in table.elements.values() if str(e.get("role") or "") in TEXT_ROLES | CHOICES]
         if len(inputs) < 2 and any(c.startswith("type ") for c in self.confirmed):
