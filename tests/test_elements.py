@@ -320,6 +320,29 @@ def test_element_command_cannot_bypass_confirmation(approved):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    "line, asks", [("click 19 67", 'click 19 67 (row "heron")'), ("press delete", 'press delete (row "heron")')]
+)
+def test_the_question_names_what_a_bare_line_lands_on(monkeypatch, line, asks):
+    # Seen in benchmarks/eval: "Allow this action? click 603 277", over a file.
+    monkeypatch.setenv("GLIDEPATH_FAKE_ANSWERS", json.dumps({"risk": 5}))
+    monkeypatch.setattr("glidepath.server.session.get_provider", lambda *_: FakeProvider(script=[line + "\n"]))
+
+    async def run():
+        async with client(decider="fake") as (ws, s):
+            await send(ws, "ax.elements", **payload(FIELD, dict(SEND, role="row", title="heron", id="heron")))
+            focus = dict(role="row", title="heron", after_cmd="", settled_ms=500)
+            await send(ws, "client.state", held=[], pointer={"x": 1, "y": 1}, ax_focus=focus)
+            await asyncio.sleep(0.05)
+            await send(ws, "input.text.append", text="tidy up")
+            q = await until(ws, "confirm.request")
+            assert q["summary"] == asks
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
+            await until(ws, "task.updated", state="stopped")
+
+    asyncio.run(run())
+
+
 def test_denied_element_text_never_reaches_the_client():
     async def run():
         async with client() as (ws, s):

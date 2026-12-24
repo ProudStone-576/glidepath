@@ -262,7 +262,8 @@ class Host:
                 first = not self.agreed.is_set()
                 if not first:
                     self.asked.append(text)
-                win.answer(hwnd, True if first else self.approve)
+                yes = self.approve(text) if callable(self.approve) else self.approve
+                win.answer(hwnd, True if first else yes)
                 self.agreed.set()
                 while win.user.IsWindowVisible(hwnd):
                     time.sleep(0.01)

@@ -27,6 +27,7 @@ from ..commands import (
     Command,
     command_element,
     describe_command,
+    element_describe,
     parse_line,
 )
 from ..elements import _clean_text
@@ -218,6 +219,12 @@ class WireGate(SafetyGate):
             if verdict.reason.startswith("target is ")
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
+        if not target and not verdict.commit and command_element(cmd) is None:
+            # "click 603 277" alone tells the user nothing (seen in
+            # benchmarks/eval): name what it lands on, or for keys what has
+            # the focus, as in `press delete (row "heron")`.
+            lands_on = [reported_focus(s)] if cmd.verb in ("press", "hold") else verdict.targets
+            target = next((element_describe(el) for el in lands_on if isinstance(el, dict) and el.get("role")), "")
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
         if verdict.commit:
             # What it would submit, so the yes is given for that content.
