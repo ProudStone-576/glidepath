@@ -236,6 +236,7 @@ def failure_note(result, message: str) -> str:
 MAX_TALK_S = 120
 
 
+PHRASES_WAITING = 3  # hands-free: spoken phrases worked out at once; a further one is asked for again
 CHANGES_KEPT = 3  # how many changes of mind in a row the planner is told about
 
 
@@ -311,7 +312,9 @@ class Session:
         self.status = "Listening"
         self.fresh_after = None
         self.capture = None
-        self.transcription = None
+        # Recordings being transcribed, oldest first (hands-free: a phrase may
+        # end while the one before it is still worked out).
+        self.phrases: list[asyncio.Task] = []
         # Transcribes push to talk in the pause before the keys are released
         # (audio/early.py); one per recording, handed to listen() at the end.
         # It only transcribes: nothing is planned or run before the release.
@@ -632,7 +635,7 @@ class Session:
             began = "stop"
             await self.stop()  # drops the recording too: "stop" is dealt with
             self.stopped_early = True
-        elif not self.turn_busy() and instant.opens_app(text):
+        elif not self.turn_busy() and not self.unheard() and instant.opens_app(text):
             began = "open"
             self.opened_early = text
             try:
@@ -644,7 +647,15 @@ class Session:
         if began and self.telemetry:
             self.telemetry.event("acted_early", what=began)
 
-    async def listen(self, pcm, early=None):
+    def unheard(self) -> list[asyncio.Task]:
+        """The recordings whose words are not dealt with yet."""
+        self.phrases = [p for p in self.phrases if not p.done()]
+        return self.phrases
+
+    async def listen(self, pcm, early=None, before=(), pointer=None):
+        """before: recordings that ended earlier and are still being worked
+        out. What they ask for comes first; only "stop" does not wait."""
+        ended = self.clock.now()
         try:
             failure = None
             text = None
@@ -660,6 +671,9 @@ class Session:
             # Speech-to-text writes noise as tags ("[BLANK_AUDIO]", "(coughing)"):
             # those are not a request, so nothing is planned for them.
             text = clean_transcript(text)
+            if self.telemetry:  # how long and how much, never the words
+                ms = round((self.clock.now() - ended) * 1000, 1)
+                self.telemetry.event("heard", ms=ms, words=len(text.split()))
             if not text:
                 await self.emit("error", code="audio", message="No speech heard")
                 return
@@ -670,6 +684,8 @@ class Session:
                 failure = "Heard stop. Could not stop the task."
                 await self.stop()
                 return
+            if before:
+                await asyncio.wait(before)
             if (mark := cut_off(text)) is not None:
                 # It ends mid-thought: acting on half a request could send,
                 # type or open the wrong thing, so nothing starts.
@@ -692,6 +708,7 @@ class Session:
                 if self.job is not None:
                     await asyncio.wait({self.job})
             if not self.guard_tripped():
+                self.request_pointer = pointer
                 await self.ask(text)  # spoken by the user
         except RoutineRefused as exc:
             await self.emit("error", code="routine", message=str(exc))
@@ -774,7 +791,10 @@ class Session:
                 # Both are ordinary at the talk keys, not protocol errors: a
                 # tap shorter than the mic's start-up sends no PCM, and a
                 # second utterance can end while the first is transcribing.
-                if self.transcription and not self.transcription.done():
+                # Hands-free it waits its turn: nobody watches for "try again"
+                # while they talk, and it may be a correction or "stop".
+                waiting = list(self.unheard())
+                if len(waiting) >= (PHRASES_WAITING if "voice.handsfree" in self.capabilities else 1):
                     self.drop_audio()  # never prepend it to the next utterance
                     await self.emit("error", code="audio_busy", message="Still transcribing, try again")
                     return
@@ -787,9 +807,9 @@ class Session:
                     return
                 # Where a spoken "click" lands: the pointer when the talk keys
                 # were released (instant commands).
-                self.request_pointer = _point(d.get("pointer"))
                 early, self.early = self.early, None
-                self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early))
+                listening = self.listen(bytes(self.audio), early, waiting, _point(d.get("pointer")))
+                self.phrases.append(asyncio.create_task(listening))
                 self.audio.clear()
             case "input.text.append":
                 self.request_pointer = _point(d.get("pointer"))
@@ -1121,7 +1141,7 @@ class Session:
         since = self.clock.now()
         ran = list(self.planning.confirmed) if self.planning is not None else []
         said = [*self.said_so_far, (t.title, ran)] if t is not None and t.id in self.user_tasks else []
-        await self.stop()
+        await self.stop(hush=False)  # what they say meanwhile belongs to the new request
         if self.telemetry:
             self.telemetry.event("changed_mind", stop_ms=round((self.clock.now() - since) * 1000, 1), ran=len(ran))
         return await self.start(text, user=True, said=said[-CHANGES_KEPT:])
@@ -1701,19 +1721,22 @@ class Session:
         self.job = asyncio.create_task(run())
         return self.job
 
-    async def stop(self, notify=True):
+    async def stop(self, notify=True, hush=True):
+        """hush: also forget what the user is saying right now and what they
+        said that is not worked out yet."""
         self.stopping = True
         self.deaf = asyncio.current_task() is self.reader
         try:
             cancelled = []
-            self.drop_audio()
-            self.audio_overflow = False
+            if hush:
+                self.drop_audio()
+                self.audio_overflow = False
             if self.live is not None:
                 # Live act/draw/delegate tools, not the one calling stop (the
                 # Live `task stop` tool runs this and must finish it).
                 cancelled += self.live.cancel_tools()
             self.fresh_after = self.clock.now()
-            for job in (self.transcription, self.job):
+            for job in (*(self.unheard() if hush else ()), self.job):
                 if job and not job.done() and job != asyncio.current_task():
                     job.cancel()
                     cancelled.append(job)

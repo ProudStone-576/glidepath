@@ -306,7 +306,7 @@ def test_nothing_is_planned_or_run_before_push_to_talk_is_released(monkeypatch):
             acting = {"task.updated", "computer.commands", "confirm.request", "computer.label.updated"}
             assert not acting & set(seen), seen
             assert len(stt.calls) == 1 and s.early is not None and s.early._task.done()
-            assert s.job is None and s.transcription is None and not s.tasks.list()
+            assert s.job is None and not s.phrases and not s.tasks.list()
             # Released: now, and only now, the request starts.
             await send(ws, "input.audio.end")
             await until(ws, "task.updated", title="click the send button")
@@ -416,7 +416,7 @@ def test_hands_free_stop_works_in_the_pause_and_says_nothing_at_the_end(monkeypa
         await speak(ws, quiet(450), seq=seq)
         await send(ws, "input.audio.end")
         await asyncio.sleep(0.1)
-        assert s.transcription is None and not s.audio
+        assert not s.phrases and not s.audio
         # The next request is a new recording. (Nothing acts after a stop
         # before a new frame.)
         await ws.send(frame(seq=900))

@@ -165,6 +165,9 @@ _DANGLING = frozenset(
         *"et ou mais à au aux le les une du des avec pour par mon ma mes ton ta tes son sa ses".split(),
     }
 )
+# Said alone, these ask what to act on. Measured with whisper:small: "delete
+# the", cut off there, comes back as "Delete".
+_NEEDS_MORE = frozenset("delete remove open rename move replace type write".split())
 _CUT_MARKS = ("...", "…", ",", ":", ";", "-", "–", "—")
 
 
@@ -177,4 +180,6 @@ def cut_off(text: str) -> str | None:
         if s.endswith(mark):
             return mark
     words = plain(s).split()
+    if spoken(s) in _NEEDS_MORE:
+        return spoken(s)
     return words[-1] if words and words[-1] in _DANGLING else None

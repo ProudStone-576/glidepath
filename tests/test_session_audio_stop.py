@@ -54,11 +54,12 @@ def test_stop_cancels_the_planner_before_waiting_for_speech_cleanup(monkeypatch,
             await session.receive(HEADER.pack(2, 0.6, 1) + b"\x00\x20" * 2400)
             await session.receive(json.dumps({"type": "input.audio.end", "data": {}}))
             await transcribing.wait()
+            transcription = session.phrases[0]
             nack = {"scope": scope, "cmd_ids": [], "released": ["shift"] if scope == "user-input" else []}
             await session.receive(json.dumps({"type": "computer.input.nack", "data": nack}))
 
             assert not commands
-            assert session.job.done() and session.transcription.done()
+            assert session.job.done() and transcription.done()
             assert session.describe(session.tasks.get(task["task_id"]))["state"] == "stopped"
             assert not session.pending and not session.turn_busy()
         finally:

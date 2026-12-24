@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows.Threading;
 
 sealed class SpeechGate {
     readonly Queue<byte[]> lead = new Queue<byte[]>();
+    readonly Queue<double> recent = new Queue<double>();  // how loud the last two seconds were
     readonly Action<byte[]> send;
     int frames, quiet;
     public SpeechGate(Action<byte[]> send) { this.send = send; }
@@ -17,7 +19,11 @@ sealed class SpeechGate {
             energy += sample * sample;
         }
         double rms = Math.Sqrt(energy * 2 / data.Length);
-        bool speaking = rms >= 200;
+        // A fan is louder than any fixed level and never pauses, so a phrase
+        // would never end: speech is also louder than the room.
+        recent.Enqueue(rms);
+        if (recent.Count > 40) recent.Dequeue();
+        bool speaking = rms >= 200 && (recent.Count < 40 || rms >= 2 * recent.Min());
         if (frames == 0 && !speaking) {
             lead.Enqueue(data);
             if (lead.Count > 5) lead.Dequeue();
