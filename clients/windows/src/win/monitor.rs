@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use glidepath_client_core::demo::Seen;
 use glidepath_client_core::safety::UserEvent;
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
@@ -25,9 +25,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RMENU, VK_RWIN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GA_ROOT, GetAncestor, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
-    HC_ACTION, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SetWindowsHookExW, TranslateMessage,
-    UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_QUIT,
+    CallNextHookEx, DispatchMessageW, GA_ROOT, GetAncestor, GetForegroundWindow, GetMessageW, GetPhysicalCursorPos,
+    GetWindowThreadProcessId, HC_ACTION, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SetWindowsHookExW,
+    TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    WM_QUIT,
 };
 
 use crate::hooks::{self, Pumped};
@@ -206,7 +207,15 @@ unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LR
         // SAFETY: for HC_ACTION, lparam points to an MSLLHOOKSTRUCT.
         let m = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
         let t = now();
-        forward(hooks::mouse(wparam.0 as u32, m.dwExtraInfo, t));
+        // Before the event is passed on, the pointer is still where it was.
+        let mut was = POINT::default();
+        // SAFETY: a plain read into a local.
+        let was = unsafe { GetPhysicalCursorPos(&mut was) }
+            .is_ok()
+            .then_some((was.x, was.y));
+        if !hooks::stands_still(wparam.0 as u32, (m.pt.x, m.pt.y), was) {
+            forward(hooks::mouse(wparam.0 as u32, m.dwExtraInfo, t));
+        }
         show(|| hooks::shown_mouse(wparam.0 as u32, (m.pt.x, m.pt.y), m.dwExtraInfo, t));
     }
     // SAFETY: as above.

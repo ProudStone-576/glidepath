@@ -261,6 +261,8 @@ pub struct Client<T: Transport> {
     /// The user took over, also in the middle of a batch. The host reads and
     /// clears it, to say so.
     pub took_over: bool,
+    /// What kind of input that was, for the log. Never which key.
+    pub took_over_by: &'static str,
     /// The last command run opened an app that came back ready (its window
     /// in front and answering): a `wait` right after it is skipped.
     opened_ready: bool,
@@ -338,6 +340,7 @@ impl<T: Transport> Client<T> {
             wake: None,
             acted: None,
             took_over: false,
+            took_over_by: "",
             opened_ready: false,
             salt: RandomState::new(),
             finished: Vec::new(),
@@ -1721,7 +1724,15 @@ impl<T: Transport> Client<T> {
                 NackScope::Escape
             }
         };
-        self.took_over |= d == Decision::Interrupt;
+        if d == Decision::Interrupt {
+            self.took_over = true;
+            self.took_over_by = match e.kind {
+                safety::UserEventKind::KeyDown { .. } | safety::UserEventKind::KeyUp => "key",
+                safety::UserEventKind::MouseDown | safety::UserEventKind::MouseUp => "click",
+                safety::UserEventKind::MouseMove => "move",
+                safety::UserEventKind::Scroll => "scroll",
+            };
+        }
         let released = self.release_input();
         self.acted = None;
         self.wake = None;

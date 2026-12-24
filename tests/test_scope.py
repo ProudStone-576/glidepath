@@ -369,13 +369,12 @@ def test_the_name_of_a_field_is_not_its_content(monkeypatch):
 TRAY = [("text", "34 messages are waiting.", None), ("button", "Clear the tray", None)]
 
 
-def test_a_press_that_did_its_work_is_pointed_out_before_it_is_done_again(monkeypatch):
+@pytest.mark.parametrize("request_", ["tidy the message tray", "tidy the tray, all 34 messages can be marked as read"])
+def test_a_press_that_did_its_work_is_pointed_out_before_it_is_done_again(monkeypatch, request_):
     # Measured with qwen3-vl:4b: the whole of "clear the tray" was done twice.
     before, after = page(*TRAY), page(*TRAY, ("text", "Nothing is waiting.", None))
     turns = [["press #2"], ["press #2"], ['done "cleared"']]
-    ran, _, _, prompts = asyncio.run(
-        session(monkeypatch, "tidy the message tray", turns, [before, after], step_done=0.0)
-    )
+    ran, _, _, prompts = asyncio.run(session(monkeypatch, request_, turns, [before, after], step_done=0.0))
     assert ran.count("press #2") == 1 and "Nothing is waiting." in prompts[2] and "pressed it already" in prompts[2]
 
 
@@ -547,3 +546,31 @@ def test_whether_something_is_to_be_done(request_, want):
 
 def test_leaving_everything_else_is_not_asking_for_all():
     assert not Scope.of("turn the fan off and leave everything else as it is").many
+
+
+@pytest.mark.parametrize(
+    "request_, texts, missing",
+    [
+        ("Book a table for Mara on Friday", ["Mara", "Friday"], []),
+        ("Book a table for Mara on Friday", ["Friday"], ["Mara"]),
+        ("reserve 4 lamps for Wanda", ["04", "wanda"], []),
+        ("reserve 4 lamps for Wanda", ["40", "Wanda"], ["4"]),
+        (f"reserve 4 lamps for Wanda{MEANWHILE}make that 9", ["9"], []),
+        ("send Mara's note to Oskar", ["Mara", "Oskar"], []),
+    ],
+)
+def test_what_the_request_names_and_no_text_has(request_, texts, missing):
+    assert Scope.of(request_).left_out(texts) == missing
+
+
+@pytest.mark.parametrize(
+    "request_, again",
+    [
+        ("all 17 messages can be marked as read", False),
+        ("press plus three times", True),
+        ("archive every report", True),
+    ],
+)
+def test_all_of_them_is_not_the_same_press_again(request_, again):
+    scope = Scope.of(request_)
+    assert scope.many and scope.again is again

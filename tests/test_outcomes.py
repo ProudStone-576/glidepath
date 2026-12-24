@@ -487,7 +487,7 @@ def test_text_a_field_already_holds_is_not_typed_again(monkeypatch):
     assert ran[:3] == ["press tab", "press end", again]
 
 
-def judge_in_brain(texts, commits=0, declined=0):
+def judge_in_brain(texts, commits=0, declined=0, nothing_done=False):
     """SessionBrain._judge on a screen showing `texts`."""
     import asyncio
     from types import SimpleNamespace
@@ -501,7 +501,11 @@ def judge_in_brain(texts, commits=0, declined=0):
         return None
 
     brain = SimpleNamespace(
-        _screen_fresh=fresh, _commits=commits, gate=SimpleNamespace(declined=declined), _read_browser=no_browser
+        _screen_fresh=fresh,
+        _commits=commits,
+        gate=SimpleNamespace(declined=declined),
+        _read_browser=no_browser,
+        _nothing_done=lambda: nothing_done,
     )
     o = Outcomes([Subgoal("play the first video", [Check("youtube.com/watch")])])
     o.baseline(screen_texts(HOME))
@@ -513,6 +517,10 @@ def test_after_a_declined_line_the_screen_never_verifies_the_task():
     # Edge restored showed the result anyway.
     assert judge_in_brain(screen_texts(WATCH)) == "verified"
     assert judge_in_brain(screen_texts(WATCH), declined=1) == "inconclusive"
+
+
+def test_what_was_on_the_screen_before_anything_was_done_verifies_nothing():
+    assert judge_in_brain(screen_texts(WATCH), nothing_done=True) == "inconclusive"
 
 
 def test_after_a_submit_a_failed_check_is_inconclusive():
@@ -544,6 +552,7 @@ def test_the_page_a_submit_leads_to_may_take_a_moment(page_comes, verdict):
         _screen_fresh=fresh,
         _commits=1,
         gate=SimpleNamespace(declined=0),
+        _nothing_done=lambda: False,
         _read_browser=no_browser,
         elements=SimpleNamespace(news=news),
     )

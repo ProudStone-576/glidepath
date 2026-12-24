@@ -329,3 +329,46 @@ def test_why_it_cannot_be_done_is_said_and_never_called_done():
     assert steps.lines(tell, T, 1024, 768, to_do=True)[0] == ['say "There is no Export."']
     assert steps.lines(tell, T, 1024, 768)[0] == ['say "There is no Export."', 'done "There is no Export."']
     assert steps.lines(tell, T, 1024, 768, to_do=True, acted=True)[0] == ['done "There is no Export."']
+
+
+PARCEL = [("field", "Goes to", ""), ("radio", "Wednesday", "0"), ("button", "That is all", None)]
+PICKUP = "arrange a pickup for Mara on Wednesday and tell the driver that the kettle goes to Oskar"
+
+
+def test_a_name_that_is_nowhere_is_pointed_out_once_before_it_is_sent(monkeypatch):
+    # Measured with qwen3-vl:4b: "Goes to: Oskar", and Mara, whose parcel it is, was in no field.
+    first = answer(dict(do="write", n=1, text="Oskar"), dict(do="press", n=2), dict(do="press", n=3))
+    again = answer(dict(do="write", n=1, text="Mara"), dict(do="press", n=3))
+    ran, _, _, prompts = asyncio.run(
+        session(monkeypatch, PICKUP, [first, again], [page(*PARCEL)], way="steps", step_done=0.0)
+    )
+    assert 'the user also said "Mara", which is in no field and no choice' in prompts[1]  # and not Wednesday
+    assert ran[:4] == ['type #1 "Oskar"', "press #2", 'type #1 "Mara"', "press #3"]
+
+
+def test_a_planner_that_insists_may_send_it(monkeypatch):
+    first = answer(dict(do="write", n=1, text="Oskar"), dict(do="press", n=2), dict(do="press", n=3))
+    turns = [first, answer(dict(do="press", n=3))]
+    ran, *_ = asyncio.run(session(monkeypatch, PICKUP, turns, [page(*PARCEL)], way="steps", step_done=0.0))
+    assert ran[:3] == ['type #1 "Oskar"', "press #2", "press #3"]
+
+
+def test_what_came_into_view_is_not_what_was_done(monkeypatch):
+    # Measured with qwen3-vl:4b: "archive report 9" ended as verified once the button of that name was scrolled to.
+    turns = [answer(dict(do="press", n=2))]
+    screens = [reports(1, 4), reports(1, 4), reports(8, 9)]
+    ran, _, update, _ = asyncio.run(
+        session(monkeypatch, "archive report 9", turns, screens, way="steps", step_done=1.0)
+    )
+    assert any(line.startswith("press #") for line in ran), ran
+
+
+def test_opening_something_that_is_on_the_page_presses_it():
+    links = table(
+        dict(role="link", title="Market", x=9, y=9, w=50, h=20),
+        dict(role="link", title="Bridge", x=9, y=40, w=50, h=20),
+    )
+    go = {"steps": [dict(do="open", text="market")]}
+    assert steps.lines(go, links, 1024, 768)[0] == ["press #1"]
+    assert steps.lines(go, links, 1024, 768, barred={1})[0] == ['open "market"']
+    assert steps.lines({"steps": [dict(do="open", text="Notepad")]}, links, 1024, 768)[0] == ['open "Notepad"']

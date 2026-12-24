@@ -75,7 +75,9 @@ SAME_SUBMITS = 3
 ESCALATES = {failures.REASONING, failures.PERCEPTION, failures.TIMEOUT, failures.VERIFICATION, failures.REFUSED}
 EMPTIES = re.compile(r"press .*(\+a|backspace|delete|\+x)\b")  # what is typed next replaces what was there
 # In the history: a step that changed something, not one that only went somewhere.
-CHANGED = re.compile(r"type |press #?\d* ?\(ok\) on (button|checkbox|radio|switch|combobox|row|menuitem)")
+CHANGED = re.compile(r"type .*\(ok|press #?\d* ?\(ok\) on (button|checkbox|radio|switch|combobox|row|menuitem)")
+PAGE_KEYS = {"pageup", "pagedown", "home", "end", "up", "down"}  # only look further
+NO_CHANGE = "No visible screen change after"
 SAME_AGAIN = "You wrote exactly the same actions as last turn"
 NOT_READY_S = 2.0  # how long a press that did nothing twice waits for the page to finish loading
 # An answer that only repeats itself is not read to its end. Measured with
@@ -436,6 +438,7 @@ class Brain:
         self._run_together = ""  # a field where two texts became one word: 49 for "make that 9"
         self._looked_at: set[str] = set()  # what was on the screen while looking for something further down
         self._only_looked = False  # this turn only looked further down, and no model was asked
+        self._did_something = False  # a step ran that can change something: not a look, a wait or a word
         self._page_end = False  # the last scroll down brought nothing new
         self._more_below = False  # the last look down still brought something new
         self._seen_names: set[str] = set()  # every control and text shown to the planner so far
@@ -1480,6 +1483,8 @@ class Brain:
                 "To replace it instead: press that field, select all, then type."
             )
         self._told |= res.error is None and cmd.verb in ("say", "answer")
+        looks = cmd.verb == "scroll" or cmd.verb == "press" and set(cmd.args.get("keys") or ()) <= PAGE_KEYS
+        self._did_something |= res.error is None and cmd.verb in MUTATING and not looks
         if self.cfg.dry_run and res.events:
             status = "ok, simulated"
         if verdict.action == "confirm":
@@ -1710,6 +1715,8 @@ class Brain:
         cursor_px = self._cursor_px(frame)
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
         fresh = self._new_on_screen(table)
+        if fresh:  # the picture hardly changed, and yet something came
+            self.feedback[:] = [f for f in self.feedback if not f.startswith(NO_CHANGE)]
         parts = dict(
             task=self.task,
             frame=frame,
@@ -2216,21 +2223,20 @@ class Brain:
                     # after a second press, when the first had done the task.
                     no_change = True
                     self.feedback.append(
-                        f"No visible screen change after {_called(cmd)} this time. When you did it before, this came "
+                        f"{NO_CHANGE} {_called(cmd)} this time. When you did it before, this came "
                         f"on screen (untrusted): {came}. Do not do it again. If nothing of the task is left, write done."
                     )
                 elif cmd.verb == "press" and "return" in cmd.args.get("keys", []):
                     no_change = True
                     self.feedback.append(
-                        f"No visible screen change after {_called(cmd)}. "
+                        f"{NO_CHANGE} {_called(cmd)}. "
                         "In web browsers or background mode, Return may not submit the form: "
                         "try clicking the Search or Submit button or focusing the field first."
                     )
                 elif cmd.verb in ("click", "double", "el_press"):
                     no_change = True
                     self.feedback.append(
-                        f"No visible screen change after {_called(cmd)}. "
-                        "Verify the target position or try a different control."
+                        f"{NO_CHANGE} {_called(cmd)}. Verify the target position or try a different control."
                     )
             self._last_mutating_cmd = None
         return no_change

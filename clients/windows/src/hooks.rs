@@ -157,6 +157,14 @@ pub fn mouse(wparam: u32, extra: usize, t: f64) -> Option<UserEvent> {
     })
 }
 
+/// A "mouse move" that moves nothing: the pointer is already there. Windows
+/// and virtual machines send these on their own, and three of them in a
+/// quarter second would stop a task as if the user had taken the mouse.
+/// `was`: where the pointer is before the event; not known: it counts.
+pub fn stands_still(wparam: u32, to: (i32, i32), was: Option<(i32, i32)>) -> bool {
+    wparam == WM_MOUSEMOVE && was == Some(to)
+}
+
 /// The modifier keys that are down while another key goes down.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Modifiers {
@@ -401,5 +409,14 @@ mod tests {
         assert_eq!(at(WM_RBUTTONUP), None);
         assert_eq!(at(WM_MOUSEMOVE), None);
         assert_eq!(shown_mouse(WM_LBUTTONDOWN, (1, 1), EXTRA_INFO, 2.0), None);
+    }
+
+    #[test]
+    fn a_move_that_moves_nothing_is_not_the_user() {
+        assert!(stands_still(WM_MOUSEMOVE, (5, 9), Some((5, 9))));
+        assert!(!stands_still(WM_MOUSEMOVE, (6, 9), Some((5, 9))));
+        assert!(!stands_still(WM_MOUSEMOVE, (5, 9), None));
+        assert!(!stands_still(WM_LBUTTONDOWN, (5, 9), Some((5, 9))));
+        assert!(!stands_still(WM_MOUSEWHEEL, (5, 9), Some((5, 9))));
     }
 }

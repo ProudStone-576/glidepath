@@ -855,6 +855,7 @@ fn a_key_between_two_steps_stops_the_agent() {
     assert!(!c.took_over);
     assert_eq!(c.poll_user().unwrap(), Decision::Interrupt);
     assert!(c.took_over);
+    assert_eq!(c.took_over_by, "click");
     assert_eq!(
         brain.expect("computer.input.nack"),
         json!({"scope": "user-input", "cmd_ids": [], "released": []})

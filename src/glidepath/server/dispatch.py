@@ -819,6 +819,8 @@ def keeps_window(cmd) -> bool:
 
 # Lines that say which window the next keys are for.
 PICKS_WINDOW = frozenset({"click", "double", "drag", "open", "el_press", "el_focus", "el_type"})
+# Controls that say what could be chosen, not what was.
+CHOICES = {"radio", "checkbox", "switch", "togglebutton", "option", "listitem", "treeitem", "tab", "cell"}
 SWITCHES = {"option+tab", "option+shift+tab", "shift+option+tab", "command+tab", "command+shift+tab"}
 
 
@@ -894,6 +896,7 @@ class SessionBrain(Brain):
         self._outside = 0  # steps refused because the user did not ask for them
         self._pressed: dict[str, tuple[set[str], str]] = {}  # control -> names on screen and its state when pressed
         self._old_number_told = False
+        self._left_out_told = False
         self._others_told: set[str] = set()  # controls that were another one than the user named
         self._which = False  # the user was asked which of several controls they mean
         self._did: dict | None = None  # the last consequential step that ran (`_did_that_already`)
@@ -1031,6 +1034,19 @@ class SessionBrain(Brain):
             self._failure(failures.OLD_VALUE, True, verb=cmd.verb)
             self._soft_skip(cmd, timing, assessment, f"{why}. Write the new one there first")
             return True
+        if not self._left_out_told and self._presses_a_button(cmd) and (missing := self._nowhere(cmd)):
+            self._left_out_told = True
+            self._not_run(cmd)
+            self._failure(failures.LEFT_OUT, True, verb=cmd.verb)
+            names = ", ".join(quote(m) for m in missing)
+            self._soft_skip(
+                cmd,
+                timing,
+                assessment,
+                f"the user also said {names}, which is in no field and no choice yet. Put it where it belongs first; "
+                "if it does not belong here, press again",
+            )
+            return True
         r = self.gate.ruling(cmd, targets)
         el = command_element(cmd) or next((t for t in targets if isinstance(t, dict)), None)
         other = self.gate.scope.other_one(el) if r.action != OK and self.gate.scope and el else ""
@@ -1077,6 +1093,25 @@ class SessionBrain(Brain):
         # Written just now, and the last read of the screen may be from before.
         typed = [{"value": re.sub(r"#\d+", "", c)} for c in self.confirmed if c.startswith("type ")]
         return self.gate.scope.outdated(fields + typed)
+
+    def _nowhere(self, cmd) -> list[str]:
+        """What the user named and is nowhere, just before what was typed is
+        sent. Measured with qwen3-vl:4b: a parcel picked up at "Oskar", who
+        gets the kettle; Mara, who sends it, was in no field."""
+        table = self.elements.latest if self.elements is not None else self.table
+        if self.gate.scope is None or table is None or not any(c.startswith("type ") for c in self.confirmed):
+            return []
+        ran = [f"{c} {self._acted_on.get(i, '')}" for i, c in enumerate(self.confirmed) if "(ok" in c]
+        inputs = [e for e in table.elements.values() if str(e.get("role") or "") in TEXT_ROLES | CHOICES]
+        if len(inputs) < 2:
+            return []  # one box: there is nowhere else to put it
+        texts = [*ran, table.window or "", element_name(command_element(cmd) or {})]
+        for e in table.elements.values():
+            role = str(e.get("role") or "")
+            texts.append(str(e.get("value") or ""))
+            if role not in ACTING_ROLES and role not in CHOICES:  # what could still be chosen says nothing yet
+                texts.append(element_name(e))
+        return self.gate.scope.left_out(texts)
 
     def _label_as_text(self, cmd) -> str:
         """The name of a field where its content belongs. Measured with
@@ -1141,8 +1176,10 @@ class SessionBrain(Brain):
         said "Signed. Thank you." after the first. The second time the planner
         does this, its task is over: the outcome check says how it went."""
         did, scope = self._did, self.gate.scope
-        if scope is None or scope.many or cmd.verb not in MUTATING:
+        if scope is None or scope.again or cmd.verb not in MUTATING:
             return False
+        if scope.many:
+            return self._skips_pressed(cmd, timing, assessment)
         effect, el = effect_of(cmd, targets, True)
         if (
             did is None
@@ -1706,6 +1743,10 @@ class SessionBrain(Brain):
             # Something was submitted. Telling the planner it is not done
             # makes it submit again (measured: one message sent three times).
             v = outcomes.Verdict("inconclusive", f"after a submit: {v.detail}")
+        elif v.kind == "verified" and self._nothing_done():
+            v = outcomes.Verdict(
+                "inconclusive", f"nothing was done for it, and the screen showed it already: {v.detail}"
+            )
         elif v.kind == "verified" and getattr(self.gate, "declined", 0):
             # The user said no to a line of this task: what the screen shows
             # was not done by it (measured: a tab Edge restored).
@@ -1794,7 +1835,17 @@ class SessionBrain(Brain):
         # A model on this computer cannot be called back once it has begun to read the prompt.
         return None if one_at_a_time(self.provider) else super()._early_head_start()
 
+    def _nothing_done(self) -> bool:
+        """The user wants something done, and no step so far could have done
+        it. What the screen shows was there before, or came into view.
+        Measured with qwen3-vl:4b: "archive report 51" ended as verified when
+        the button of that name had been scrolled to."""
+        scope = self.gate.scope
+        return scope is not None and scope.to_do and not self._did_something and not self.cfg.dry_run
+
     async def _early_done(self):
+        if self._nothing_done():
+            return 0.0
         if self._plan_first and self._outcome_task is not None:
             # The next turn's call waits behind this one anyway, and may turn out not to be needed.
             await asyncio.wait([self._outcome_task], timeout=outcomes.PLAN_TIMEOUT_S)

@@ -209,6 +209,7 @@ def lines(
     acted: bool = False,
     look: bool = False,
     to_do: bool = False,
+    barred=frozenset(),
 ) -> tuple[list[str], list[str]]:
     """The exact commands for the steps, and what to tell the model about
     those left out: a control that is not there, a field that says so already.
@@ -254,7 +255,12 @@ def lines(
             if made_up(text, task):
                 left.append("The user named no such address. Use what is on the screen.")
                 continue
-            out.append(f"open {quote(text)}")
+            named = [n for n, e in shown(table) if element_name(e).strip().casefold() == text.strip().casefold()]
+            if len(named) == 1 and named[0] not in barred and table.elements[named[0]].get("role") in ENDS:
+                # Measured with qwen3-vl:4b: open "Market", which is a link on the page.
+                out.append(f"press #{named[0]}")
+            else:
+                out.append(f"open {quote(text)}")
             break
         elif do == "scroll":
             out += scroll(width, height, text == "up")
@@ -300,7 +306,11 @@ async def stream(
     got = read(answer)
     if got:
         got["steps"] = got["steps"][:most]
-    todo, left = lines(got, table, width, height, **how) if got else ([], ["Your answer was not the JSON asked for."])
+    todo, left = (
+        lines(got, table, width, height, barred=barred, **how)
+        if got
+        else ([], ["Your answer was not the JSON asked for."])
+    )
     log(answer=answer[:2000], left=left, lines=len(todo))
     tell(left, len(todo))
     for line in todo:

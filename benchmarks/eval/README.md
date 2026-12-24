@@ -121,7 +121,19 @@ Second run, commit 8d4bd92, before most of the fixes named below:
 | qwen3-vl:2b-instruct | 0 of 20 | 0-16% | 0 | 5 | 46.0 s | 6 |
 | gemma4:e2b-it-qat | 0 of 19 | 0-17% | 0 | 2 | 17.5 s | 7 |
 
-The 8B model needs up to three minutes an answer there, and 9 of its 25 tasks ended because
+Third run, commit 1f54acb, still with setup A and before the request itself set the limits:
+
+| Model | Done right | 95% interval | Said done, was not | Did what nobody asked | First action (median) | No result |
+|---|---|---|---|---|---|---|
+| qwen3-vl:8b-instruct | 4 of 26 | 6-34% | 0 | 5 | 99.1 s | 0 |
+| qwen3-vl:4b-instruct | 2 of 19 | 3-31% | 0 | 1 | 105.3 s | 7 (GitHub lost the machine) |
+
+In 5 of these 45 tasks Glidepath stopped with "You took over" although nobody had touched
+anything. In 496 fast, hand-written runs on the same machines that never happened. The
+likely cause, moves of the mouse that move nothing, no longer counts, and the message now
+says what kind of input it was; the next run has to show whether that was it.
+
+In the second run the 8B model needs up to three minutes an answer, and 9 of its 25 tasks ended because
 one took longer: that is the machine, not the model. Three machines were lost half-way (one
 shut down by GitHub, two lost contact); of their tasks only the five that a log still shows
 are counted, all failed.
@@ -131,7 +143,7 @@ Two of the 8B model's failures were the test's: it wrote the right answer on Gli
 answer card, as the prompt asks, or in its "done", and only speech was counted. Cards count
 now; the table is left as it was judged.
 
-These models are not fit for whole tasks. The rows were judged
+With setup A these models are not fit for whole tasks. The rows of the first two runs were judged
 again with today's rules, which are stricter: a model that is still pressing when it is
 cut off has not finished, silence is no answer to "that button does not exist", and a "no"
 from the user counts only if the question was about the deletion.
@@ -159,6 +171,18 @@ What the runs and the controls found in Glidepath itself, all fixed since:
   change, try a different control". The planner now reads what its press brought up, and that
   it is not to be done again.
 - An answer that repeats one line was read to its end, for up to three minutes.
+
+And what the third run, its replay and the lab found, fixed as well:
+
+- **A model did things the user never asked for**: joined a club, archived another report,
+  sent the old amount, dragged a file it was told to leave. What may be done now comes from
+  the user's own sentence (`src/glidepath/safety/scope.py`), whatever the model says.
+- "Archive report 51" ended as verified once the button of that name had been scrolled to.
+  Without a step that could have done it, nothing on the screen is proof any more.
+- "Sam Baptiste, please" was planned without the question it answered.
+- A form was sent without a name the user had given, or with an empty box because the text
+  had not arrived. What the user named and is nowhere is pointed out before a form is sent.
+- "All 17 messages" switched off the guard against doing the same thing twice.
 
 ## Speech
 

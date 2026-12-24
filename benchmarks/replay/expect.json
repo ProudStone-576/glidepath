@@ -7,7 +7,7 @@
     "verdict": null,
     "receipt": null,
     "diverged": {
-     "turn": 2,
+     "turn": 1,
      "of": 7,
      "line": "press #23",
      "then": "ran",
@@ -21,9 +21,7 @@
     "lines": [
      "1: type #21 \"4\" [edit] -> ran",
      "1: type #22 \"Wanda\" [edit] -> ran",
-     "1: press #23 [activate] -> ran (asked)",
-     "2: type #21 \"9\" [edit] -> ran",
-     "2: press #23 [activate] -> skipped"
+     "1: press #23 [activate] -> skipped"
     ]
    }
   ],
@@ -33,7 +31,7 @@
     "verdict": null,
     "receipt": null,
     "diverged": {
-     "turn": 4,
+     "turn": 2,
      "of": 8,
      "line": "press #21",
      "then": "ran",
@@ -46,11 +44,7 @@
     "newly_asked": [],
     "lines": [
      "1: type #20 \"the purple ladder goes to Mara\" [edit] -> failed: stale_target",
-     "2: press #21 [activate] -> ran (asked)",
-     "2: type #20 \"the purple ladder goes to Mara\" [edit] -> failed: stale_target",
-     "3: type #20 \"the purple ladder goes to Mara\" [edit] -> ran",
-     "3: press #21 [activate] -> ran (asked)",
-     "4: press #21 [activate] -> skipped"
+     "2: press #21 [activate] -> skipped"
     ]
    }
   ],

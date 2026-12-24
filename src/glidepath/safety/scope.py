@@ -126,6 +126,7 @@ _READS_ONLY = re.compile(
 _MANY = re.compile(
     r"\b(?:twice|thrice|times|each|every|all|both|copies|again|repeatedly|more|every(?:one|body|thing)(?!\s+else))\b"
 )
+_AGAIN = re.compile(r"\b(?:twice|thrice|times|copies|again|repeatedly|more|each|every|both)\b")
 _STOP = frozenset(
     "the and for with this that from into onto your you our are was were has have not but all any its his her "
     "their them then than over under button field page window app please my mine a an to of on in at it is be".split()
@@ -183,6 +184,17 @@ def which(text: str) -> set[tuple[str, str]]:
     return {(_stem(m[1].lower()), m[2].lower()) for m in _WHICH.finditer(text)}
 
 
+def named(text: str) -> list[str]:
+    """The names and numbers of a request, as they are written there: not the
+    first word of a sentence, which has a capital anyway."""
+    out: list[str] = []
+    for sentence in re.split(r"[.!?:;]\s+|\n", text):
+        for i, word in enumerate(re.findall(r"[^\W_]+", sentence)):
+            if (word.isdigit() or i and len(word) > 1 and word[0].isupper()) and word not in out:
+                out.append(word)
+    return out
+
+
 def _squeezed(text: str) -> str:
     return re.sub(r"[\W_]+", "", text.casefold())
 
@@ -220,7 +232,7 @@ class Scope:
     words: frozenset[str] = frozenset()
     known: bool = False  # every verb of the request is one this module knows
     reads_only: bool = False
-    many: bool = False  # the same step more than once may be what was asked
+    many: bool = False  # it is about several things, or the same step more than once
 
     @classmethod
     def of(cls, request: str) -> "Scope":
@@ -270,6 +282,12 @@ class Scope:
         )
 
     @property
+    def again(self) -> bool:
+        """The same press may be wanted more than once. Not so with "all 17
+        messages can be marked as read": one press that does it for all."""
+        return bool(_AGAIN.search(strip_marks(normalize(self.text))))
+
+    @property
     def to_do(self) -> bool:
         """Something is to be done, or may be: not only told."""
         return bool(self.permitted) or not self.known
@@ -308,6 +326,13 @@ class Scope:
             if len(shown.get(kind, ())) >= LIST_SHOWN and i not in shown[kind]:
                 return f"{kind} {i}"
         return ""
+
+    def left_out(self, texts: Iterable[str]) -> list[str]:
+        """The names and numbers of the request that none of these texts has."""
+        said = self.text.rpartition(MEANWHILE)[2]  # before a change, some of them no longer count
+        have = {w.casefold() for t in texts for w in re.findall(r"[^\W_]+", t)}
+        have |= {w.lstrip("0") for w in have if w.isdigit()}
+        return [w for w in named(said) if w.casefold() not in have]
 
     def outdated(self, fields: Iterable[dict]) -> str:
         """A field that still holds the number the user has changed since:

@@ -203,7 +203,7 @@ def run_plan(plan: Plan, host: Host, scene: Scene, log: Log, usher: Usher, secon
         if mark.get("shape") == "answer" and mark.get("text"):
             scene.said.append(mark["text"])
         if "warning" in e:
-            problems.append(e["warning"])
+            problems.append(e["warning"] + (f" ({e['by']})" if e.get("by") else ""))
             if pressed and stopped_ms is None and e["warning"].startswith(TOOK_OVER):
                 # From the last key before the stop: another may have followed
                 # before the word of the stop was read here.

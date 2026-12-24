@@ -168,7 +168,7 @@ def test_only_a_takeover_counts_as_stopped_by_the_users_key(harness, tmp_path):
     assert len(pressed) == 3  # pressed again at every step until it stops
     assert host.requests == ["a", "go on"]
     says = Path(__file__).parents[1] / "clients/windows/src/bin/desktop.rs"
-    assert f'"warning":"{harness.TOOK_OVER}' in says.read_text(encoding="utf-8")
+    assert f'"warning": "{harness.TOOK_OVER}' in says.read_text(encoding="utf-8")
 
 
 def test_yes_is_only_said_over_the_tests_own_windows(harness):

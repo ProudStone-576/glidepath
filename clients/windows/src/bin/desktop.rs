@@ -441,7 +441,10 @@ mod host {
             let took_over = std::mem::take(&mut client.took_over);
             let ends = user == Decision::KillAll || (took_over && !live);
             if live && took_over {
-                emit(json!({"warning":"You took over, so I stopped. I am still listening."}));
+                emit(json!({
+                    "warning": "You took over, so I stopped. I am still listening.",
+                    "by": client.took_over_by,
+                }));
             }
             if stop.load(Ordering::Acquire) || ends || client.stopped() {
                 break;
