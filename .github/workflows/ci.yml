@@ -12,9 +12,9 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: "all: the merge gate. windows: only the client on a real Windows desktop (tests and the desktop benchmark), for quick tries. eval: real local models on the evaluation tasks (benchmarks/eval), hours. eval-control: only the test of those tasks. A merge always needs all."
+        description: "all: the merge gate. windows: only the client on a real Windows desktop (tests and the desktop benchmark), for quick tries. eval: real local models on the evaluation tasks (benchmarks/eval), hours. eval-control: only the test of those tasks. eval-voice: only the speech cases. A merge always needs all."
         type: choice
-        options: [all, windows, eval, eval-control]
+        options: [all, windows, eval, eval-control, eval-voice]
         default: all
       models:
         description: "eval: which Ollama models, as a JSON list."
@@ -237,7 +237,7 @@ jobs:
   # by hand, and a script that only says "done") test the tasks and do fail.
   eval-control:
     name: eval-control
-    if: startsWith(inputs.only, 'eval')
+    if: inputs.only == 'eval' || inputs.only == 'eval-control'
     runs-on: windows-latest
     timeout-minutes: 45
     defaults:
@@ -275,9 +275,53 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
+  # Speech through the shipped host, with real recognition on the runner. The
+  # voice is Windows speech synthesis. A runner has no microphone and no keys,
+  # so those cases say "not run". Also the one-command runner, up to its list.
+  eval-voice:
+    name: eval-voice
+    if: inputs.only == 'eval-voice'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: The host, the brain and the speech model
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          python -m pip install --disable-pip-version-check -e ".[dev,local-stt]" &
+          rustup run "$RUST_TOOLCHAIN" cargo build --release --locked --manifest-path clients/Cargo.toml -p glidepath-windows --bin desktop
+          wait %1
+          python -m glidepath speech-model install whisper:small
+      - name: Twelve things said, and what they did
+        run: python benchmarks/eval/voice.py --yes --host clients/target/release/desktop.exe --out .scratch/voice/voice.json
+      - name: From the speakers to the microphone, where there are any
+        if: ${{ !cancelled() }}
+        run: python benchmarks/eval/voice.py --yes --host clients/target/release/desktop.exe --out .scratch/voice/loop.json --loop --only "open an app"
+      - name: The one-command runner finds what it needs
+        if: ${{ !cancelled() }}
+        shell: powershell
+        run: powershell -ExecutionPolicy Bypass -File benchmarks\eval\run.ps1 -ListOnly
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: eval-voice
+          path: .scratch/voice/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 30
+
   eval-models:
     name: eval-models
-    if: inputs.only == 'eval'
+    # Also when the control failed a task: its report says which one not to count.
+    if: ${{ !cancelled() && inputs.only == 'eval' }}
     needs: eval-control
     runs-on: windows-latest
     timeout-minutes: 350

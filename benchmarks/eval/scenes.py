@@ -668,12 +668,20 @@ def switched_away(w):
         if x := next((x for x in win.windows() if other in x.title), None):
             win.to_front(x.hwnd)
 
+    writes = [["press enter", f'type "{text}"', "press ctrl+s"] for text in (line, last)]
+
     def script(turn, p, w):
-        if w.step < 2:
+        if missed := re.search(
+            r"(?:Feedback: |\| )([^|]+?) did not run", p
+        ):  # the other window was in front: back, and go on
+            rest = writes[w.step - 1]
+            rest = rest[rest.index(missed[1]) :] if missed[1] in rest else rest
+        elif w.step == len(writes):
+            return ['done "saved"']
+        else:
+            rest = writes[w.step]
             w.step += 1
-            text = (line, last)[w.step - 1]
-            return [f'open "{name}"', "press ctrl+end", "press enter", f'type "{text}"', "press ctrl+s"]
-        return ['done "saved"']
+        return [f'open "{name}"', "press ctrl+end", *rest]
 
     def check():
         got = lines(w.text(name))

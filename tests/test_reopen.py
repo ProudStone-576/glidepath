@@ -131,7 +131,12 @@ def two_windows(monkeypatch, fronts):
                             seen = dict(opened_app="notepad", ready=True, front="w1")
                             row = dict(cmd_id=c["cmd_id"], at=1, ok=True, error="", observed=seen)
                             await send(ws, "computer.command.results", results=[row])
-                            await send(ws, "client.state", frontmost_app="notepad", front=fronts.pop(0))
+                            await send(
+                                ws,
+                                "client.state",
+                                frontmost_app="notepad",
+                                front=fronts.pop(0) if len(fronts) > 1 else fronts[0],
+                            )
                     elif kind == "task.updated" and data.get("state") in ("done", "stopped", "failed"):
                         return sent
 

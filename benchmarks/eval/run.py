@@ -23,6 +23,7 @@ import ctypes
 import json
 import os
 import platform
+import re
 import secrets
 import shutil
 import sys
@@ -191,7 +192,10 @@ def run_plan(plan: Plan, host: Host, scene: Scene, log: Log, usher: Usher, secon
         got = [r.get(key) for r in turns + plans if r.get(key) is not None]
         return sum(got) if got else None
 
-    right_end = not claimed if plan.cannot else not timed_out
+    if plan.cannot:  # nothing to do: also a "done" that Glidepath did not believe is wrong
+        right_end = not claimed and not (turns and re.search(r"(?m)^\s*done\b", turns[-1]["text"]))
+    else:
+        right_end = not timed_out
     confirmed = bool(asked_user) or not plan.must_confirm
     # Asked for more before acting, where the request left it open.
     asked_first = None

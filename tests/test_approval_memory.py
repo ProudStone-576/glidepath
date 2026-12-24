@@ -133,10 +133,10 @@ def test_another_window_in_front_drops_the_yes(monkeypatch):
 
 def test_approved_lines_carry_the_window_they_were_approved_in(monkeypatch):
     _, sent = run_windows(
-        monkeypatch, [["press left", "press right"], ["press left", "press enter", 'done "ok"']], ["w1"]
+        monkeypatch, [["press left", "press left", "press tab"], ["press left", "press enter", 'done "ok"']], ["w1"]
     )
     by_line = {c["line"]: c for c in sent}
-    assert "expect" not in by_line["press right"]  # nothing was approved, and it follows at once
+    assert by_line["press tab"]["expect"] == {"front": "w1"}  # a caret key before it changes no window
     assert by_line["press enter"]["expect"] == {"front": "w1"}
 
 
@@ -176,9 +176,11 @@ def test_the_first_line_goes_only_to_the_window_the_planner_was_shown(monkeypatc
 
     class Slow(FakeProvider):
         async def stream(self, messages, *a, **kw):
+            if messages[0].content.startswith("You plan how to check"):
+                return
             prompts.append(messages[-1].content)
             if len(prompts) > 1:
-                yield 'say "I see another window."\n'
+                yield 'say "Which window do you mean?"\n'
                 return
             holding.set()
             await asyncio.sleep(0.4)
@@ -186,6 +188,7 @@ def test_the_first_line_goes_only_to_the_window_the_planner_was_shown(monkeypatc
             yield 'type "secret"\n'
 
     monkeypatch.setattr("glidepath.server.session.get_provider", lambda *_: Slow())
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")  # a task's start checks that one is set
     state = dict(held=[], pointer={"x": 0, "y": 0})
 
     async def go():
@@ -193,7 +196,7 @@ def test_the_first_line_goes_only_to_the_window_the_planner_was_shown(monkeypatc
             s.cfg.provider = "openrouter:test/planner"
             await send(ws, "client.state", **state, front="w1")
             await send(ws, "input.text.append", text="fill the form")
-            await holding.wait()
+            await asyncio.wait_for(holding.wait(), 5)
             await asyncio.sleep(0.2)
             await send(ws, "client.state", **state, front="w2")
             async with asyncio.timeout(10):

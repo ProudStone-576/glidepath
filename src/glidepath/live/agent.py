@@ -299,7 +299,8 @@ class LiveAgent:
         self.user_text = ""
         self.speaking = False  # the model's own voice detection: the user is mid-sentence
         self.spoke_t = -1e9  # when they last began to speak or typed
-        self.routine: tuple[str, float] | None = None  # the replay a tool call waits for, and since when
+        self.spoke_n = 0  # how many times they did; two events can share one tick of Windows' clock
+        self.routine: tuple[str, int] | None = None  # the replay a tool call waits for, and spoke_n at its start
         self.closed = False
 
     # ---------------------------------------------------------------- lifecycle
@@ -348,6 +349,7 @@ class LiveAgent:
         text = text.strip()[:TYPED_LIMIT]
         if not text:
             raise ValueError("empty text")
+        self.spoke_n += 1
         self.last_voice_t = self.spoke_t = self.s.clock.now()  # frames at full pace, as while speaking
         self.trace.append({"t": round(self.last_voice_t, 3), "typed": text[-200:]})
         await self.backend.send_text(text)
@@ -486,6 +488,7 @@ class LiveAgent:
             if ev.active:
                 self.user_text = ""
                 self.spoke_t = s.clock.now()
+                self.spoke_n += 1
             await s.emit("live.activity", who="user", active=ev.active)
         elif ev.kind == "interrupted":
             # Discard the partial reply before either turn_complete or the next reply arrives.
@@ -734,11 +737,11 @@ class LiveAgent:
         if self.hears_user():
             return {"ok": False, "error": "the user is still speaking; call this again once they have finished"}
         if self.routine is not None:
-            running, since = self.routine
-            if self.spoke_t <= since or name == running:
+            running, spoken = self.routine
+            if self.spoke_n == spoken or name == running:
                 return {"ok": False, "error": f"busy: {routines.quoted([running])} is still running"}
             await s.stop()  # they spoke again and named another one: a correction
-        self.routine = mine = (name, s.clock.now())
+        self.routine = mine = (name, self.spoke_n)
         try:
             task_id, end = await s.live_routine(name)
         except ValueError as exc:  # refused, busy or no key: in words

@@ -46,7 +46,7 @@ if (-not (Test-Path -LiteralPath $python)) {
     & py.exe "-$base" -m venv $venv
     if ($LASTEXITCODE) { throw 'Could not make a Python environment.' }
 }
-& $python -m pip install --quiet --disable-pip-version-check -e "$root[dev]"
+& $python -m pip install --quiet --disable-pip-version-check -e $(if ($Voice -or $Mic) { "$root[dev,local-stt]" } else { "$root[dev]" })
 if ($LASTEXITCODE) { throw 'Could not install the Python packages.' }
 
 $ollama = Get-Command ollama.exe -ErrorAction SilentlyContinue
@@ -83,12 +83,18 @@ $ended = 0
 if ($LASTEXITCODE) { $ended = $LASTEXITCODE }
 $voiceScript = Join-Path $PSScriptRoot 'voice.py'
 if (($Voice -or $Mic) -and (Test-Path -LiteralPath $voiceScript)) {
-    $speech = @($voiceScript, '--yes', '--host', $exe, '--out', (Join-Path $Out 'voice.json'), '--loop')
-    if ($Mic) { $speech += '--mic' }
-    if ($env:OPENAI_API_KEY) { $speech += @('--realtime', 'openai-realtime') }
-    elseif ($env:GEMINI_API_KEY) { $speech += @('--realtime', 'gemini-live') }
-    & $python @speech
-    if ($LASTEXITCODE) { $ended = $LASTEXITCODE }
+    & $python -m glidepath speech-model install whisper:small
+    if ($LASTEXITCODE) { throw 'Could not fetch the speech model.' }
+    $talks = [ordered]@{}
+    if ($Voice) { $talks['voice'] = @('--loop') }
+    if ($Mic) { $talks['voice-you'] = @('--mic') }
+    if ($env:OPENAI_API_KEY) { $talks['voice-openai'] = @('--realtime', 'openai-realtime') }
+    if ($env:GEMINI_API_KEY) { $talks['voice-gemini'] = @('--realtime', 'gemini-live') }
+    foreach ($name in $talks.Keys) {
+        $how = $talks[$name]
+        & $python $voiceScript --yes --host $exe --out (Join-Path $Out "$name.json") @how
+        if ($LASTEXITCODE) { $ended = $LASTEXITCODE }
+    }
 }
 Write-Host "`nResults: $Out\report.md"
 exit $ended

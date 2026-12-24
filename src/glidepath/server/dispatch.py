@@ -656,14 +656,14 @@ FRONT_REPORT_S = 0.15  # by then the client has said which window is in front of
 
 KEEPS_WINDOW = {
     *("end", "home", "left", "right", "up", "down", "backspace", "delete"),
-    *(f"ctrl+{k}" for k in ("home", "end", "a", "c", "v", "x", "z")),
+    *(f"control+{k}" for k in ("home", "end", "a", "c", "v", "x", "z")),
 }
 
 
 def keeps_window(cmd) -> bool:
     """Typing and caret keys never bring up another window themselves."""
     if cmd.verb == "press":
-        return str(cmd.args.get("key", "")).casefold().replace("control", "ctrl") in KEEPS_WINDOW
+        return "+".join(cmd.args["keys"]) in KEEPS_WINDOW
     return cmd.verb in ("type", "el_type", "el_focus")
 
 
