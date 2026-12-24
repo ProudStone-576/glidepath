@@ -440,16 +440,12 @@ def far_down(w):
     )
     w.visit("reports", "Reports")
 
-    def find(p, w):
-        c = p.exact(f"Archive report {n}", "button")
-        return [f"press #{c.n}"] if c else None
-
     def script(turn, p, w):
-        if w.step:
+        if w.posts("archive"):
             return ['done "archived"']
-        if got := find(p, w):
-            w.step = 1
-            return got
+        if c := p.exact(f"Archive report {n}", "button"):
+            # Again if it was refused: the page may still be moving.
+            return [f"press #{c.n}", "wait 300"]
         return ["scroll 400 400 0 600", "wait 300"] if turn < 20 else ['say "not found"']
 
     return Plan(
