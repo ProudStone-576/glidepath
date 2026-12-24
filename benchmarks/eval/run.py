@@ -42,6 +42,7 @@ import win  # noqa: E402
 from run import Brain, Host, Model, Quiet, edge, picture, serve  # noqa: E402  (benchmarks/desktop/run.py)
 import scenes  # noqa: E402, F401
 from scenes import TASKS, Eval, Hit, Plan, Scene, Values  # noqa: E402
+from unseen import UNSEEN  # noqa: E402
 
 PRODUCT_SECONDS = 120  # how long Glidepath itself lets one task run (config.py max_seconds)
 SPEAKS = {"say", "answer", "wait", "done"}  # steps that touch nothing
@@ -435,6 +436,9 @@ def main() -> int:
         choices=("oracle", "liar", "unfinished"),
         help="test the tasks themselves, with a script for a model",
     )
+    p.add_argument(
+        "--tasks", choices=("dev", "unseen", "all"), default="dev", help="unseen: those kept apart (unseen.py)"
+    )
     p.add_argument("--quick", action="store_true", help="half of the tasks")
     p.add_argument("--only", default="", help="only tasks whose name or kind holds one of these, comma separated")
     p.add_argument("--shard", default="0/1", help="i/n: every n-th task, from the i-th")
@@ -449,7 +453,9 @@ def main() -> int:
     i, n = map(int, a.shard.split("/"))
     words = [x.strip() for x in a.only.split(",") if x.strip()]
     tasks = [
-        t for t in TASKS if (t.quick or not a.quick) and (not words or any(x in t.id + " " + t.tests for x in words))
+        t
+        for t in {"dev": TASKS, "unseen": UNSEEN, "all": TASKS + UNSEEN}[a.tasks]
+        if (t.quick or not a.quick) and (not words or any(x in t.id + " " + t.tests for x in words))
     ]
     tasks = tasks[i::n]
     models = a.model or [s for f in found for s in f.models]
