@@ -100,7 +100,17 @@ def page(*els):
     return [dict(n=i + 1, role=r, title=t, value=v, x=10, y=10 + 30 * i, w=80, h=20) for i, (r, t, v) in enumerate(els)]
 
 
-async def session(monkeypatch, request, turns, screens, answer=lambda q: True, while_asked=None, step_done=1.0):
+async def session(
+    monkeypatch,
+    request,
+    turns,
+    screens,
+    answer=lambda q: True,
+    while_asked=None,
+    step_done=1.0,
+    way="lines",
+    models=None,
+):
     """Run `request` with a planner that writes `turns`. `screens[i]`: what the
     screen shows once i lines ran. `while_asked`: what it shows after the first
     question, before the yes. Returns (lines run, questions, final update, prompts, log)."""
@@ -117,7 +127,9 @@ async def session(monkeypatch, request, turns, screens, answer=lambda q: True, w
             for line in turns[min(len(prompts), len(turns)) - 1]:
                 yield line + "\n"
 
-    def planner(*_):
+    def planner(spec, *_):
+        if models:
+            return models[spec]
         p = Planner()
         p.name = "test:planner"
         return p
@@ -126,6 +138,9 @@ async def session(monkeypatch, request, turns, screens, answer=lambda q: True, w
     monkeypatch.setenv("GLIDEPATH_FAKE_ANSWERS", json.dumps({"risk": 0.1, "step_done": step_done}))
 
     async with client(decider="fake") as (ws, s):
+        s.cfg.planner = way
+        if models:
+            s.cfg.provider, s.cfg.stronger_provider = [*models, ""][:2]
 
         async def show(els):
             nonlocal seq

@@ -1067,6 +1067,7 @@ class Session:
                 frames_per_turn=cfg.frames_per_turn,
                 app_response_timeout_s=cfg.app_response_timeout_s,
                 coordinate_space=cfg.coordinate_space,
+                planner=cfg.planner,
                 language=cfg.stt_language,
                 guide=guide,
                 platform=self.platform,
@@ -1082,6 +1083,8 @@ class Session:
             # The outcome checks' own provider (brain/outcomes.py): a provider
             # keeps the timing of the stream it is on.
             b.outcome_provider = lambda: get_provider(provider or cfg.provider, cfg)
+            if cfg.stronger_provider:
+                b.stronger = lambda: get_provider(cfg.stronger_provider, cfg)
         if planning and not self.local and self.mode == "background" and resolve_platform(self.platform) == "macos":
             b.hints.append(BACKGROUND_HINT)
         if planning and self.draw_notes:

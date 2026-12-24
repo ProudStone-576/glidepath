@@ -43,6 +43,7 @@ def build_payload(model: str, messages: list[Message], images: Sequence[Frame], 
 class OpenAICompatibleProvider:
     supports_images = True
     supports_audio_in = False
+    takes_schema = False  # `stream(schema=...)` holds the answer to a JSON schema (Ollama)
     vendor = "openai-compatible"
 
     def __init__(
@@ -59,6 +60,7 @@ class OpenAICompatibleProvider:
         # Ollama thinking models spend seconds thinking before the first
         # command line; off unless config keeps it on (is_ollama, create).
         self.think_off = think_off
+        self.takes_schema = think_off or self.vendor == "ollama"
         # Config reasoning_effort, only from create() below: the OpenRouter,
         # DeepSeek and Vercel subclasses build their own and never send it.
         self.reasoning_effort = reasoning_effort.strip()
@@ -90,15 +92,19 @@ class OpenAICompatibleProvider:
         images: Sequence[Frame] = (),
         tools: Sequence[ToolSpec] = (),
         max_tokens: int = 800,
+        schema: dict | None = None,
     ) -> AsyncIterator[str]:
         if not self.base_url:
             raise ProviderError(f"no base URL for {self.vendor}")
         self.timing = StreamTiming()
+        payload = self.payload(messages, images, max_tokens)
+        if schema:
+            payload["response_format"] = {"type": "json_schema", "json_schema": {"name": "answer", "schema": schema}}
         thought = cut = False
         async for ev in sse_json(
             f"{self.base_url}/chat/completions",
             headers=self.headers(),
-            payload=self.payload(messages, images, max_tokens),
+            payload=payload,
             timing=self.timing,
             base_url=self.base_url,
         ):

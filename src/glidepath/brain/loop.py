@@ -60,6 +60,7 @@ from ..platforms import resolve_platform
 from ..elements import requested_button
 from .. import failures
 from ..failures import nothing_ran
+from . import steps
 from .prompt import HISTORY_SHOWN, build_context, system_prompt
 from .stream_guard import StreamGuard
 
@@ -70,6 +71,10 @@ LET_GO_TIMEOUT_S = 3.0
 # The same button, for text it already submitted, this often in one answer:
 # measured with qwen3-vl:4b, one answer pressed "Print the card" 61 times.
 SAME_SUBMITS = 3
+# Failures of the one deciding, not of the computer or the user: a stronger model may do better.
+ESCALATES = {failures.REASONING, failures.PERCEPTION, failures.TIMEOUT, failures.VERIFICATION, failures.REFUSED}
+# In the history: a step that changed something, not one that only went somewhere.
+CHANGED = re.compile(r"type |press #?\d* ?\(ok\) on (button|checkbox|radio|switch|combobox|row|menuitem)")
 SAME_AGAIN = "You wrote exactly the same actions as last turn"
 NOT_READY_S = 2.0  # how long a press that did nothing twice waits for the page to finish loading
 # An answer that only repeats itself is not read to its end. Measured with
@@ -213,6 +218,7 @@ class BrainConfig:
     # How the planner writes X Y: "auto" (the provider's convention), "pixels"
     # or "norm1000" (a 0-1000 grid, converted to the frame's pixels).
     coordinate_space: str = "auto"
+    planner: str = "lines"  # or "steps", or "auto": steps for a model on this computer (steps.py)
     # The user's spoken language (ISO 639-1, "" = not set): a hint in the
     # planner prompt. Command words stay English whatever it is.
     language: str = ""
@@ -413,6 +419,13 @@ class Brain:
         self.note_task_id: int | None = None  # the CLI shares its database with other processes
         self.killswitch = killswitch or executor.killswitch
         self.cfg = config or BrainConfig()
+        # Ask for the next step only, from a closed list (steps.py).
+        local = getattr(provider, "takes_schema", False)
+        self.stepwise = self.cfg.planner == "steps" or (self.cfg.planner == "auto" and local)
+        self.stronger = None  # () -> Provider: takes over once this model got nowhere
+        self._lost = ""  # what the model did that calls for the stronger one
+        self._took_over: Provider | None = None
+        self._model_again = 1  # how often a model that did not answer in time is asked once more
         self.print = printer or Printer(clock)
         self.cursor = cursor
         self.ax_chain = ax_chain
@@ -623,6 +636,8 @@ class Brain:
         """Log one failure with its kind, and count it for the end of the run."""
         cause = failures.CAUSES.get(failure, failures.INFRASTRUCTURE)
         self.causes[cause] = self.causes.get(cause, 0) + 1
+        if cause in ESCALATES:
+            self._lost = failure
         self._log("failure", failure=failure, cause=cause, retry=retry, **more)
 
     def _not_run(self, cmd: Command) -> None:
@@ -1695,7 +1710,7 @@ class Brain:
         logged = build_context(
             **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
         )
-        self.feedback = []
+        feedback, self.feedback = self.feedback, []
         images = list(frames) + self.extra_images
         self.extra_images = []
         prompt = system_prompt(
@@ -1710,6 +1725,13 @@ class Brain:
             draw_visible=self.cfg.draw_visible,
         )
         messages = [Message("system", prompt), Message("user", context)]
+        provider = self._model()
+        stepwise = self.stepwise and table is not None and not self.cfg.guide and len(images) == len(frames)
+        if stepwise:
+            # The client's state and the drawing rules are the line planner's; the user's own words are for both.
+            said = [h for h in self.hints if not h.startswith("Client state")]
+            messages, logged = self._ask_step(table, fresh, parts["confirmed"], feedback, said)
+            images = []
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
             f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"
@@ -1763,6 +1785,20 @@ class Brain:
 
             self._log("local_button", action=action)
             stream = direct_press()
+        elif stepwise:
+            parser.space = PIXELS
+            stream = steps.stream(
+                provider,
+                messages,
+                table,
+                frame.width,
+                frame.height,
+                modifier="cmd" if resolve_platform(self.cfg.platform) == "macos" else "ctrl",
+                task=" ".join([self.task, *self.transcript]),
+                acted=any(CHANGED.match(h) for h in parts["confirmed"]),
+                tell=self._left_out,
+                log=lambda **f: self._log("step", turn=turn, model=provider.name, **f),
+            )
         else:
             stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
         line_start: float | None = None
@@ -1776,7 +1812,7 @@ class Brain:
 
         def handle(parsed: list, now: float, ls: float | None) -> None:
             nonlocal n_cmds, done_queued, adrift, aimed, aims, runaway
-            pt = getattr(self.provider, "timing", None) if action is None else None
+            pt = getattr(provider, "timing", None) if action is None else None
             headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
             for p in parsed:
                 if runaway is not None:
@@ -1908,7 +1944,7 @@ class Brain:
                     await aclose()
                 except Exception as exc:
                     self._log("stream_close_failed", error=type(exc).__name__)
-        pt = getattr(self.provider, "timing", None) if action is None else None
+        pt = getattr(provider, "timing", None) if action is None else None
         ttft = None
         if pt is not None and pt.first_token_at is not None:
             ttft = (pt.first_token_at - pt.request_start) * 1000
@@ -2150,6 +2186,28 @@ class Brain:
             self._last_mutating_cmd = None
         return no_change
 
+    def _model(self) -> Provider:
+        """The model for this turn: the user's own, and once that one got
+        nowhere the stronger one, if the user named one. It then keeps the
+        task: going back would only lose the thread again."""
+        if self._took_over is None and self._lost and self.stronger is not None:
+            self._took_over = self.stronger()
+            self._log("escalated", why=self._lost, model=str(getattr(self._took_over, "name", ""))[:80])
+        return self._took_over or self.provider
+
+    def _ask_step(self, table, fresh, history, feedback, said) -> tuple[list[Message], str]:
+        """The step planner's question, and what of it goes in the run log."""
+        also = [t for t in self.transcript if t.strip() and t.strip() not in self.task]
+        ask = {
+            "history": history,
+            "fresh": fresh,
+            "notes": [*(f"The user also said: {t}" for t in also[-3:]), *feedback],
+            "platform": self.cfg.platform,
+        }
+        logged = steps.messages(self.task, table, **ask)[1].content
+        ask["notes"] = [*said, *ask["notes"]]
+        return steps.messages(self.task, table, **ask), logged
+
     def _history(self) -> list[str]:
         """`confirmed` with what each number stood for: #1 is another control
         once the screen changed. Measured with qwen3-vl:4b: it did the task,
@@ -2308,6 +2366,21 @@ class Brain:
         Guide); AgentActing when another run holds it."""
         return acting() if not self.cfg.dry_run and not self.cfg.guide else nullcontext()
 
+    def _left_out(self, left: list[str], lines: int) -> None:
+        """Steps the model chose and that were not written down as commands."""
+        self.feedback.extend(left)
+        if left and not lines:
+            self._failure(failures.NO_STEP, True)
+
+    def _again(self, exc: Exception) -> bool:
+        """A model that did not answer in time is asked once more, when no
+        line of that answer ran: nothing can happen twice."""
+        if self._model_again and failures.model_failure(exc) == failures.MODEL_TIMEOUT and not self._turn_verbs:
+            self._model_again -= 1
+            self.print("the model did not answer in time: asking once more")
+            return True
+        return False
+
     async def _run(self, task: str) -> RunResult:
         self.task = task
         start = self.clock.now()
@@ -2324,6 +2397,8 @@ class Brain:
         await self.ground_target(utterance, self.ring.newest() or first)
         result = RunResult("max_turns")
         turn = 0
+        if self.stepwise:  # a turn is a step or two here, not a page of lines; the time allowed is the same
+            self.cfg = replace(self.cfg, max_turns=2 * self.cfg.max_turns)
         while turn < self.cfg.max_turns:
             if self.killswitch.stopped:
                 result.status = "stopped"
@@ -2400,6 +2475,8 @@ class Brain:
             try:
                 n, stopped = await turn_task
             except Exception as exc:
+                if self._model_failed and self._again(exc):
+                    continue
                 result.status, result.error = "error", error_text(exc)
                 if self._model_failed:
                     result.failed_model = str(getattr(self.provider, "name", "") or "the model")[:80]

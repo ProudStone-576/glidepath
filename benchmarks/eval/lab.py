@@ -107,7 +107,7 @@ class Page:
             [
                 "/opt/pw-browsers/chromium", "--headless=new", "--no-sandbox", "--remote-debugging-port=0",
                 f"--user-data-dir={folder}", "--no-first-run", f"--window-size={W},{H - TOP}", "--hide-scrollbars",
-                "--disable-background-networking", "--force-color-profile=srgb", "about:blank",
+                "--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1", "--force-color-profile=srgb", "about:blank",
             ],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )  # fmt: skip
@@ -440,6 +440,9 @@ class PageHost:
             await asyncio.sleep(args.get("ms", 300) / 1000)
         elif verb == "move":
             await page.do("Input.dispatchMouseEvent", type="mouseMoved", x=args["x"], y=args["y"] - TOP)
+        elif verb == "open" and args["text"].startswith("http"):
+            await page.do("Page.navigate", url=args["text"])  # nothing but the task's own site can be reached
+            await asyncio.sleep(0.3)
         else:
             return f"{verb} is not part of this lab"
         return None

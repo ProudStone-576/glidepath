@@ -28,6 +28,7 @@ FAILED = "failed"  # anything else: it may have run, or nobody knows
 REJECTED_TURN = "rejected_turn"  # every line of a turn was rejected
 NO_PROGRESS = "no_progress"  # turns acted without meeting a subgoal
 OUTSIDE_REQUEST = "outside_request"  # a step the user did not ask for (safety/scope.py)
+NO_STEP = "no_step"  # an answer without a step that could run (brain/steps.py)
 WHICH_ONE = "which_one"  # the request fits several controls equally well: the user is asked
 ALREADY_DONE = "already_done"  # the same consequential step again, after the screen answered it
 REPEATED_TURN = "repeated_turn"  # the planner wrote the same actions a third time
@@ -57,6 +58,7 @@ CAUSES = {
     REPEATED_TURN: REASONING,
     ALREADY_DONE: REASONING,
     WHICH_ONE: REFUSED,
+    NO_STEP: REASONING,
     NO_TEXT_FIELD: PERCEPTION,
     SAFETY_DENIED: REFUSED,
     OUTSIDE_REQUEST: REFUSED,
