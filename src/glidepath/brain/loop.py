@@ -58,6 +58,7 @@ from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
 from ..elements import requested_button
+from .. import failures
 from ..failures import nothing_ran
 from .prompt import HISTORY_SHOWN, build_context, system_prompt
 from .stream_guard import StreamGuard
@@ -69,6 +70,8 @@ LET_GO_TIMEOUT_S = 3.0
 # The same button, for text it already submitted, this often in one answer:
 # measured with qwen3-vl:4b, one answer pressed "Print the card" 61 times.
 SAME_SUBMITS = 3
+SAME_AGAIN = "You wrote exactly the same actions as last turn"
+NOT_READY_S = 2.0  # how long a press that did nothing twice waits for the page to finish loading
 # An answer that only repeats itself is not read to its end. Measured with
 # qwen3-vl 2B and 4B: 120 times "press #23" took 192 s, 27 times the same
 # refused line 89 s. Keys are left out: Tab or Down may be meant twenty times.
@@ -444,6 +447,7 @@ class Brain:
         self._settled_cmd: Command | None = None  # the click or press the last turn ended with
         self._came_of: dict[str, str] = {}  # such a press -> what was new on screen after it
         self._ran: set[str] = set()  # the lines that succeeded, with the control each was on
+        self.causes: dict[str, int] = {}  # what went wrong in this run, by kind (failures.CAUSES)
         self._told = False  # a say or an answer reached the user
         self._undone: str | None = None  # the last action, when it was refused before any input
         self._changes_at_mutation: int | None = None  # the ring's change count before that command
@@ -523,6 +527,8 @@ class Brain:
                 self._refocus_target = None
                 self._log("refocus", line="", result="pending_cleared", reason=reason)
         self._users_doing |= reason.startswith("user")
+        if reason.startswith("user"):
+            self._failure(failures.INTERRUPTED, True)
         self.interrupted.set()
         self._log("interrupt", reason=reason)
 
@@ -612,6 +618,12 @@ class Brain:
         ):
             return True
         return self.cfg.guide and cmd.verb not in GUIDE_VERBS
+
+    def _failure(self, failure: str, retry: bool, **more) -> None:
+        """Log one failure with its kind, and count it for the end of the run."""
+        cause = failures.CAUSES.get(failure, failures.INFRASTRUCTURE)
+        self.causes[cause] = self.causes.get(cause, 0) + 1
+        self._log("failure", failure=failure, cause=cause, retry=retry, **more)
 
     def _not_run(self, cmd: Command) -> None:
         """A line that did not run (refused, skipped, denied or failed) was
@@ -1876,6 +1888,8 @@ class Brain:
                 # stream's are the model's.
                 failed = disp_task.done() and not disp_task.cancelled() and disp_task.exception() is exc
                 self._model_failed = not failed
+                if self._model_failed:
+                    self._failure(failures.model_failure(exc), False, turn=turn)
                 detail = error_text(exc, limit=500)
                 self.print(f"provider error: {detail[:300]}")
                 self._log("provider_error", error=detail)
@@ -1951,6 +1965,21 @@ class Brain:
         self._turn_actions.append(_action(cmd))
         return self._repeat_streak >= 1 and self._turn_actions == self._prev_actions[: i + 1]
 
+    async def _let_it_load(self) -> None:
+        """The same press twice, and nothing came of it: the page may still be
+        loading. Measured on Windows with a planner that answers at once: a
+        button that works after 1.5 s was given up on after 1.3 s. Waits once
+        for the screen to change by itself; then it is a new screen."""
+        cmd = self._settled_cmd
+        if self._repeat_streak != 1 or cmd is None or not _presses(cmd) or self.cfg.dry_run:
+            return
+        if await self.ring.wait_change_after(self.clock.now(), NOT_READY_S) is None:
+            return
+        self._failure(failures.NOT_READY, True)
+        self._repeat_streak, self._prev_actions = 0, []
+        self.feedback = [f for f in self.feedback if not f.startswith(SAME_AGAIN)]
+        self.feedback.append("The screen changed only now, by itself: look at it again before you act.")
+
     def _after_repeat(self, changes0: int | None, result: RunResult) -> bool:
         """After a turn: update the repeat streak, warn on the first repeat.
         True when the turn only tried to repeat itself again (every action
@@ -1975,14 +2004,13 @@ class Brain:
             self._repeat_streak = 0
         self._prev_actions = list(acts)
         if len(self._repeat_blocked) == len(acts):
+            self._failure(failures.REPEATED_TURN, False)
             result.status = "stuck"
             result.error = ("skipped a third attempt at the same actions: " + "; ".join(self._repeat_blocked))[:300]
             return True
         if self._repeat_streak == 1:
             self.feedback.append(
-                "You wrote exactly the same actions as last turn: "
-                + "; ".join(a.split("\n")[0] for a in acts)
-                + ". They did not finish "
+                f"{SAME_AGAIN}: " + "; ".join(a.split("\n")[0] for a in acts) + ". They did not finish "
                 "the task. Do something different, or say what is blocking you. The same actions again will be "
                 "skipped."
             )
@@ -2238,6 +2266,7 @@ class Brain:
         if why := self._app_check():
             self.print(f"done refused: {why}")
             self._log("done_check", ok=False, reason=why)
+            self._failure(failures.DONE_REFUSED, True)
             self.feedback.append(f"You wrote done, but {why}. Check the screen and continue, or say what went wrong.")
             return 0.0
         frame = self.ring.newest()
@@ -2401,6 +2430,7 @@ class Brain:
                     undone, self._undone = self._undone, None
                     self.print("done refused: the last action did not run")
                     self._log("done_check", ok=False, reason="the last action did not run")
+                    self._failure(failures.DONE_REFUSED, turn < self.cfg.max_turns)
                     self.feedback.append(
                         f"You wrote done, but your last action did not run: {undone}. If the task still needs "
                         "it, do it now; if everything asked for is already there, reply with done alone."
@@ -2419,6 +2449,7 @@ class Brain:
                     # (public #624): that is not done, whatever the summary says.
                     self.print("done refused: the last action changed nothing on screen")
                     self._log("done_check", ok=False, reason="no visible change after the last action")
+                    self._failure(failures.DONE_REFUSED, turn < self.cfg.max_turns)
                     self.feedback.append(
                         "You wrote done, but your last action changed nothing on screen, so it did not take "
                         "effect. If the task was already complete before it, reply with done alone; "
@@ -2466,6 +2497,7 @@ class Brain:
             await self._settle()
             if self._after_repeat(changes0, result):
                 break
+            await self._let_it_load()
         result.turns = turn
         # Clocks still waiting for a screen change are not worth waiting for.
         for w in self._watchers:
@@ -2486,6 +2518,7 @@ class Brain:
             turns=turn,
             commands=result.commands,
             error=result.error,
+            causes=self.causes,
         )
         return result
 

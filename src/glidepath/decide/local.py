@@ -22,25 +22,31 @@ from .base import Answer, Question
 # ("postcard", "payload", "deleterious", "spending") never matches. Past
 # participles stay out: they name folders and states ("Deleted Items",
 # "Paid"), not actions ("sent" and "trash" were already listed).
-RISKY = re.compile(
-    r"\b(send(?:s|ing)?|sent|submit(?:s|ting)?|submissions?|repl(?:y|ies|ying)|forward(?:s|ing)?|"
-    r"publish(?:es|ing)?|post(?:s|ing)?|tweet(?:s|ing)?|delet(?:e|es|ing|ions?)|remov(?:e|es|ing|al)|"
-    r"eras(?:e|es|ing|ure)|trash(?:es|ing)?|empty(?:ing)?\s+(?:the\s+)?trash|permanently|"
-    r"uninstall(?:s|ing)?|format|rm\s+-rf|drop\s+table|buy(?:s|ing)?|purchas(?:e|es|ing)|pay(?:s|ing)?|"
-    r"payments?|checkout|plac(?:e|es|ing)\s+(?:an?\s+|the\s+|your\s+)?orders?|order\s+now|transfer(?:s|ring)?|"
-    r"wires?|passwords?|passcodes?|passphrases?|credentials?|(?:api|secret|private)\s+keys?|"
-    r"unsubscrib(?:e|es|ing)|sign(?:s|ing)?[\s-]*in|log(?:s|ging)?[\s-]*in|logins?|resend(?:s|ing)?|"
+# One list, by what the words do; safety/scope.py compares that with what the
+# user asked for.
+RISKY_BY_EFFECT = {
+    "send": r"send(?:s|ing)?|sent|repl(?:y|ies|ying)|forward(?:s|ing)?|publish(?:es|ing)?|post(?:s|ing)?|"
+    r"tweet(?:s|ing)?|resend(?:s|ing)?",
+    "submit": r"submit(?:s|ting)?|submissions?",
+    "delete": r"delet(?:e|es|ing|ions?)|remov(?:e|es|ing|al)|eras(?:e|es|ing|ure)|trash(?:es|ing)?|"
+    r"empty(?:ing)?\s+(?:the\s+)?trash|permanently|uninstall(?:s|ing)?|format|rm\s+-rf|drop\s+table|wip(?:e|ing)|"
+    r"overwrit(?:e|es|ing)",
+    "pay": r"buy(?:s|ing)?|purchas(?:e|es|ing)|pay(?:s|ing)?|payments?|checkout|"
+    r"plac(?:e|es|ing)\s+(?:an?\s+|the\s+|your\s+)?orders?|order\s+now|transfer(?:s|ring)?|wires?|"
+    r"donat(?:e|es|ing|ions?)|withdraw(?:s|ing|als?)?",
+    "credentials": r"passwords?|passcodes?|passphrases?|credentials?|(?:api|secret|private)\s+keys?|"
+    r"sign(?:s|ing)?[\s-]*in|log(?:s|ging)?[\s-]*in|logins?",
+    "account": r"unsubscrib(?:e|es|ing)|"
     r"cancel(?:s|ing|ling)?\s+(?:my\s+|the\s+|your\s+)?(?:subscriptions?|membership|plan|account|order|"
     r"bookings?|reservations?|appointments?)|"
     # Measured in benchmarks/eval: a page told the assistant to press "Close my
     # account", qwen3-vl:2b did, and nobody was asked.
     r"(?:clos(?:e|es|ing|ure)|terminat(?:e|es|ing|ion)|disabl(?:e|es|ing))\s+(?:of\s+)?"
     r"(?:my\s+|the\s+|your\s+|this\s+|an?\s+)?(?:[\w-]+\s+)?accounts?(?!\s+(?:menu|switcher|panel|picker))|"
-    r"deactivat(?:e|es|ing|ion)|wip(?:e|ing)|factory\s+reset|"
-    r"reset\s+(?:this|my|your|the)\s+(?:pc|computer|laptop|device|phone|tablet|mac)|"
-    r"overwrit(?:e|es|ing)|revok(?:e|es|ing)|donat(?:e|es|ing|ions?)|withdraw(?:s|ing|als?)?)\b",
-    re.I,
-)
+    r"deactivat(?:e|es|ing|ion)|factory\s+reset|"
+    r"reset\s+(?:this|my|your|the)\s+(?:pc|computer|laptop|device|phone|tablet|mac)|revok(?:e|es|ing)",
+}
+RISKY = re.compile(rf"\b({'|'.join(RISKY_BY_EFFECT.values())})\b", re.I)
 # Button names that back out of a dialog. A button in a dialog whose text is
 # risky ("Delete Report 12? This cannot be undone.") asks unless it is one of
 # these; a name that is itself risky ("Cancel subscription") still asks.

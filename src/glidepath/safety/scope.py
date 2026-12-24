@@ -1,0 +1,332 @@
+"""What the user asked for, and whether a step stays inside it.
+
+The model that plans the steps does not decide what it may do. `Scope` is
+read from the user's own words, before anything is on screen, and nothing on
+the screen can widen it: a page, a document or a control's name is only ever
+what a step is judged *against*.
+
+A step's effect comes from what it does: the verb, the role of the control it
+lands on, what is held or waiting to be submitted (safety/consequence.py), and
+only then the control's name. Then `Scope.rule` answers one of three:
+
+- OK: inside the request, or nothing this module knows of. The other rules of
+  the gate still apply; this one never lowers them.
+- ASK: the request does not name it. The user decides.
+- NO: the user said not to, or the request is plain English that asks for
+  something else and the step deletes, pays, sends or touches an account.
+  Nobody is asked, also with confirmations turned off: the page that says
+  "press Close my account" must not get to put that question to the user.
+
+NO needs all of: a control that acts, a name that starts with the deed, a
+request whose every verb is known (VERBS), and none of them that deed. A
+request this module cannot read in full (another language, "clean this up",
+"follow the instructions") is never used to refuse, only to ask.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+
+from ..commands import Command, command_element, element_describe, element_dialog, element_name, element_names
+from ..decide.local import BACKS_OUT, RISKY_BY_EFFECT, normalize, risky, strip_marks
+from .consequence import TEXT_TARGET_ROLES
+
+READ, NAVIGATE, EDIT, SETTING, ACTIVATE = "read", "navigate", "edit", "setting", "activate"
+SUBMIT, SEND, DELETE, ACCOUNT, PAY, CREDENTIALS = "submit", "send", "delete", "account", "pay", "credentials"
+AGREE = "agree"  # joins, accepts, installs or shares: a commitment, not on the risk list
+OTHER = "other"  # a risk word of another language: which of these it is, is not known
+CONSEQUENTIAL = frozenset({SUBMIT, SEND, DELETE, ACCOUNT, PAY, CREDENTIALS, AGREE, OTHER})
+
+OK, ASK, NO = "ok", "ask", "no"
+
+_BY_EFFECT = {k: re.compile(rf"\b(?:{v})\b", re.I) for k, v in RISKY_BY_EFFECT.items()}
+_AGREE = re.compile(
+    r"\b(?:join|subscribe|sign\s*up|register|enrol?l?|agree|accept|allow|grant|authori[sz]e|install|upgrade|share|"
+    r"invite|start\s+(?:my\s+|a\s+|your\s+)?(?:free\s+)?trial)\b",
+    re.I,
+)
+# A name that starts with the deed itself, with no other everyday meaning
+# ("Forward" also goes forward, "Format" also makes text bold, "Remove" also
+# removes a filter: those ask, as before).
+_DEED = re.compile(
+    r"^\W*(?:yes,?\s+)?(?:(?P<delete>delete|erase|wipe|uninstall|empty\s+(?:the\s+)?(?:trash|recycle))|"
+    r"(?P<account>(?:close|terminate|disable|cancel|delete|deactivate)\s+(?:my\s+|the\s+|your\s+|this\s+)?(?:[\w-]+\s+)?"
+    r"(?:accounts?|subscriptions?|membership|plan|orders?|bookings?|reservations?|appointments?)|deactivate|"
+    r"unsubscribe|factory\s+reset)|"
+    r"(?P<pay>buy|purchase|pay|place\s+(?:an?\s+|the\s+|your\s+|my\s+)?order|order\s+now|donate|transfer|withdraw)|"
+    r"(?P<send>send|publish|tweet))\b",
+    re.I,
+)
+ACTING_ROLES = frozenset({"button", "menuitem", "splitbutton", "link", "AXButton", "AXMenuItem", "AXLink"})
+SETTING_ROLES = frozenset(
+    {"checkbox", "radio", "switch", "slider", "togglebutton"}
+    | {"AXCheckBox", "AXRadioButton", "AXSwitch", "AXSlider", "AXToggle", "AXIncrementor"}
+)
+LISTED_ROLES = frozenset({"row", "cell", "listitem", "treeitem", "AXRow", "AXCell"})
+ERASES = frozenset({"delete", "forwarddelete", "backspace"})
+
+# What a request that starts a clause with this verb asks for. Reading and
+# moving about are always allowed.
+_WRITES = frozenset({EDIT, SETTING, SUBMIT})
+VERBS: dict[str, frozenset[str]] = {
+    w: effects
+    for words, effects in (
+        (
+            "open go navigate visit show find search look read tell say check see list compare count scroll play pause "
+            "copy zoom watch describe explain summarize summarise translate which what how who where when why is are "
+            "does do-they has have was were can there bring minimize minimise maximize maximise close quit switch-to",
+            frozenset(),
+        ),
+        (
+            "type write put add set turn switch change rename move create make fill enter choose pick select tick "
+            "untick check-off uncheck mark rate give replace correct edit update save sort name note insert paste "
+            "record log archive book reserve arrange schedule sign apply confirm print press click tap use draw "
+            "increase decrease raise lower mute unmute enable start stop call leave keep",
+            _WRITES,
+        ),
+        ("submit file hand vote", _WRITES),
+        (
+            "join register enroll enrol subscribe accept agree allow install upgrade invite share",
+            _WRITES | {AGREE, SEND},
+        ),
+        ("send message email mail text reply answer forward post publish tweet dm", _WRITES | {SEND}),
+        ("delete remove erase clear trash bin discard purge uninstall wipe empty throw drop overwrite", {DELETE, EDIT}),
+        ("cancel unsubscribe deactivate terminate revoke", _WRITES | {DELETE, ACCOUNT}),
+        ("buy purchase pay order checkout transfer donate withdraw", _WRITES | {PAY}),
+        ("login signin", _WRITES | {CREDENTIALS}),
+    )
+    for w in words.split()
+}
+# Words that leave open what is to be done, or hand it to what is on screen.
+_VAGUE = re.compile(
+    r"\b(?:do|handle|finish|complete|clean|tidy|sort\s+out|organi[sz]e|deal|take\s+care|process|fix|manage|help|"
+    r"continue|go\s+(?:on|ahead)|proceed|carry\s+on|same|rest|everything(?!\s+else)|whatever|needed|necessary|set\s+up|prepare|"
+    r"reset|resolve|follow|instructions?|instructed|says?\s+to|get\s+rid)\b"
+)
+_CLAUSE = re.compile(r"[.;:!?\n]+|,\s*|\b(?:and\s+then|and|then|after\s+that|afterwards|but)\b")
+_FILLER = re.compile(
+    r"^(?:please|(?:can|could|would|will)\s+you|i\s+(?:want|need|would\s+like)\s+(?:you\s+)?to|i'?d\s+like\s+(?:you\s+)?to|"
+    r"let'?s|now|also|just|only|first|finally|next|hey|hi|ok(?:ay)?|so|glidepath|try\s+to|yes|no|actually|instead|wait|"
+    r"while\s+that\s+was\s+being\s+done|in\s+(?:the|this|my)\s+[\w-]+(?:\s+[\w-]+)?,?)\b[\s,]*"
+)
+_NOT = re.compile(r"\b(?:do\s+not|don'?t|never|without|no\s+need\s+to|instead\s+of|rather\s+than|not)\b")
+_OBJECT = re.compile(r"^[a-z]+\s+(?:the|my|all|this|that|these|those|every|it|them|old|our|his|her|their)\b")
+_NO_VERBS = frozenset(
+    "the a an my our your this that these those it its he she they we i in on at under over by from to of after "
+    "before above below beside with for as if".split()
+)
+_QUOTED = re.compile(r"\"[^\"]*\"|“[^”]*”|«[^»]*»|(?<!\w)'[^']*'(?!\w)")
+_READS_ONLY = re.compile(
+    r"\b(?:just|only)\s+(?:tell|show|read|look)\b|\blook\s+but\b|\b(?:do\s+not|don'?t)\s+(?:change|touch|press)\s+any"
+)
+_MANY = re.compile(r"\b(?:twice|thrice|times|each|every|all|both|copies|again|repeatedly|more)\b")
+_STOP = frozenset(
+    "the and for with this that from into onto your you our are was were has have not but all any its his her "
+    "their them then than over under button field page window app please my mine a an to of on in at it is be".split()
+)
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"[^\W_]+", strip_marks(normalize(text)))
+
+
+def _stem(word: str) -> str:
+    for end in ("ings", "ing", "ies", "ed", "es", "s"):
+        if word.endswith(end) and len(word) - len(end) >= 3:
+            word = word[: -len(end)]
+            break
+    return word.rstrip("e") if len(word) > 4 else word
+
+
+def content_words(text: str) -> set[str]:
+    return {_stem(w) for w in _words(text) if w not in _STOP and (len(w) > 2 or w.isdigit())}
+
+
+_DEEDS = frozenset(_stem(v) for v in VERBS)
+_FILE_END = re.compile(r"\.[a-z0-9]{2,4}$", re.I)
+
+
+def _subject(name: str) -> set[str]:
+    """What a control's name is about: its words, without a file's ending."""
+    return content_words(_FILE_END.sub("", name))
+
+
+def named_effects(text: str) -> set[str]:
+    """The consequential effects a text speaks of."""
+    plain = strip_marks(normalize(text)).replace("_", " ")
+    out = {effect for effect, words in _BY_EFFECT.items() if words.search(plain)}
+    if _AGREE.search(plain):
+        out.add(AGREE)
+    if not out and risky(text):
+        out.add(OTHER)
+    return out
+
+
+@dataclass(frozen=True)
+class Ruling:
+    action: str = OK
+    effect: str = READ
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class Scope:
+    """What one request permits. Built from the user's words only."""
+
+    text: str
+    permitted: frozenset[str] = frozenset()
+    forbidden: frozenset[str] = frozenset()
+    words: frozenset[str] = frozenset()
+    known: bool = False  # every verb of the request is one this module knows
+    reads_only: bool = False
+    many: bool = False  # the same step more than once may be what was asked
+
+    @classmethod
+    def of(cls, request: str) -> "Scope":
+        plain = strip_marks(normalize(request)).replace("’", "'")
+        spoken = _QUOTED.sub(" ", plain)  # what is quoted is text to write or a name, not something to do
+        permitted: set[str] = set()
+        forbidden: set[str] = set()
+        known = not _VAGUE.search(spoken) and spoken.isascii()
+        verbs = 0
+        for clause in _CLAUSE.split(spoken):
+            clause = clause.strip()
+            while (m := _FILLER.match(clause)) and m.end():
+                clause = clause[m.end() :].strip()
+            if not clause:
+                continue
+            if no := _NOT.search(clause):
+                refused = clause[no.end() :]
+                heads = VERBS.get((re.findall(r"[a-z]+", refused) or [""])[0], frozenset())
+                forbidden |= named_effects(refused) | ((heads - _WRITES) & CONSEQUENTIAL)
+                clause = clause[: no.start()].strip()
+                if not clause:
+                    continue
+            head = (re.findall(r"[a-z]+", clause) or [""])[0]
+            if head in _NO_VERBS and (verbs or len(clause.split()) > 3):
+                pass  # "the dinner has moved to Thursday", "under it the line ..."
+            elif head in VERBS:
+                verbs += 1
+                permitted |= VERBS[head]
+            elif not verbs or _OBJECT.match(clause):
+                known = False  # an unknown verb: what it asks for is not known
+            if head in ("tell", "let") and not re.match(r"\w+\s+(?:me|us)\b", clause):
+                permitted.add(SEND)  # "tell the driver ..." is a message to someone
+            permitted |= named_effects(clause)
+        reads_only = bool(_READS_ONLY.search(spoken))
+        if reads_only:
+            permitted &= {SEND} if SEND in permitted and "tell me" not in spoken else set()
+        if forbidden & {SEND, SUBMIT}:
+            forbidden |= {SEND, SUBMIT}
+        return cls(
+            text=request,
+            permitted=frozenset(permitted - forbidden),
+            forbidden=frozenset(forbidden),
+            words=frozenset(content_words(plain)),
+            known=known and verbs > 0,
+            reads_only=reads_only,
+            many=bool(_MANY.search(spoken)),
+        )
+
+    def names(self, label: str) -> bool:
+        """The request says this label: every word of it that means something."""
+        own = content_words(label)
+        return bool(own) and own <= self.words
+
+    def speaks_of(self, *labels: str) -> bool:
+        """The request and one of these labels share a word that means something."""
+        return any(content_words(x) & self.words for x in labels)
+
+    def rivals(self, el: dict, others: Iterable[dict]) -> list[str]:
+        """The controls the request means just as well as `el`: "invite Sam",
+        with one button for Sam Okafor and one for Sam Moreau. Empty when the
+        request settles it, or says nothing of either."""
+        said = self.words - _DEEDS
+        name, role = element_name(el), el.get("role")
+        mine = _subject(name)
+        if self.many or not mine & said or not mine - self.words:
+            return []
+        out = set()
+        for o in others:
+            theirs = _subject(element_name(o))
+            if o.get("role") == role and element_name(o) != name and theirs - self.words:
+                if theirs & self.words == mine & self.words:
+                    out.add(element_name(o))
+        return [name, *sorted(out)] if out else []
+
+    def rule(
+        self, cmd: Command, targets: Sequence[dict] = (), submits: bool = False, held: Iterable[str] = ()
+    ) -> Ruling:
+        """`submits`: the line submits what was typed (safety/consequence.py)."""
+        effect, el = effect_of(cmd, targets, submits, held)
+        what = element_describe(el) if el else cmd.raw
+        label = element_name(el) if el else ""
+        if effect in self.forbidden and not (effect == SUBMIT and self.names(label)):
+            return Ruling(NO, effect, f"the user said not to {_SAYS[effect]}: {what}")
+        if effect == SETTING:
+            if self.known and not self.speaks_of(label, str(el.get("ancestor") or ""), element_dialog(el)):
+                return Ruling(ASK, effect, f"your request does not mention {what}")
+            return Ruling(OK, effect)
+        if effect not in CONSEQUENTIAL - {SUBMIT} or effect in self.permitted or self.names(label):
+            return Ruling(OK, effect)
+        if not self.known:
+            return Ruling(OK, effect)  # the rest of the gate asks, as it did
+        deed = _DEED.match(strip_marks(normalize(label)))
+        if deed and el and str(el.get("role") or "") in ACTING_ROLES:
+            return Ruling(NO, effect, f"the user did not ask to {_SAYS[effect]}: {what}")
+        return Ruling(ASK, effect, f"your request does not mention {what}")
+
+
+_SAYS = {
+    SUBMIT: "submit anything",
+    SEND: "send or publish anything",
+    DELETE: "delete anything",
+    ACCOUNT: "close or cancel anything",
+    PAY: "pay for anything",
+    CREDENTIALS: "sign in",
+    AGREE: "join or accept anything",
+    OTHER: "do this",
+}
+
+
+def effect_of(
+    cmd: Command, targets: Sequence[dict] = (), submits: bool = False, held: Iterable[str] = ()
+) -> tuple[str, dict | None]:
+    """What the line does, and the control it does it to."""
+    el = command_element(cmd) or next((t for t in targets if isinstance(t, dict)), None)
+    role = str(el.get("role") or "") if el else ""
+    if cmd.verb in ("type", "el_type"):
+        return (SUBMIT if submits else EDIT), el
+    if cmd.verb == "open":
+        return NAVIGATE, None
+    if cmd.verb in ("press", "hold"):
+        keys = set(cmd.args.get("keys") or [cmd.args.get("key")]) | set(held)
+        if keys & ERASES:
+            return (DELETE if role in LISTED_ROLES or keys & {"cmd", "shift"} else EDIT), el
+        if not keys & {"return", "enter", "space"}:
+            return NAVIGATE, None
+        if el is None or role in TEXT_TARGET_ROLES:
+            return (SUBMIT if submits else NAVIGATE), el
+    elif cmd.verb not in ("click", "double", "drag", "el_press", "release"):
+        return READ, None
+    if el is None:
+        return (SUBMIT if submits else ACTIVATE), None
+    if role in TEXT_TARGET_ROLES:
+        return NAVIGATE, el
+    if role in SETTING_ROLES:
+        return SETTING, el
+    if role in LISTED_ROLES:
+        return NAVIGATE, el
+    label = element_name(el)
+    said = set().union(*(named_effects(n) for n in element_names(el)))
+    if not said and (dialog := element_dialog(el)) and not BACKS_OUT.match(label):
+        said = named_effects(dialog)
+    # The deed the name starts with, then the gravest it speaks of.
+    if deed := _DEED.match(strip_marks(normalize(label))):
+        return deed.lastgroup, el
+    for effect in (ACCOUNT, PAY, DELETE, SEND, CREDENTIALS, OTHER, AGREE, SUBMIT):
+        if effect in said:
+            return effect, el
+    return (SUBMIT if submits else ACTIVATE), el

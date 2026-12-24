@@ -27,6 +27,51 @@ FAILED = "failed"  # anything else: it may have run, or nobody knows
 # Turn-level classes (dispatch.py: _after_rejected, _after_turn).
 REJECTED_TURN = "rejected_turn"  # every line of a turn was rejected
 NO_PROGRESS = "no_progress"  # turns acted without meeting a subgoal
+OUTSIDE_REQUEST = "outside_request"  # a step the user did not ask for (safety/scope.py)
+WHICH_ONE = "which_one"  # the request fits several controls equally well: the user is asked
+ALREADY_DONE = "already_done"  # the same consequential step again, after the screen answered it
+REPEATED_TURN = "repeated_turn"  # the planner wrote the same actions a third time
+NOT_READY = "not_ready"  # a press did nothing yet: the page or app may still be loading
+DONE_REFUSED = "done_refused"  # "done", and the screen does not show it
+MODEL_TIMEOUT = "model_timeout"  # the model did not answer in time
+MODEL_FAILED = "model_failed"  # the model's server failed
+INTERRUPTED = "interrupted"  # the user took over
+
+# What went wrong, in ten kinds. The class above says what happens next; the
+# kind says whose doing it was, so a run can be judged by it
+# (benchmarks/eval/report.py) and nobody blames the model for a lost network.
+REASONING, PERCEPTION, STALE = "incorrect_reasoning", "incorrect_perception", "stale_control"
+STATE, FOCUS, INFRASTRUCTURE = "unexpected_state", "focus_change", "infrastructure"
+TIMEOUT, REFUSED, VERIFICATION, HUMAN = "model_timeout", "authorization", "verification", "human"
+CAUSES = {
+    STALE_TARGET: STALE,
+    CONTEXT_CHANGED: FOCUS,
+    SCREEN_MOVED: FOCUS,
+    NOT_IN_FRONT: FOCUS,
+    SLOW_READ: STATE,
+    NOT_READY: STATE,
+    CLIENT_REFUSED: STATE,
+    NOT_INSTALLED: REASONING,
+    REJECTED_TURN: REASONING,
+    NO_PROGRESS: REASONING,
+    REPEATED_TURN: REASONING,
+    ALREADY_DONE: REASONING,
+    WHICH_ONE: REFUSED,
+    NO_TEXT_FIELD: PERCEPTION,
+    SAFETY_DENIED: REFUSED,
+    OUTSIDE_REQUEST: REFUSED,
+    DONE_REFUSED: VERIFICATION,
+    MODEL_TIMEOUT: TIMEOUT,
+    MODEL_FAILED: INFRASTRUCTURE,
+    INTERRUPTED: HUMAN,
+    FAILED: INFRASTRUCTURE,
+}
+
+
+def model_failure(exc: BaseException) -> str:
+    """The class of an error the model's stream raised."""
+    late = isinstance(exc, TimeoutError) or "timeout" in type(exc).__name__.casefold()
+    return MODEL_TIMEOUT if late else MODEL_FAILED
 
 
 @dataclass(frozen=True)
