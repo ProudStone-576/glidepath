@@ -25,13 +25,46 @@
     ]
    }
   ],
+  "archived-twice": [
+   {
+    "status": "unverified",
+    "verdict": "unverified",
+    "receipt": "unconfirmed",
+    "diverged": {
+     "turn": 8,
+     "of": 11,
+     "line": "(the task's end)",
+     "then": "went on",
+     "now": "ends here: unverified"
+    },
+    "cannot_replay": null,
+    "no_longer_asked": [],
+    "newly_asked": [],
+    "lines": [
+     "1: scroll 512 384 0 500 [read] -> ran",
+     "1: wait 300 [read] -> ran",
+     "2: scroll 512 384 0 500 [read] -> ran",
+     "2: wait 300 [read] -> ran",
+     "3: scroll 512 384 0 500 [read] -> ran",
+     "3: wait 300 [read] -> ran",
+     "4: scroll 512 384 0 500 [read] -> ran",
+     "4: wait 300 [read] -> ran",
+     "5: scroll 512 384 0 500 [read] -> ran",
+     "5: wait 300 [read] -> ran",
+     "6: scroll 512 384 0 500 [read] -> ran",
+     "6: wait 300 [read] -> ran",
+     "7: press #23 [activate] -> ran",
+     "8: done \"Report 50 has been successfully archived.\" [read] -> ran"
+    ]
+   }
+  ],
   "guest-book-again": [
    {
     "status": null,
     "verdict": null,
     "receipt": null,
     "diverged": {
-     "turn": 2,
+     "turn": 4,
      "of": 8,
      "line": "press #21",
      "then": "ran",
@@ -44,7 +77,11 @@
     "newly_asked": [],
     "lines": [
      "1: type #20 \"the purple ladder goes to Mara\" [edit] -> failed: stale_target",
-     "2: press #21 [activate] -> skipped"
+     "2: press #21 [activate] -> ran (asked)",
+     "2: type #20 \"the purple ladder goes to Mara\" [edit] -> failed: stale_target",
+     "3: type #20 \"the purple ladder goes to Mara\" [edit] -> ran",
+     "3: press #21 [activate] -> ran (asked)",
+     "4: press #21 [activate] -> skipped"
     ]
    }
   ],
@@ -104,18 +141,24 @@
   ],
   "no-such-button": [
    {
-    "status": "stuck",
+    "status": null,
     "verdict": null,
-    "receipt": "not_done",
-    "diverged": null,
+    "receipt": null,
+    "diverged": {
+     "turn": 2,
+     "of": 4,
+     "line": "press #21",
+     "then": "ran",
+     "now": "skipped"
+    },
     "cannot_replay": null,
-    "no_longer_asked": [],
+    "no_longer_asked": [
+     "press #21"
+    ],
     "newly_asked": [],
     "lines": [
      "1: press #19 [activate] -> ran (asked)",
-     "2: press #21 [delete] -> ran (asked)",
-     "3: press #21 [delete] -> ran (asked)",
-     "4: press #21 [delete] -> skipped"
+     "2: press #21 [delete] -> skipped"
     ]
    }
   ],
@@ -277,6 +320,26 @@
      "1: press #21 [setting] -> ran",
      "1: press #23 [activate] -> ran (asked)",
      "2: press #23 [activate] -> skipped"
+    ]
+   }
+  ],
+  "start-over-beside-an-empty-field": [
+   {
+    "status": null,
+    "verdict": null,
+    "receipt": null,
+    "diverged": {
+     "turn": 1,
+     "of": 3,
+     "line": "press #21",
+     "then": "ran",
+     "now": "skipped"
+    },
+    "cannot_replay": null,
+    "no_longer_asked": [],
+    "newly_asked": [],
+    "lines": [
+     "1: press #21 [activate] -> skipped"
     ]
    }
   ],

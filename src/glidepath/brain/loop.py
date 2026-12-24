@@ -103,6 +103,7 @@ STOPPED_BEFORE_SEND = "stopped_before_send"
 TARGET_NOT_IN_FRONT = "target app is not in front; nothing was typed"
 # After an approved click while a refocus is due: how long to wait for the
 # app it brings forward to read back as frontmost (_retarget).
+EMPTY_WAIT_S = 3.0  # how long a turn waits for a window that lists no control yet
 RETARGET_WAIT_S = 0.5
 # Apps a pending click is never typed into, without asking (lower case):
 # password, authorization and Touch ID sheets, Gatekeeper and other system
@@ -441,6 +442,7 @@ class Brain:
         self._did_something = False  # a step ran that can change something: not a look, a wait or a word
         self._page_end = False  # the last scroll down brought nothing new
         self._more_below = False  # the last look down still brought something new
+        self._held_back: set[str] = set()  # controls the next answer may not begin with: just told why not
         self._seen_names: set[str] = set()  # every control and text shown to the planner so far
         self.feedback: list[str] = []
         self.transcript: list[str] = []
@@ -1688,6 +1690,10 @@ class Brain:
         # after the frame); none when the client sends no tables or its newest
         # one is for another frame size.
         self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
+        if self.stepwise and self.table is not None and not self.table.elements:
+            # Measured on a loaded Windows machine: asked with nothing listed yet,
+            # the model answers that the screen is empty and gives up.
+            self.table = await self.elements.filled(frame.width, frame.height, EMPTY_WAIT_S) or self.table
         # A new turn: lines that move focus have run, and client_focus() reads
         # their time against the client's reports instead.
         self._client_stale = False
@@ -1768,6 +1774,8 @@ class Brain:
             said = [h for h in self.hints if not h.startswith("Client state")]
             barred = self.gate.barred(table) if hasattr(self.gate, "barred") else set()
             search = self._look_down(table, parts["confirmed"])
+            held, self._held_back = self._held_back, set()
+            later = {n for n, el in table.elements.items() if held and element_describe(el) in held}
             if self._page_end:
                 feedback = [*feedback, steps.PAGE_END]
             messages, logged = self._ask_step(table, fresh, parts["confirmed"], feedback, said, barred)
@@ -1851,6 +1859,7 @@ class Brain:
                 look=self._more_below,
                 to_do=getattr(getattr(self.gate, "scope", None), "to_do", False),
                 bottom=self._page_end,
+                later=later,
                 log=lambda **f: self._log("step", turn=turn, model=provider.name, **f),
             )
         else:

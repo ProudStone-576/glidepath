@@ -171,6 +171,8 @@ def run_plan(plan: Plan, host: Host, scene: Scene, log: Log, usher: Usher, secon
         elif then:
             pressed.append(time.perf_counter())
 
+    if win.front().hwnd in usher.before:  # not a window of this task: the console, or the desktop
+        scene.bring()
     t0 = say(plan.text)
     while True:
         now = time.perf_counter()

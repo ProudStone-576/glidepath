@@ -115,10 +115,13 @@ def screen(table, barred=frozenset()) -> str:
     return "\n".join(describe(n, e, barred) for n, e in shown(table)) or "(nothing to read)"
 
 
-def schema(table, barred=frozenset(), most: int = MAX_STEPS, bottom: bool = False) -> dict:
+def schema(table, barred=frozenset(), most: int = MAX_STEPS, bottom: bool = False, later=frozenset()) -> dict:
     """What the answer may be. Control numbers are those on the screen, but
     for the ones the request rules out (`barred`, safety/scope.py): what may
-    not be done is not offered, and the gate would refuse it all the same."""
+    not be done is not offered, and the gate would refuse it all the same.
+    `later`: presses that were just skipped for a reason. The answer begins
+    with something else. Measured with qwen3-vl:2b: told that the name was
+    still in no field, it only pressed the button again."""
     kinds: dict[str, list[int]] = {"write": [], "pick": [], "press": []}
     for n, e in shown(table):
         role = e.get("role")
@@ -131,18 +134,18 @@ def schema(table, barred=frozenset(), most: int = MAX_STEPS, bottom: bool = Fals
 
     text = {"type": "string", "maxLength": 600}
     steps = [step(do, n={"enum": ns}, text=text) for do, ns in kinds.items() if ns and do != "press"]
-    steps += [step("press", n={"enum": kinds["press"]})] if kinds["press"] else []
+    now = [n for n in kinds["press"] if n not in later]
+    press = [step("press", n={"enum": ns}) for ns in (kinds["press"], now) if ns]
+    steps += press[:1]
     steps += [step(do, text=text) for do in ("key", "open", "tell", "ask")]
     steps += [step("scroll", text={"enum": ["up"] if bottom else ["down", "up"]}), step("wait"), step("done")]
-    return {
-        "type": "object",
-        "properties": {
-            "left": {"type": "string", "maxLength": 160},
-            "steps": {"type": "array", "items": {"anyOf": steps}, "minItems": 1, "maxItems": most},
-        },
-        "required": ["left", "steps"],
-        "additionalProperties": False,
-    }
+    props = {"left": {"type": "string", "maxLength": 160}}
+    if len(now) < len(kinds["press"]):
+        props["first"] = {"anyOf": [s for s in steps if s not in press] + (press[1:] if now else [])}
+    if most > ("first" in props):
+        rest = {"minItems": 1 - ("first" in props), "maxItems": most - ("first" in props)}
+        props["steps"] = {"type": "array", "items": {"anyOf": steps}, **rest}
+    return {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
 
 
 def messages(
@@ -182,6 +185,8 @@ def read(answer: str) -> dict | None:
             got = json.loads(text)
         except ValueError:
             continue
+        if isinstance(got, dict) and isinstance(got.get("first"), dict):
+            got["steps"] = [got["first"], *(got.get("steps") or [])]
         if isinstance(got, dict) and isinstance(got.get("steps"), list):
             return got
     return None
@@ -298,10 +303,11 @@ async def stream(
     barred=frozenset(),
     most=MAX_STEPS,
     bottom=False,
+    later=frozenset(),
     **how,
 ) -> AsyncIterator[str]:
     """Ask, and give the commands as the line planner's model would write them."""
-    more = {"schema": schema(table, barred, most, bottom)} if getattr(provider, "takes_schema", False) else {}
+    more = {"schema": schema(table, barred, most, bottom, later)} if getattr(provider, "takes_schema", False) else {}
     answer = "".join([part async for part in provider.stream(asked, max_tokens=MAX_TOKENS, **more)])
     got = read(answer)
     if got:

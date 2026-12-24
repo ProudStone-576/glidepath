@@ -682,3 +682,20 @@ def test_the_model_and_the_checks_see_which_window_is_in_front():
     # A new note is called what was just typed: that proves nothing.
     assert screen_texts(t, typed=["Heron.txt"]) == ["file"]
     assert parse_table(data).window is None and parse_table({**data, "window": 7}).window is None
+
+
+def test_a_window_that_lists_nothing_yet_is_waited_for():
+    async def run():
+        s = ElementStore()
+        s.put(table(seq=4))
+        loop = asyncio.get_running_loop()
+        # The same empty list for a newer frame is still nothing; then the page is there.
+        loop.call_later(0.02, s.receive, dict(table="t1", frame_seq=5, frame=[W, H], unchanged=True))
+        loop.call_later(0.05, s.put, table(SEARCH, table="t2", seq=6))
+        assert (await s.filled(W, H, timeout=2)).table == "t2"
+        s.put(table(table="t3", seq=7))
+        t0 = loop.time()
+        assert not (await s.filled(W, H, timeout=0.05)).elements  # it stays empty: the turn goes on
+        assert loop.time() - t0 < 1
+
+    asyncio.run(run())

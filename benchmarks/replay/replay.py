@@ -42,13 +42,14 @@ for p in (HERE, ROOT / "src"):
     if str(p) not in sys.path:
         sys.path.append(str(p))
 
-from recorded import ACTING, KIND, cases, element, unquote  # noqa: E402
+from recorded import ACTING, KIND, cases, element, listing, same_listing, unquote  # noqa: E402
 
 from glidepath.safety.scope import effect_of  # noqa: E402
 
 TRACES, EXPECT = HERE / "traces", HERE / "expect.json"
 HEADER = struct.Struct(">BdI")
 STOPPED = "not replayed: the recording does not show what would have followed"
+STRONGER = "ollama:recorded-stronger"
 TASK_SECONDS = 20.0  # a replayed task answers at once; this is only for one that hangs
 
 
@@ -89,6 +90,19 @@ class Script:
     @property
     def turn(self) -> dict:
         return self.turns[min(self.k, len(self.turns) - 1)]
+
+    def advance(self) -> bool:
+        """The brain begins its next turn. False: it has left the recording."""
+        if self.asking:  # the turn before is over
+            if (left := self.next_row()) is not None:
+                self.diverge(left["line"], outcome_of(left), "never got its turn")
+                return False
+            if self.k + 1 < len(self.turns):
+                self.k, self.i = self.k + 1, 0
+            else:
+                self.beyond = True
+        self.asking = True
+        return True
 
     def next_row(self) -> dict | None:
         return self.turn["lines"][self.i] if self.i < len(self.turn["lines"]) else None
@@ -131,7 +145,10 @@ def outcome_now(timing) -> str | None:
     return "refused" if extra["verdict"] == "deny" else "ran"
 
 
-def planner(current: dict):
+MODELS = {"own": "the task's own model", "stronger": "the stronger model"}
+
+
+def planner(current: dict, by: str = "own"):
     """A provider that answers with the recorded replies, in order."""
     from glidepath.providers.base import ProviderError
     from glidepath.providers.fake import FakeProvider
@@ -140,6 +157,7 @@ def planner(current: dict):
         def __init__(self):
             super().__init__()
             case = current["script"].case
+            self.by = by
             self.name = self.model = case["recorded_from"]
             self.base_url = "http://127.0.0.1:11434/v1"
             self.coordinate_space = "norm1000" if case["grid"] else "pixels"
@@ -159,15 +177,9 @@ def planner(current: dict):
                     await s.plan_due.wait()
                 yield json.dumps({"subgoals": plan["subgoals"]})
                 return
-            if s.asking:  # the turn before is over
-                if (left := s.next_row()) is not None:
-                    s.diverge(left["line"], outcome_of(left), "never got its turn")
-                    await s.halt()
-                if s.k + 1 < len(s.turns):
-                    s.k, s.i = s.k + 1, 0
-                else:
-                    s.beyond = True
-            s.asking = True
+            by_steps = "planner" in s.case  # its turns are counted where they begin (seen_log): some ask no model
+            if s.over.is_set() or not (by_steps or s.advance()):
+                await s.halt()
             if s.beyond:
                 # The next turn is asked for while the last one is still being
                 # judged: the brain takes the question back when that ended it.
@@ -176,7 +188,11 @@ def planner(current: dict):
                     s.diverge("(the task's end)", s.task["status"], "goes on with another turn")
                 await s.halt()
             shown = [x for x in prompt.splitlines() if re.match(r"#\d+ \w+.* @-?\d+,-?\d+$", x)]
-            if shown != s.case["tables"][s.turn["elements"]]:
+            if by_steps:
+                if other := same_listing(s.turn["listing"], listing(prompt)[1]):
+                    s.unfaithful = f"turn {s.k + 1}: the brain did not list what the model saw ({other})"
+                    await s.halt()
+            elif shown != s.case["tables"][s.turn["elements"]]:
                 want = s.case["tables"][s.turn["elements"]]
                 other = next((b for a, b in zip(want, shown) if a != b), f"{len(shown)} of them")
                 s.unfaithful = f"turn {s.k + 1}: the brain did not list the elements the model saw ({other[:80]})"
@@ -184,6 +200,14 @@ def planner(current: dict):
             if "error" in s.turn:
                 raise ProviderError(s.turn["error"])
             reply = s.turn["reply"]
+            if by_steps:
+                if "answer" not in s.turn:
+                    s.diverge(reply.strip(), "done without asking a model", "a model is asked")
+                    await s.halt()
+                if s.turn["by"] != self.by:
+                    s.diverge(reply.strip(), f"from {MODELS[s.turn['by']]}", f"{MODELS[self.by]} is asked")
+                    await s.halt()
+                reply = s.turn["answer"]
             if not s.acts():
                 await current["client"].step()
                 await current["client"].observe()
@@ -235,7 +259,8 @@ class Screen:
             (x, y), (w, h) = e["at"], e["half"]
             el = {"n": e["n"], "role": e["role"], "x": x - w, "y": y - h, "w": 2 * w, "h": 2 * h}
             # A text of 60 was cut there by the prompt: it went on.
-            el |= {k: e[k] + "…" * (len(e[k]) == 60) for k in ("title", "value") if e[k]}
+            cut = 0 if "planner" in self.case else 60
+            el |= {k: e[k] + "…" * (len(e[k]) == cut) for k in ("title", "value") if e[k]}
             el |= {"layer": e["layer"]} if e["layer"] else {}
             els.append(el if e["enabled"] else el | {"enabled": False})
         return els
@@ -413,6 +438,8 @@ def _watched(current: dict, scratch: Path):
 
     async def seen_dispatch(self, cmd, timing, frame, *a, **kw):
         s: Script = current["script"]
+        if s.over.is_set() and "planner" in s.case:
+            await s.halt()
         if self.interrupted.is_set() or self.killswitch.stopped or s.row is not None:
             return await dispatch(self, cmd, timing, frame, *a, **kw)
         row = s.next_row()
@@ -448,13 +475,23 @@ def _watched(current: dict, scratch: Path):
 
     def seen_log(self, kind, **fields):
         s: Script = current["script"]
-        if kind == "run_done":
+        if kind == "turn" and "planner" in s.case:
+            s.advance()
+        elif kind == "local_search" and not s.beyond and "answer" in s.turn:
+            s.diverge(s.turn["reply"].strip(), "from a model", "looks further down without one")
+        elif kind == "local_search":
+            s.replies += 1  # the plan is due after so many replies, whoever wrote them
+            s.plan_due.set()
+        elif kind == "run_done":
             s.status = fields["status"]
         elif kind == "outcome_check":
             s.verdict = fields["verdict"]
         return log(self, kind, **fields)
 
-    SessionBrain._dispatch, Brain._log, session.get_provider = seen_dispatch, seen_log, lambda *_: planner(current)
+    def recorded(name, *_):
+        return planner(current, "stronger" if name == STRONGER else "own")
+
+    SessionBrain._dispatch, Brain._log, session.get_provider = seen_dispatch, seen_log, recorded
     SessionBrain._start_outcomes = seen_begin
     acting.lock_path = lambda: scratch / acting.FILE_NAME
     try:
@@ -484,6 +521,10 @@ async def _play(case: dict, ask: str) -> list[dict]:
         watched(current, Path(scratch)),
     ):
         overrides = {"provider": "ollama:recorded", "decider": "local", "runs_dir": scratch, "stt": "fake:"}
+        if "planner" in case:
+            overrides["planner"] = case["planner"]
+        if case.get("stronger"):
+            overrides["stronger_provider"] = STRONGER
         plain = Path(scratch) / "config.toml"  # not the settings of whoever runs this
         plain.touch()
         cfg = load_config(plain, overrides)

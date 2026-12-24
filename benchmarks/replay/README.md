@@ -54,6 +54,11 @@ These are filled in, and a case that hangs on one of them proves little:
   next turn's "Confirmed commands", and the replay ends where those do.
 - What tasks before this one left typed: one text and a number, from the question.
 - What a page says of itself (browser checks) is off.
+- **Logs of the step planner** hold the page as the model read it, without places and
+  sizes, and without the controls that were not offered. Places are made up, one below
+  the other; the app is taken from the window's title. Runs that were cut off, and
+  answers of more than 2,000 characters, cannot be rebuilt. A case also stops where
+  another model than the recorded one would now be asked.
 
 `replay.py LOG` lists the tasks it could not rebuild, each with the reason.
 
@@ -67,7 +72,7 @@ git worktree add --detach /tmp/then <recorded_at>
 PYTHONPATH=/tmp/then/src python benchmarks/replay/replay.py benchmarks/replay/traces/<name>.json
 ```
 
-All 17 did when they were added. Of the 50 tasks in four whole run logs, 49 did; in the
+All 19 did when they were added. Of the 50 tasks in four whole run logs, 49 did; in the
 other a click beside a small "Close tab" button was taken for that button.
 
 ## What a line does
@@ -77,6 +82,7 @@ The kind of effect of each line in the output is the one authorization goes by
 
 ## Time
 
-The 17 cases took 4347 s when they were recorded and 17 to 19 s to replay with two workers
-(Linux, 4 cores, 24 December 2026). That is the time to test a change to the brain. It
+The first 17 cases took 4347 s when they were recorded and replay in 4 to 19 s with two
+workers (Linux, 4 cores, 24 December 2026; the longer times with a loaded machine). A whole
+log of 17 tasks with the step planner took 851 s to record and 35 s to replay. That is the time to test a change to the brain. It
 is not the speed of the product.

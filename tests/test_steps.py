@@ -159,6 +159,9 @@ def answer(*todo):
     return [json.dumps({"left": "x", "steps": list(todo)})]
 
 
+ENOUGH = answer(dict(do="ask", text="Is that all?"))  # ends the task: the last answer is given again otherwise
+
+
 def test_a_form_goes_through_the_same_gate(monkeypatch):
     form = page(("field", "Your line", ""), ("button", "Sign the book", None))
     typed = page(("field", "Your line", "hello"), ("button", "Sign the book", None))
@@ -340,7 +343,7 @@ def test_a_name_that_is_nowhere_is_pointed_out_once_before_it_is_sent(monkeypatc
     first = answer(dict(do="write", n=1, text="Oskar"), dict(do="press", n=2), dict(do="press", n=3))
     again = answer(dict(do="write", n=1, text="Mara"), dict(do="press", n=3))
     ran, _, _, prompts = asyncio.run(
-        session(monkeypatch, PICKUP, [first, again], [page(*PARCEL)], way="steps", step_done=0.0)
+        session(monkeypatch, PICKUP, [first, again, ENOUGH], [page(*PARCEL)], way="steps", step_done=0.0)
     )
     assert 'the user also said "Mara", which is in no field and no choice' in prompts[1]  # and not Wednesday
     assert ran[:4] == ['type #1 "Oskar"', "press #2", 'type #1 "Mara"', "press #3"]
@@ -348,7 +351,7 @@ def test_a_name_that_is_nowhere_is_pointed_out_once_before_it_is_sent(monkeypatc
 
 def test_a_planner_that_insists_may_send_it(monkeypatch):
     first = answer(dict(do="write", n=1, text="Oskar"), dict(do="press", n=2), dict(do="press", n=3))
-    turns = [first, answer(dict(do="press", n=3))]
+    turns = [first, answer(dict(do="press", n=3)), ENOUGH]
     ran, *_ = asyncio.run(session(monkeypatch, PICKUP, turns, [page(*PARCEL)], way="steps", step_done=0.0))
     assert ran[:3] == ['type #1 "Oskar"', "press #2", "press #3"]
 
@@ -379,7 +382,7 @@ METER = [("field", "Dial shows", ""), ("button", "File it", None), ("button", "S
 
 def test_a_form_button_waits_for_what_the_user_gave(monkeypatch):
     # Measured with qwen3-vl:2b: "Start over" beside the empty field, three times.
-    turns = [answer(dict(do="press", n=3)), answer(dict(do="write", n=1, text="3601"), dict(do="press", n=2))]
+    turns = [answer(dict(do="press", n=3)), answer(dict(do="write", n=1, text="3601"), dict(do="press", n=2)), ENOUGH]
     ran, asked, _, prompts = asyncio.run(
         session(monkeypatch, "record the reading, it is 3601", turns, [page(*METER)], way="steps", step_done=0.0)
     )
@@ -402,8 +405,71 @@ def test_what_was_named_and_pressed_is_not_called_undone(monkeypatch):
 
 def test_a_button_the_user_spoke_of_does_not_wait_for_the_fields(monkeypatch):
     form = [("button", "Table 12", None), ("field", "Guest", ""), ("button", "Book", None)]
-    turns = [answer(dict(do="press", n=1)), answer(dict(do="write", n=2, text="Mara"), dict(do="press", n=3))]
+    turns = [answer(dict(do="press", n=1)), answer(dict(do="write", n=2, text="Mara"), dict(do="press", n=3)), ENOUGH]
     ran, *_ = asyncio.run(
         session(monkeypatch, "get table 12 for Mara", turns, [page(*form)], way="steps", step_done=0.0)
     )
     assert ran[:3] == ["press #1", 'type #2 "Mara"', "press #3"]
+
+
+def test_a_button_that_sends_waits_also_when_the_user_spoke_of_it(monkeypatch):
+    form = [("field", "Your line", ""), ("button", "Sign the book", None)]
+    turns = [
+        answer(dict(do="press", n=2)),
+        answer(dict(do="write", n=1, text="hello from Ada"), dict(do="press", n=2)),
+        ENOUGH,
+    ]
+    ran, *_ = asyncio.run(
+        session(monkeypatch, "write hello from Ada in the book", turns, [page(*form)], way="steps", step_done=0.0)
+    )
+    assert ran[:2] == ['type #1 "hello from Ada"', "press #2"]
+
+
+def test_an_answer_begins_with_something_else_after_a_press_was_skipped():
+    form = table(FORM[0], FORM[5], dict(FORM[5], title="Help", y=370))
+    held = steps.schema(form, later={2})
+    presses = [s["properties"]["n"]["enum"] for s in held["properties"]["first"]["anyOf"] if "n" in s["properties"]]
+    assert held["required"] == ["left", "first", "steps"] and presses == [[1], [3]]
+    after = held["properties"]["steps"]
+    assert after["minItems"] == 0 and after["maxItems"] == steps.MAX_STEPS - 1
+    assert [2, 3] in [s["properties"]["n"]["enum"] for s in after["items"]["anyOf"] if "n" in s["properties"]]
+    assert "steps" not in steps.schema(form, most=1, later={2})["properties"]
+    assert "first" not in steps.schema(form)["properties"]
+    write = '{"left": "", "first": {"do": "write", "n": 1, "text": "Mara"}'
+    assert [s["do"] for s in steps.read(write + ', "steps": [{"do": "press", "n": 2}]}')["steps"]] == ["write", "press"]
+    assert [s["do"] for s in steps.read(write + "}")["steps"]] == ["write"]
+
+
+def test_a_setting_nobody_mentioned_is_pointed_out_before_the_user_is_asked(monkeypatch):
+    # Measured with qwen3-vl:2b: "turn on the digest", and it switched the offers off as well.
+    prefs = [("checkbox", "Weekly digest", "off"), ("checkbox", "Offers", "on")]
+    turns = [answer(dict(do="press", n=2)), answer(dict(do="press", n=1)), answer(dict(do="done"))]
+    ran, asked, _, prompts = asyncio.run(
+        session(monkeypatch, "turn on the weekly digest", turns, [page(*prefs)], way="steps")
+    )
+    assert "press #1" in ran and "press #2" not in ran and not asked
+    assert 'the user did not mention checkbox "Offers", only "Weekly digest"' in prompts[1]
+
+
+def test_what_was_not_chosen_yet_is_pointed_out_too(monkeypatch):
+    form = [("combobox", "Letters in", "English"), ("checkbox", "Digest", "off"), ("button", "Apply", None)]
+    turns = [answer(dict(do="press", n=3)), answer(dict(do="ask", text="Where is Danish?"))]
+    ran, _, _, prompts = asyncio.run(
+        session(monkeypatch, "set my letters to Danish and apply it", turns, [page(*form)], way="steps")
+    )
+    assert "press #3" not in ran and 'the user also said "Danish"' in prompts[1]
+
+
+def test_a_page_of_choices_is_not_held_up_for_what_belongs_on_the_next(monkeypatch):
+    # A page with nothing to write in: the name is asked for on a later one.
+    trip = [("radio", "Morning", "on"), ("radio", "Evening", "off"), ("button", "Continue", None)]
+    turns = [answer(dict(do="press", n=3)), answer(dict(do="ask", text="And then?"))]
+    ran, *_ = asyncio.run(
+        session(monkeypatch, "take the morning boat for Ingrid", turns, [page(*trip)], way="steps", step_done=0.0)
+    )
+    assert ran[:1] == ["press #3"]
+    # But what is on offer here and was not chosen is said.
+    ran, _, _, prompts = asyncio.run(
+        session(monkeypatch, "take the Evening boat for Ingrid", turns, [page(*trip)], way="steps", step_done=0.0)
+    )
+    assert "press #3" not in ran and 'the user also said "Evening"' in prompts[1]

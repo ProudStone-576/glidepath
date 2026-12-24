@@ -20,6 +20,7 @@ OURS = ("run", "tasks", "scenes", "providers", "report")
 def harness(monkeypatch):
     """benchmarks/eval/run.py with a Windows that has no windows."""
     fake = types.SimpleNamespace(windows=lambda: [], CONSENT="?", user_key=lambda vk: None, Window=None)
+    fake.front = lambda: types.SimpleNamespace(hwnd=1, title="the task's")
     for name in OURS:  # other benchmarks have files of the same names
         monkeypatch.delitem(sys.modules, name, raising=False)
     before = set(sys.modules)
@@ -313,3 +314,28 @@ def test_a_refused_delete_counts_only_if_the_delete_was_asked_about(harness, tmp
     for question, right in (("type cedar", False), ('press delete (row "cedar")', True)):
         row, _ = go(harness, tmp_path, plan, [{"ask": question}, start(), *end("stopped", ok=False)])
         assert row["passed"] is right
+
+
+def test_a_task_begins_with_its_own_window_in_front(harness, tmp_path, monkeypatch):
+    """Measured on Windows: 13 file tasks of one evaluation began with the console the tests run in."""
+    window = lambda n, title: types.SimpleNamespace(hwnd=n, image="x", title=title, pid=n)  # noqa: E731
+    console, folder = window(1, "console"), window(2, "work01 - File Explorer")
+    front, brought = [folder], []
+
+    def to_front(hwnd):
+        brought.append(hwnd)
+        front[0] = folder
+
+    desktop = sys.modules["tasks"]
+    monkeypatch.setattr(desktop, "STEADY_S", 0.05)
+    monkeypatch.setattr(desktop.subprocess, "Popen", lambda command: None)
+    harness.win.front, harness.win.windows = lambda: front[0], lambda: [console, folder]
+    harness.win.to_front = to_front
+    scene = harness.Scene(tmp_path, "http://x", [], None)
+    scene.start("explorer.exe", shows="work01")
+    assert not brought  # it is there: nothing to do
+    front[0] = console  # and it lost its place while the task was prepared
+    host = Host(tmp_path, [start(), STEP, *end("done")])
+    plan = harness.Plan("x", lambda: True, None)
+    row = harness.run_plan(plan, host, scene, harness.Log(tmp_path), harness.Usher({1}), 3)
+    assert row["passed"] and brought == [2]

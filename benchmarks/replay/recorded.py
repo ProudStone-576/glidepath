@@ -28,12 +28,93 @@ VIA = re.compile(rf" (?:via |\((?=\w+ \"))(?P<role>\w+) (?P<title>{_STR})")
 EARLIER = re.compile(rf"typed or pasted (?P<when>earlier|in this task): (?P<text>{_STR})(?: and (?P<more>\d+) more)?")
 
 
+# What the step planner is shown (brain/steps.py `describe`): no places, and no number for a text or a barred control.
+SCREEN = "\n\nOn the screen now ("
+BARRED = " (not what the user asked for)"
+STATE = {"on": "on", "off": "off", "chosen": "selected", "not chosen": ""}
+FRAME, ACROSS, TOP, APART = (1024, 768), 4, 84, 24  # where its controls are put: in the order they were listed
+
+
 class CannotRebuild(ValueError):
     """The log does not hold enough to replay this task; the text says why."""
 
 
 def unquote(s: str) -> str:
     return re.sub(r"\\(.)", lambda m: {"n": "\n", "t": "\t"}.get(m[1], m[1]), s[1:-1])
+
+
+def quoted(s: str) -> str:
+    s = s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t")
+    return f'"{s}"'
+
+
+# ------------------------------------------------------------------ what a step planner saw
+
+
+def by_steps(context: str) -> bool:
+    return context.startswith("The user's request: ")
+
+
+def request(context: str) -> str:
+    """The task as the user gave it, from either planner's prompt."""
+    if not by_steps(context):
+        return context.split("\n", 1)[0].removeprefix("Task: ")
+    said = context.split("\n\nDone so far:", 1)[0].removeprefix("The user's request: ")
+    said = said.replace("\nWhere the two differ, the change counts.", "")
+    said = said.replace("\nMeanwhile the user changed it: ", "; then, while that was being done: ")
+    return said.replace("\nAsked what they meant, the user said: ", "; then, asked what they meant: ")
+
+
+def listing(prompt: str) -> tuple[str, list[str]]:
+    """The window's title and the lines of the screen it was shown."""
+    title, _, rest = prompt.rpartition(SCREEN)[2].partition("):\n")
+    return title, [] if rest == "(nothing to read)" else rest.splitlines()
+
+
+def same_listing(then: list[str], now: list[str]) -> str | None:
+    """None when both show the same controls. Which of them the request rules
+    out is the brain's own judgement, and may differ."""
+    for a, b in zip(then, now):
+        a, b = (re.sub(r"^\[\d+\] ", "", x) for x in (a, b))
+        if BARRED in a + b:
+            a, b = sorted((a.removesuffix(BARRED), b.removesuffix(BARRED)), key=len)
+            if b.startswith(a):
+                continue
+        if a != b:
+            return f"{a[:80]} / {b[:80]}"
+    return None if len(then) == len(now) else f"{len(then)} and {len(now)} of them"
+
+
+def _placed(shown: list[str]) -> list[str]:
+    """The listing as elements with a place each, in the same order. A control
+    without a number gets one that no answer can have meant."""
+    out = []
+    for i, line in enumerate(shown):
+        x, y = FRAME[0] * (2 * (i % ACROSS) + 1) // (2 * ACROSS), TOP + APART * (i // ACROSS)
+        if line.startswith('"'):
+            out.append(f"#{700 + i} text {quoted(line[1:-1])} @{x},{y}")
+            continue
+        m = re.fullmatch(r"(?:\[(\d+)\] )?(\S+)(?: (.*))?", line.removesuffix(BARRED))
+        if not m:
+            raise CannotRebuild(f"a control it cannot read: {line[:80]}")
+        name, value = m[3] or "", ""
+        off = name.endswith(" (cannot be used now)")
+        name = name.removesuffix(" (cannot be used now)")
+        if m[2].endswith(":"):  # one without a name
+            m, name = re.fullmatch(r"(?:\[(\d+)\] )?(\S+)(:.*)", line), f": {name}"
+        if ": " in name:
+            name, value = (x.strip() for x in name.rsplit(": ", 1))
+            if m[2] in TYPES - {"combobox"}:
+                value = "" if value == "empty" else value[1:-1]
+            elif m[2] in ("radio", "checkbox", "switch"):
+                value = STATE.get(value, value)
+        text = (
+            f"#{m[1] or 700 + i} {m[2]}"
+            + (f" {quoted(name)}" if name else "")
+            + (f" = {quoted(value)}" if value else "")
+        )
+        out.append(text + (" (disabled)" if off else "") + f" @{x},{y}")
+    return out
 
 
 # ------------------------------------------------------------------ reading a log
@@ -147,6 +228,19 @@ def _focus(task: dict, tables: list[list[str]]) -> None:
                 line["focus"] = last
 
 
+def _ran_in(reply: str, timed: list[dict]) -> list[dict]:
+    """The results of one step turn, taken off the front of those with its
+    number: a turn that only scrolls shares it with the next. A question the
+    brain put itself is no line of the answer."""
+    written, out = [x for x in reply.splitlines() if x], []
+    while timed and (timed[0]["line"] in written or timed[0]["line"].startswith("say ")):
+        row = timed.pop(0)
+        if row["line"] in written:
+            written.remove(row["line"])
+            out.append(row)
+    return out
+
+
 def task(log: list[dict], tables: list[list[str]], asked: list[str] | None) -> dict:
     """One recorded task. `asked`: the questions of its eval row, used up as
     they are matched to lines; None when no result file was there."""
@@ -162,8 +256,15 @@ def task(log: list[dict], tables: list[list[str]], asked: list[str] | None) -> d
             timed.setdefault(r["turn"], []).append(_timed(r))
     first = turns[0]["context"]
     size = re.search(r"Screenshot: (\d+)x(\d+) px", first)
+    stepwise = by_steps(first)
+    if stepwise and not end:
+        raise CannotRebuild("it was cut off: a step planner's prompt does not say how its lines ended")
+    handed = next((r["t"] for r in log if r["type"] == "escalated"), None)
+    if stepwise:  # it scrolls in the middle of the frame; without a scroll the size changes nothing
+        middle = next((m for r in done.values() if (m := re.match(r"scroll (\d+) (\d+) ", r["text"]))), None)
+        size = [0, 2 * int(middle[1]), 2 * int(middle[2])] if middle else [0, *FRAME]
     out: dict = {
-        "text": first.split("\n", 1)[0].removeprefix("Task: "),
+        "text": request(first),
         "frame": [int(size[1]), int(size[2])],
         "seconds": round(log[-1]["t"] - log[0]["t"], 1),
         "status": end["status"] if end else "cut off",
@@ -172,8 +273,12 @@ def task(log: list[dict], tables: list[list[str]], asked: list[str] | None) -> d
     }
     for i, r in enumerate(turns):
         c, nxt = r["context"], turns[i + 1]["context"] if i + 1 < len(turns) else None
-        els = [x for x in c.splitlines() if re.match(r"#\d+ \w", x) and ELEMENT.fullmatch(x)]
-        if len(els) != r.get("elements"):
+        if stepwise:
+            title, shown = listing(c)
+            els = _placed(shown)
+        else:
+            els = [x for x in c.splitlines() if re.match(r"#\d+ \w", x) and ELEMENT.fullmatch(x)]
+        if not stepwise and len(els) != r.get("elements"):
             raise CannotRebuild(f"turn {r['turn']}: {len(els)} of {r.get('elements')} elements could be read")
         if els not in tables:
             tables.append(els)
@@ -188,11 +293,23 @@ def task(log: list[dict], tables: list[list[str]], asked: list[str] | None) -> d
         if ", more not listed" in c:
             turn["truncated"] = True
         told = _line(c, "Feedback: ") or ""
-        if "No visible screen change after" in told or "You wrote exactly the same actions" in told:
+        if stepwise:
+            told = c.split(SCREEN, 1)[0]
+            turn |= {"listing": shown, "window": "" if title == "no title" else title}
+            turn["app"] = "msedge" if title.endswith("Microsoft Edge") else title.rsplit(" - ", 1)[-1].lower() or None
+            if (step := next((x for x in log if x["type"] == "step" and _in_turn(x, r, turns, i)), None)) is not None:
+                if len(step["answer"]) >= 2000 and step["lines"]:
+                    raise CannotRebuild(f"turn {r['turn']}: the answer was longer than the log keeps")
+                turn["answer"] = step["answer"]
+                turn["by"] = "stronger" if handed is not None and handed <= r["t"] else "own"
+        if "No visible screen change after" in told or "exactly the same actions" in told:
             turn["same_picture"] = True
         if rejected := [x["raw"] for x in log if x["type"] == "rejected" and _in_turn(x, r, turns, i)]:
             turn["rejected"] = rejected
-        if (reply := done.get(r["turn"])) is not None:
+        reply = done.get(r["turn"])
+        if stepwise:
+            reply = next((x for x in log if x["type"] == "turn_done" and _in_turn(x, r, turns, i)), None)
+        if reply is not None:
             turn["reply"] = reply["text"]
         elif failed and i == len(turns) - 1:
             turn["error"] = failed["error"]
@@ -202,6 +319,8 @@ def task(log: list[dict], tables: list[list[str]], asked: list[str] | None) -> d
             break
         if end:
             turn["lines"] = timed.get(r["turn"], [])
+            if stepwise:
+                turn["lines"] = _ran_in(turn.get("reply", ""), turn["lines"])
         elif nxt is not None and "reply" in turn:
             was, now = (_entries(_line(x, "Confirmed commands: ") or "none") for x in (c, nxt))
             try:
@@ -316,7 +435,7 @@ def cases(log: Path, only: set[int] | None = None, together: int = 1) -> tuple[l
     rebuilt, each with the reason. `together`: that many tasks in a row, in one
     session, as one case ("go on and finish it" follows on the task before)."""
     all_tasks = split(rows(log))
-    titles = [next((r["context"].split("\n", 1)[0][6:] for r in t if r["type"] == "turn"), "") for t in all_tasks]
+    titles = [next((request(r["context"]) for r in t if r["type"] == "turn"), "") for t in all_tasks]
     asked = _questions(log, titles)
     model = log.name.replace("-turns.jsonl.log", "")
     out, lost = [], []
@@ -330,10 +449,13 @@ def cases(log: Path, only: set[int] | None = None, together: int = 1) -> tuple[l
             lost.append((f"{model}/{i}: {titles[i][:60]}", str(exc)))
             continue
         context = next(r["context"] for r in all_tasks[i] if r["type"] == "turn")
+        how = re.search(r"--(steps?)\b", model)
         out.append(
             {
                 "kind": KIND,
                 "name": f"{model}/{i}",
+                **({"planner": how[1] if how else "steps"} if by_steps(context) else {}),
+                **({"stronger": True} if by_steps(context) and "----" in model else {}),
                 "recorded_from": model,
                 "recorded_at": str(_result(log).get("commit", "unknown"))[:7],
                 "grid": "0-1000 grid" in context,

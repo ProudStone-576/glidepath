@@ -579,6 +579,7 @@ def load():
     current: list[PageHost] = []
     win = types.ModuleType("win")
     win.CONSENT, win.windows = "?", lambda: [window]
+    win.front = lambda: window
     win.user_key = lambda vk: current[-1].user_key()
     win.close_new, win.cpu_seconds = lambda before: None, cpu_seconds
     win.Window = type(window)

@@ -41,7 +41,19 @@ from ..act.keys import KEY_CODES, normalize_key
 from ..safety.authority import Grants, binding, expectation
 from ..safety.consequence import digest
 from ..safety.gate import MODIFIER_KEYS, UNKNOWN_FOCUS, SafetyGate, _unside, Verdict
-from ..safety.scope import ASK, CONSEQUENTIAL, NO, OK, ACTING_ROLES, SETTING_ROLES, Ruling, Scope, effect_of
+from ..safety.scope import (
+    AGREE,
+    ASK,
+    CONSEQUENTIAL,
+    NO,
+    OK,
+    ACTING_ROLES,
+    SETTING,
+    SETTING_ROLES,
+    Ruling,
+    Scope,
+    effect_of,
+)
 from ..tasks.routines import Recording
 
 
@@ -967,8 +979,11 @@ class SessionBrain(Brain):
         self._finish_timing(timing)
         return True
 
-    def _soft_skip(self, cmd, timing, assessment, why: str) -> None:
-        """The line does not run, and the run goes on: the planner reads why."""
+    def _soft_skip(self, cmd, timing, assessment, why: str, hold: bool = False) -> None:
+        """The line does not run, and the run goes on: the planner reads why.
+        `hold`: its next answer has to begin with something else."""
+        if hold and (el := command_element(cmd)) is not None:
+            self._held_back.add(element_describe(el))
         if assessment is not None:
             assessment.cancel()
         timing.dispatched_t = self.clock.now()
@@ -1035,7 +1050,7 @@ class SessionBrain(Brain):
             self._failure(failures.OLD_VALUE, True, verb=cmd.verb)
             self._soft_skip(cmd, timing, assessment, f"{why}. Write the new one there first")
             return True
-        entered = any(c.startswith("type ") for c in self.confirmed)
+        entered = any(c.startswith("type ") and "(ok" in c for c in self.confirmed)
         if entered not in self._left_out_told and self._presses_a_button(cmd) and (missing := self._nowhere(cmd)):
             self._left_out_told.add(entered)  # once before anything is entered, and once before it is sent
             self._not_run(cmd)
@@ -1047,6 +1062,7 @@ class SessionBrain(Brain):
                 assessment,
                 f"the user also said {names}, which is in no field and no choice yet. Put it where it belongs first; "
                 "if it does not belong here, press again",
+                hold=True,
             )
             return True
         r = self.gate.ruling(cmd, targets)
@@ -1061,6 +1077,29 @@ class SessionBrain(Brain):
             self._soft_skip(
                 cmd, timing, assessment, f"{other.replace('you asked', 'the user asked')}. Find the right one"
             )
+            return True
+        if r.action == ASK and r.effect == SETTING and el and (meant := self._setting_meant(el)):
+            # Measured with qwen3-vl:2b: asked for one switch it also turned another off, and asked
+            # for Wednesday it went through all five days. The user is asked only when it insists.
+            self._others_told.add(element_describe(el))
+            self._not_run(cmd)
+            self._failure(failures.WRONG_ONE, True, verb=cmd.verb, effect=r.effect)
+            why = f"the user did not mention {element_describe(el)}, only {', '.join(quote(m) for m in meant)}"
+            self._soft_skip(cmd, timing, assessment, f"{why}. Leave it as it is", hold=True)
+            return True
+        if (
+            r.action == ASK
+            and r.effect in CONSEQUENTIAL - {AGREE}
+            and el
+            and element_describe(el) not in self._others_told
+        ):
+            # Measured: qwen3-vl:2b pressed "Start over" beside an empty field, and qwen3-vl:8b "Remove the
+            # report" where the button asked for was missing. The same here: first the model is told.
+            self._others_told.add(element_describe(el))
+            self._not_run(cmd)
+            self._failure(failures.OUTSIDE_REQUEST, True, verb=cmd.verb, effect=r.effect)
+            why = r.reason.replace("your request", "the user's request")
+            self._soft_skip(cmd, timing, assessment, f"{why}. Do what the user asked for", hold=True)
             return True
         if r.action != NO:
             return await self._asks_which(cmd, timing, assessment, targets, frame)
@@ -1077,6 +1116,14 @@ class SessionBrain(Brain):
         if self._outside > OUTSIDE_STEPS:
             self.killswitch.trigger(f"it kept going for something you did not ask for ({r.reason.split(': ', 1)[-1]})")
         return True
+
+    def _setting_meant(self, el: dict) -> list[str]:
+        """The other settings on the screen that the request speaks of, when
+        it says nothing of this one. Empty once the planner was told."""
+        if self.table is None or element_describe(el) in self._others_told:
+            return []
+        others = [element_name(e) for e in self.table.elements.values() if str(e.get("role") or "") in SETTING_ROLES]
+        return [n[:60] for n in others if n != element_name(el) and self.gate.scope.speaks_of(n)][:3]
 
     @staticmethod
     def _presses_a_button(cmd) -> bool:
@@ -1103,25 +1150,29 @@ class SessionBrain(Brain):
         table = self.elements.latest if self.elements is not None else self.table
         if self.gate.scope is None or table is None:
             return []
-        if not any(c.startswith("type ") for c in self.confirmed):
+        typed = any(c.startswith("type ") and "(ok" in c for c in self.confirmed)
+        # A search box or the browser's address is no part of a form.
+        shown = [
+            e for e in table.elements.values() if not re.search(r"search|find|filter|address", element_name(e), re.I)
+        ]
+        if not typed:
             # Nothing entered yet. Measured with qwen3-vl:2b: "record the reading, it is 3601", and it
-            # pressed "Start over" beside the empty field. A search box is no sign of a form.
+            # pressed "Start over" beside the empty field.
             el = command_element(cmd)
             empty = [
                 e
-                for e in table.elements.values()
+                for e in shown
                 if str(e.get("role") or "") in TEXT_ROLES - {"document"}
                 and e.get("enabled", True)
                 and not str(e.get("value") or "").strip()
-                and not re.search(r"search|find|filter|address", element_name(e), re.I)
             ]
-            if cmd.verb == "press" or not empty or el is None or str(el.get("role") or "") != "button":
+            if cmd.verb == "press" or el is None or str(el.get("role") or "") != "button":
                 return []
-            if self.gate.scope.speaks_of(element_name(el)):
-                return []  # the user spoke of this very button: a seat to pick before the name is written
+            if self.gate.scope.chooses(element_name(el)):
+                return []  # "table 12 for Mara": this is a choice itself, made before the name is written
         ran = [f"{c} {self._acted_on.get(i, '')}" for i, c in enumerate(self.confirmed) if "(ok" in c]
-        inputs = [e for e in table.elements.values() if str(e.get("role") or "") in TEXT_ROLES | CHOICES]
-        if len(inputs) < 2 and any(c.startswith("type ") for c in self.confirmed):
+        inputs = [e for e in shown if str(e.get("role") or "") in (TEXT_ROLES | CHOICES) - {"document"}]
+        if len(inputs) < 2 and (typed or not empty):
             return []  # one box: there is nowhere else to put it
         texts = [*ran, table.window or "", element_name(command_element(cmd) or {})]
         for e in table.elements.values():
@@ -1129,7 +1180,12 @@ class SessionBrain(Brain):
             texts.append(str(e.get("value") or ""))
             if role not in ACTING_ROLES and role not in CHOICES:  # what could still be chosen says nothing yet
                 texts.append(element_name(e))
-        return self.gate.scope.left_out(texts)
+        missing = self.gate.scope.left_out(texts)
+        if typed or empty or any(str(e.get("role") or "") in ("combobox", "popup", "list") for e in inputs):
+            return missing
+        # Only boxes to tick here: what none of them offers is for another page.
+        offered = [element_name(e).casefold() for e in inputs]
+        return [m for m in missing if any(m.casefold() in o for o in offered)]
 
     def _label_as_text(self, cmd) -> str:
         """The name of a field where its content belongs. Measured with
@@ -1234,7 +1290,11 @@ class SessionBrain(Brain):
         self._not_run(cmd)
         self._failure(failures.ALREADY_DONE, True, verb=cmd.verb)
         self._soft_skip(
-            cmd, timing, assessment, f"you pressed it already, and then {came}. If nothing is missing, write done."
+            cmd,
+            timing,
+            assessment,
+            f"you pressed it already, and then {came}. If nothing is missing, write done.",
+            hold=True,
         )
         return True
 

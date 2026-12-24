@@ -254,6 +254,17 @@ class ElementStore:
             await self._replaced.wait()
         return self.latest
 
+    async def filled(self, width: int, height: int, timeout: float) -> ElementTable | None:
+        """The newest table for this frame size, waiting (bounded) for one
+        that lists anything: a window that is still opening lists nothing."""
+        loop = asyncio.get_running_loop()
+        end = loop.time() + timeout
+        while (t := self.for_frame(width, height)) is None or not t.elements:
+            left = end - loop.time()
+            if left <= 0 or not await self.news(left):
+                break
+        return self.for_frame(width, height)
+
     async def news(self, timeout: float) -> bool:
         """Wait for the next report from the client: a table, or its state
         (`poke`). False when none came in time."""
