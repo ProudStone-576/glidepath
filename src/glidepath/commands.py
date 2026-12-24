@@ -708,6 +708,11 @@ class LineParser:
             if not rest or re.fullmatch(r"[A-Za-z0-9_-]+", rest) and rest.lower() not in VERBS:
                 return []
             line = rest
+        if self.elements is not None:
+            # Text that starts with a number and a quoted string is a control
+            # without its #. Measured with qwen3-vl:4b: type 20 "Noor", five
+            # times, went as those very characters to whatever had the focus.
+            line = re.sub(r"(?i)^(\s*type\s+)(\d{1,5}\s+[\"'])", r"\1#\2", line)
         if self.space == NORM1000:
             # Validate on the grid (0..1000 inclusive), then convert.
             p = parse_line(line, width=GRID + 1, height=GRID + 1, index=self.count, elements=self.elements)

@@ -578,6 +578,7 @@ def understood(line, *els):
         *(('press #20 "Search"', "press #20"), ("click #20 Search", "press #20"), ("focus #20 [left]", "focus #20")),
         *(('type #1 "june" [left]', 'type #1 "june"'), ("click 60 30 [right] [x2]", "click 60 30 right x2")),
         *(("press 60 30", "click 60 30"), ("press 20, 30", "click 20 30")),
+        ('type 1 "june"', 'type #1 "june"'),
     ],
 )
 def test_a_slip_that_leaves_no_doubt_is_read_as_meant(line, meant):
@@ -596,6 +597,13 @@ def test_a_slip_that_leaves_no_doubt_is_read_as_meant(line, meant):
 def test_what_could_mean_something_else_is_still_refused(line):
     p = understood(line, FIELD, TWENTY)
     assert isinstance(p, Rejected) and p.raw == line
+
+
+def test_a_control_without_its_mark_never_becomes_text():
+    # Measured with qwen3-vl:4b: '20 "Noor"' was typed wherever the focus was.
+    for line in ('type 21 "june"', 'type 1 "june" (ok)', 'type 1 "june'):
+        assert isinstance(understood(line, FIELD, TWENTY), Rejected), line
+    assert understood("type 1 june", FIELD, TWENTY).args["text"] == "1 june"
 
 
 def test_a_disabled_control_is_not_pressed_by_a_slip_either():
