@@ -176,7 +176,7 @@ point "Click the \\"Apply\\" button"   (one short mouse step: click, double clic
 ELEMENT_PROMPT = """
 Element commands (this turn lists the app's accessibility elements as #N):
 press #N                  (press a button, link, checkbox, tab or menu item; on a text field it focuses it)
-type #N "text"            (focus field #N and type into it)
+type #N "text"            (focus field #N and type into it; what it holds stays: to replace that, press #N, then MODIFIER+a, then type)
 focus #N                  (focus element #N)
 - Prefer these over coordinates whenever the element you need is in the list: they are faster and do not miss.
 - Elements marked (in open menu), (in open popover), (in open sheet) or (in open dialog) are on top and listed first. When one matches, use it: a control with the same name behind it may be covered.
@@ -319,6 +319,7 @@ def system_prompt(
         el = (GUIDE_ELEMENT_PROMPT + (DRAW_ELEMENT_PROMPT if draw else "")) if elements else ""
         return prompt + el + seen + _language_hint(language)
     el = (ELEMENT_PROMPT + (DRAW_ELEMENT_PROMPT if draw else "")) if elements else ""
+    el = el.replace("then MODIFIER+a", f"then press {'cmd' if platform == 'macos' else 'ctrl'}+a")
     return prompt + el + (POINT_PROMPT if pointer else "") + seen + _language_hint(language)
 
 

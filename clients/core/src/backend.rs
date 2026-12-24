@@ -33,6 +33,11 @@ pub trait Capture {
     fn foreground(&self) -> Option<TargetBinding> {
         None
     }
+    /// The window with keyboard focus itself (its handle; never sent), for
+    /// apps with several windows in one process. Default: not told apart.
+    fn foreground_window(&self) -> u64 {
+        0
+    }
     /// The image name of a process, without its extension (`msedge`):
     /// `client.state.frontmost_app` in whole-screen sessions. Default: unknown.
     fn app_name(&self, _pid: u32) -> Option<String> {

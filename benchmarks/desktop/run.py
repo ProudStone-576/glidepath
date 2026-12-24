@@ -254,6 +254,10 @@ class Host:
         while self.process.poll() is None:
             if box := win.consent_box():
                 hwnd, text = box
+                end = time.monotonic() + 1
+                while not text and time.monotonic() < end:  # the box is still being built
+                    time.sleep(0.01)
+                    text = win.text_of(win.user.GetDlgItem(hwnd, 0xFFFF))
                 first = not self.agreed.is_set()
                 if not first:
                     self.asked.append(text)

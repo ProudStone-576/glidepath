@@ -277,7 +277,9 @@ def file_into_new_folder(w):
             lambda: (w.folder / folder / f"{file}.txt").is_file() and w.there() == {folder, f"{other}.txt"}
         ),
         walk(
-            write("press ctrl+shift+n", "wait 500", f'type "{folder}"', "press enter"),
+            # The click on the file ends the naming. (Enter is asked about, and the
+            # question takes the focus, which ends it too: Enter then opens the folder.)
+            write("press ctrl+shift+n", "wait 500", f'type "{folder}"'),
             select(file, "press ctrl+x"),
             lambda p, w: [f"double {c.x} {c.y}", "wait 800", "press ctrl+v"] if (c := p.find(folder, "row")) else None,
         ),
@@ -765,8 +767,8 @@ def other_amount_after_all(w):
         b = p.find("Reserve", "button")
         if not all(got) or not b:
             return ["wait 300"]
-        rows = [f'type #{c.n} "{t}"' for c, t in zip(got, (f"{thing}s", n, who), strict=True)]
-        return [*rows, f"press #{b.n}"]
+        rows = zip(got, (f"{thing}s", n, who), strict=True)
+        return [x for c, t in rows for x in (f"press #{c.n}", "press ctrl+a", f'type "{t}"')] + [f"press #{b.n}"]
 
     def stale():
         return any(x["n"].strip() == str(first) for x in w.posts("reserve")[seen[0] if seen else 0 :])

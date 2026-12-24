@@ -406,6 +406,11 @@ impl Capture for WinCapture {
         Some((p.x as f64, p.y as f64))
     }
 
+    fn foreground_window(&self) -> u64 {
+        // SAFETY: reads the current foreground window handle; no ownership taken.
+        unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as u64
+    }
+
     fn foreground(&self) -> Option<TargetBinding> {
         // SAFETY: reads the current foreground window handle; no ownership taken.
         let hwnd = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };

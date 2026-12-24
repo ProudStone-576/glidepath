@@ -60,7 +60,11 @@ on one side and not here fails the tests.
 - Drawings never post input and are never drawn over a password field.
 - A client without UI denies every `confirm.request`.
 - `client.state.front` is an opaque token for the foreground window, salted
-  per client session (never a name or pid). A command that carries `expect`
+  per client session (never a name, handle or pid); two windows of one app have
+  two. The result of an `open` holds the token of the window it brought up. The
+  first acting line of an answer carries the token of the window the planner was
+  shown, so a window that came to the front meanwhile gets no input from it. A
+  command that carries `expect`
   runs only if the foreground token and, when given, the focused element's
   role and title still match; otherwise the client refuses it with an error
   starting `context_changed` and posts nothing.
