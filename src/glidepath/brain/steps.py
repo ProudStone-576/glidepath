@@ -93,10 +93,12 @@ def shown(table) -> list[tuple[int, dict]]:
     return sorted(out, key=lambda x: (round((x[1]["y"] + x[1]["h"] / 2) / 12), x[1]["x"]))[:MAX_LISTED]
 
 
-def describe(n: int, e: dict) -> str:
+def describe(n: int, e: dict, barred=frozenset()) -> str:
     role, name, value = e.get("role"), _cut(element_name(e), 160), e.get("value")
     if role == "text":
         return f'"{name}"'
+    if n in barred:
+        return f"{element_role(e)} {name} (not what the user asked for)"
     line = f"[{n}] {element_role(e)} {name}" if name else f"[{n}] {element_role(e)}"
     if role in STATES:
         off, on = STATES[role]
@@ -108,16 +110,18 @@ def describe(n: int, e: dict) -> str:
     return line if e.get("enabled", True) else f"{line} (cannot be used now)"
 
 
-def screen(table) -> str:
-    return "\n".join(describe(n, e) for n, e in shown(table)) or "(nothing to read)"
+def screen(table, barred=frozenset()) -> str:
+    return "\n".join(describe(n, e, barred) for n, e in shown(table)) or "(nothing to read)"
 
 
-def schema(table) -> dict:
-    """What the answer may be. Control numbers are those on the screen."""
+def schema(table, barred=frozenset(), most: int = MAX_STEPS) -> dict:
+    """What the answer may be. Control numbers are those on the screen, but
+    for the ones the request rules out (`barred`, safety/scope.py): what may
+    not be done is not offered, and the gate would refuse it all the same."""
     kinds: dict[str, list[int]] = {"write": [], "pick": [], "press": []}
     for n, e in shown(table):
         role = e.get("role")
-        if e.get("enabled", True) and role not in ("text", "image"):
+        if e.get("enabled", True) and role not in ("text", "image") and n not in barred:
             kinds["write" if role in FIELDS else "pick" if role in LISTS else "press"].append(n)
 
     def step(do: str, **more) -> dict:
@@ -133,14 +137,16 @@ def schema(table) -> dict:
         "type": "object",
         "properties": {
             "left": {"type": "string", "maxLength": 160},
-            "steps": {"type": "array", "items": {"anyOf": steps}, "minItems": 1, "maxItems": MAX_STEPS},
+            "steps": {"type": "array", "items": {"anyOf": steps}, "minItems": 1, "maxItems": most},
         },
         "required": ["left", "steps"],
         "additionalProperties": False,
     }
 
 
-def messages(task: str, table, *, history=(), fresh=(), notes=(), platform: str | None = None) -> list[Message]:
+def messages(
+    task: str, table, *, history=(), fresh=(), notes=(), barred=frozenset(), platform: str | None = None
+) -> list[Message]:
     os = resolve_platform(platform)
     system = SYSTEM.format(os=PLATFORM_NAMES[os], modifier="cmd" if os == "macos" else "ctrl")
     did = [f"{i}. {re.sub(r' #[0-9]+', '', h)}" for i, h in enumerate(history, 1)]
@@ -149,7 +155,7 @@ def messages(task: str, table, *, history=(), fresh=(), notes=(), platform: str 
         parts.append("New on the screen since: " + ", ".join(re.sub(r"^#\d+ ", "", f) for f in fresh))
     if notes:
         parts.append("Mind this:\n" + "\n".join(f"- {n}" for n in notes))
-    parts.append(f"On the screen now ({_cut(table.window or 'no title')}):\n{screen(table)}")
+    parts.append(f"On the screen now ({_cut(table.window or 'no title')}):\n{screen(table, barred)}")
     return [Message("system", system), Message("user", "\n\n".join(parts))]
 
 
@@ -240,12 +246,24 @@ def lines(
 
 
 async def stream(
-    provider, asked: list[Message], table, width: int, height: int, *, log, tell, **how
+    provider,
+    asked: list[Message],
+    table,
+    width: int,
+    height: int,
+    *,
+    log,
+    tell,
+    barred=frozenset(),
+    most=MAX_STEPS,
+    **how,
 ) -> AsyncIterator[str]:
     """Ask, and give the commands as the line planner's model would write them."""
-    more = {"schema": schema(table)} if getattr(provider, "takes_schema", False) else {}
+    more = {"schema": schema(table, barred, most)} if getattr(provider, "takes_schema", False) else {}
     answer = "".join([part async for part in provider.stream(asked, max_tokens=MAX_TOKENS, **more)])
     got = read(answer)
+    if got:
+        got["steps"] = got["steps"][:most]
     todo, left = lines(got, table, width, height, **how) if got else ([], ["Your answer was not the JSON asked for."])
     log(answer=answer[:2000], left=left, lines=len(todo))
     tell(left, len(todo))

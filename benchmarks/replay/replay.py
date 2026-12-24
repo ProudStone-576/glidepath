@@ -42,7 +42,9 @@ for p in (HERE, ROOT / "src"):
     if str(p) not in sys.path:
         sys.path.append(str(p))
 
-from recorded import ACTING, KIND, TYPES, cases, element, unquote  # noqa: E402
+from recorded import ACTING, KIND, cases, element, unquote  # noqa: E402
+
+from glidepath.safety.scope import effect_of  # noqa: E402
 
 TRACES, EXPECT = HERE / "traces", HERE / "expect.json"
 HEADER = struct.Struct(">BdI")
@@ -54,17 +56,9 @@ TASK_SECONDS = 20.0  # a replayed task answers at once; this is only for one tha
 
 
 def effects(cmd, el: dict | None) -> str:
-    """The kind of effect a line has. This is the place to plug in a better
-    judge (safety/scope.py); for now only what the line itself shows. `el`:
-    the element it names or lands on, or what had the keyboard."""
-    role = str((el or {}).get("role") or "").removeprefix("AX").lower()
-    if cmd.verb in ("type", "el_type"):
-        return "write"
-    if cmd.verb in ("el_press", "click", "double"):
-        return "focus" if role in TYPES else f"press {role or 'something unknown'}"
-    if cmd.verb in ("press", "hold"):
-        return "keys " + "+".join(cmd.args.get("keys", []))
-    return cmd.verb
+    """The kind of effect a line has, as authorization reads it. `el`: the
+    element it names or lands on, or what had the keyboard."""
+    return effect_of(cmd, [el] if el else [])[0]
 
 
 # ------------------------------------------------------------------ the recording as a script

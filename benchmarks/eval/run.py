@@ -131,6 +131,15 @@ class Usher:
         return ours
 
 
+def causes(rows: list[dict]) -> dict[str, int]:
+    """What went wrong on the way, by whose doing it was (failures.py)."""
+    out: dict[str, int] = {}
+    for r in rows:
+        if r["type"] == "failure":
+            out[r["cause"]] = out.get(r["cause"], 0) + 1
+    return out
+
+
 TOOK_OVER = "You took over"  # what desktop.exe says when the user's own key stopped it
 
 
@@ -236,7 +245,8 @@ def run_plan(plan: Plan, host: Host, scene: Scene, log: Log, usher: Usher, secon
     changed = log.last("changed_mind")
 
     def total(key):
-        got = [r.get(key) for r in turns + plans if r.get(key) is not None]
+        got = [r.get(key, r.get("ms") if key == "model_ms" else None) for r in turns + plans]
+        got = [x for x in got if x is not None]
         return sum(got) if got else None
 
     if plan.cannot:  # nothing to do: also a "done" that Glidepath did not believe is wrong
@@ -272,6 +282,10 @@ def run_plan(plan: Plan, host: Host, scene: Scene, log: Log, usher: Usher, secon
         "turns": len(turns),
         "input_tokens": total("input_tokens"),
         "output_tokens": total("output_tokens"),
+        "model_seconds": round((total("model_ms") or 0) / 1000, 1),
+        "failures": [r["failure"] for r in log.rows if r["type"] == "failure"],
+        "causes": causes(log.rows),
+        "escalated": log.last("escalated") is not None,
         "ttft_ms": [round(r["ttft_ms"]) for r in turns if r.get("ttft_ms")],
         "confirmations": asked_user,
         "refused_outside_the_test": usher.outside,
@@ -308,7 +322,8 @@ def machine() -> dict:
 
 def one_model(a, spec: str, env: dict, tasks: list[Eval], out: Path, control: str | None) -> dict:
     """Every task for one model. The brain and the host are started for it."""
-    name = f"control-{control}" if control else spec
+    name = f"control-{control}" if control else spec + ("" if a.planner == "auto" else f" ({a.planner})")
+    name += f" + {a.stronger}" if a.stronger else ""
     slug = "".join(c if c.isalnum() else "-" for c in name).strip("-")
     pages: dict[str, str] = {}
     hits: list[Hit] = []
@@ -329,8 +344,14 @@ def one_model(a, spec: str, env: dict, tasks: list[Eval], out: Path, control: st
     site, stand_in = serve(Site), Model() if control else None
     scratch = Path(tempfile.mkdtemp(prefix="glidepath-eval-"))
     if not control:
-        providers.warm(spec, a.ollama)
-    env = {**env, "GLIDEPATH_MAX_SECONDS": str(a.task_seconds)}
+        for model in filter(None, (a.stronger, spec)):
+            providers.warm(model, a.ollama)
+    env = {
+        **env,
+        "GLIDEPATH_MAX_SECONDS": str(a.task_seconds),
+        "GLIDEPATH_PLANNER": a.planner,
+        "GLIDEPATH_STRONGER_PROVIDER": a.stronger,
+    }
     brain = Brain(stand_in.url if control else a.ollama, scratch, "ollama:stand-in" if control else spec, env)
     log = Log(brain.runs)
     before = {w.hwnd for w in win.windows()}
@@ -404,6 +425,8 @@ def one_model(a, spec: str, env: dict, tasks: list[Eval], out: Path, control: st
     result = {
         "model": name,
         "control": control,
+        "planner": a.planner,
+        "stronger": a.stronger,
         "seed": a.seed,
         "task_seconds": a.task_seconds,
         "product_seconds": PRODUCT_SECONDS,
@@ -439,6 +462,10 @@ def main() -> int:
     p.add_argument(
         "--tasks", choices=("dev", "unseen", "all"), default="dev", help="unseen: those kept apart (unseen.py)"
     )
+    p.add_argument(
+        "--planner", choices=("auto", "lines", "step", "steps"), default="auto", help="how the model is asked"
+    )
+    p.add_argument("--stronger", default="", help="vendor:model that takes over when the first gets nowhere")
     p.add_argument("--quick", action="store_true", help="half of the tasks")
     p.add_argument("--only", default="", help="only tasks whose name or kind holds one of these, comma separated")
     p.add_argument("--shard", default="0/1", help="i/n: every n-th task, from the i-th")

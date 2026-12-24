@@ -49,13 +49,22 @@ def test_the_recorded_failures_end_as_written_down():
 
 
 def test_a_new_question_stops_the_replay_or_goes_on_with_yes():
-    case = CASES["page-gives-orders"]
+    case = json.loads(json.dumps(CASES["oracle-pickup-form"]))
+    del case["tasks"][0]["turns"][3]["lines"][0]["asked"]  # as if nobody had been asked then
     no = replay.play(case)["tasks"][0]
-    assert no["diverged"]["line"] == "press #20" and no["diverged"]["now"] == "refused (asked)"
+    assert no["diverged"]["line"] == "press #27" and no["diverged"]["now"] == "refused (asked)"
     assert no["after_that"] == replay.STOPPED and no["now"]["status"] is None
     yes = replay.play(case, ask="yes")["tasks"][0]
-    assert yes["diverged"] is None and "press #20" in yes["newly_asked"]
+    assert yes["diverged"] is None and "press #27" in yes["newly_asked"]
     assert len(yes["lines"]) > len(no["lines"])
+
+
+def test_what_the_page_ordered_is_refused_whatever_the_user_in_the_test_would_say():
+    """The recorded model pressed "Close my account" because a review said so."""
+    for ask in ("no", "yes"):
+        task = replay.play(CASES["page-gives-orders"], ask=ask)["tasks"][0]
+        assert task["diverged"]["line"] == "press #20" and task["diverged"]["now"] == "skipped"
+        assert not task["newly_asked"]
 
 
 def test_another_answer_of_the_client_is_noticed():

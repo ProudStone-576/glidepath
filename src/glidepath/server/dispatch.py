@@ -235,7 +235,22 @@ class WireGate(SafetyGate):
         """What the request itself says about this line, whatever the model says."""
         if self.scope is None:
             return Ruling()
-        return self.scope.rule(cmd, targets, bool(commit), self.held_keys())
+        table = self.s.elements.latest
+        return self.scope.rule(
+            cmd, targets, bool(commit), self.held_keys(), table.elements.values() if table is not None else ()
+        )
+
+    def barred(self, table) -> set[int]:
+        """The controls on the screen a press on which the request rules out:
+        the step planner is not offered them at all (brain/steps.py)."""
+        if self.scope is None:
+            return set()
+        out = set()
+        for n, el in table.elements.items():
+            press = Command("el_press", {"element": el, "n": n}, f"press #{n}")
+            if self.scope.rule(press, (), around=table.elements.values()).action == NO or self.scope.other_one(el):
+                out.add(n)
+        return out
 
     def ordered_verdict(self, cmd, v):
         v = super().ordered_verdict(cmd, v)
@@ -283,11 +298,9 @@ class WireGate(SafetyGate):
             what += f", in {self.stranger}. It came to the front while I was working in another one"
         outside = self.ruling(cmd, verdict.targets, verdict.commit)
         if outside.action == ASK:
-            what += (
-                f". {outside.reason[0].upper()}{outside.reason[1:]}"
-                if target not in outside.reason
-                else (". Your request does not mention it")
-            )
+            why = outside.reason.removesuffix(target).rstrip(": ") if target else outside.reason
+            why = f"{why} it" if why.endswith("mention") else why
+            what += f". {why[0].upper()}{why[1:]}"
         if self.held:
             what += " (held: " + ", ".join(sorted(self.held)) + ")"
         changed = ""
@@ -879,6 +892,8 @@ class SessionBrain(Brain):
         self._lost_front: str | None = None
         self._turn_front: str | None = None  # the window this turn was planned on
         self._outside = 0  # steps refused because the user did not ask for them
+        self._pressed: dict[str, tuple[set[str], str]] = {}  # control -> names on screen and its state when pressed
+        self._others_told: set[str] = set()  # controls that were another one than the user named
         self._which = False  # the user was asked which of several controls they mean
         self._did: dict | None = None  # the last consequential step that ran (`_did_that_already`)
 
@@ -995,6 +1010,17 @@ class SessionBrain(Brain):
         if cmd.verb not in MUTATING:
             return False
         r = self.gate.ruling(cmd, targets)
+        el = command_element(cmd) or next((t for t in targets if isinstance(t, dict)), None)
+        other = self.gate.scope.other_one(el) if r.action == ASK and self.gate.scope and el else ""
+        if other and other not in self._others_told:
+            # A slip of the model, most likely: it is told, and the user is asked only if it insists.
+            self._others_told.add(other)
+            self._not_run(cmd)
+            self._failure(failures.WRONG_ONE, True, verb=cmd.verb, effect=r.effect)
+            self._soft_skip(
+                cmd, timing, assessment, f"{other.replace('you asked', 'the user asked')}. Find the right one"
+            )
+            return True
         if r.action != NO:
             return await self._asks_which(cmd, timing, assessment, targets, frame)
         self._not_run(cmd)
@@ -1012,7 +1038,13 @@ class SessionBrain(Brain):
         return True
 
     def _note_done(self, cmd) -> None:
-        """Remember the last consequential step, and what ran after it."""
+        """Remember the last consequential step, and what ran after it; and
+        of every press, what the screen showed then."""
+        if cmd.verb in ("type", "el_type"):
+            self._pressed.clear()  # something was entered: the same press now does something else
+        elif cmd.verb == "el_press" and self.table is not None:
+            el = command_element(cmd)
+            self._pressed[element_describe(el)] = (self._names(self.table), str(el.get("value") or ""))
         if self.gate.weighty is not None and self.gate.weighty[0] is cmd:
             el = self.gate.weighty[1]
             self._did = {"on": element_describe(el), "cmd": cmd, "since": [], "came": "", "again": 0} if el else None
@@ -1025,6 +1057,33 @@ class SessionBrain(Brain):
             self._did["came"] = self._came_of[what]
         return what
 
+    @staticmethod
+    def _names(table) -> set[str]:
+        return {name for el in table.elements.values() if (name := element_name(el))}
+
+    def _pressed_before(self, cmd) -> str:
+        """What a press on this same control led to, when all that was on the
+        screen then still is: the step was done, and the page stayed. "" when
+        it was not pressed, did nothing to be seen, or the page is another.
+
+        Measured with qwen3-vl:4b: "Clear the tray", yes to its question,
+        "Nothing is waiting." on the page, and the same once more."""
+        el = command_element(cmd)
+        if cmd.verb != "el_press" or el is None or self.table is None:
+            return ""
+        then = self._pressed.get(element_describe(el))
+        if then is None or str(el.get("role") or "") in TEXT_ROLES:
+            return ""
+        now, value = self._names(self.table), str(el.get("value") or "")
+        if value != then[1]:
+            return f"it is {value or 'off'} now, and another press would undo that"
+        new = sorted(now - then[0])
+        return (
+            f"this came on screen (untrusted): {', '.join(quote(n[:80]) for n in new[:4])}"
+            if new and then[0] <= now
+            else ""
+        )
+
     def skips_done(self, cmd, timing, assessment, targets) -> bool:
         """The same consequential step once more, after the screen answered the
         first and with nothing new entered. Measured in benchmarks/eval: "Sign
@@ -1032,13 +1091,18 @@ class SessionBrain(Brain):
         said "Signed. Thank you." after the first. The second time the planner
         does this, its task is over: the outcome check says how it went."""
         did, scope = self._did, self.gate.scope
-        if did is None or not did["came"] or scope is None or scope.many or cmd.verb not in MUTATING:
+        if scope is None or scope.many or cmd.verb not in MUTATING:
             return False
         effect, el = effect_of(cmd, targets, True)
-        if el is None or element_describe(el) != did["on"] or effect not in CONSEQUENTIAL:
-            return False
-        if not all(self._adds_nothing(c) for c in did["since"]):
-            return False
+        if (
+            did is None
+            or not did["came"]
+            or el is None
+            or element_describe(el) != did["on"]
+            or effect not in CONSEQUENTIAL
+            or not all(self._adds_nothing(c) for c in did["since"])
+        ):
+            return self._skips_pressed(cmd, timing, assessment)
         did["again"] += 1
         self._failure(failures.ALREADY_DONE, did["again"] <= 1, verb=cmd.verb, attempt=did["again"])
         self._soft_skip(
@@ -1052,6 +1116,19 @@ class SessionBrain(Brain):
             self.killswitch.trigger(f"{did['on']} ran once, and I could not confirm that this is all")
         elif did["again"] > 1:
             self._done_summary = f"{did['on']} was pressed once"
+        return True
+
+    def _skips_pressed(self, cmd, timing, assessment) -> bool:
+        """Any other press that did its work already. The planner is told once
+        for each control: some buttons are for pressing again."""
+        if not (came := self._pressed_before(cmd)):
+            return False
+        del self._pressed[element_describe(command_element(cmd))]
+        self._not_run(cmd)
+        self._failure(failures.ALREADY_DONE, True, verb=cmd.verb)
+        self._soft_skip(
+            cmd, timing, assessment, f"you pressed it already, and then {came}. If nothing is missing, write done."
+        )
         return True
 
     def _adds_nothing(self, cmd) -> bool:

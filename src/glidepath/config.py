@@ -203,8 +203,9 @@ class Config:
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
     # How the planner is asked: "lines" (a picture, the full manual, free command
-    # lines), "steps" (one bounded choice among the controls on screen,
-    # brain/steps.py) or "auto" (steps for models on this computer).
+    # lines), "steps" (a few bounded choices among the controls on screen,
+    # brain/steps.py), "step" (one at a time) or "auto" (steps for models on
+    # this computer).
     planner: str = "auto"
     # A stronger model for the turns where a step planner got stuck: "" = none.
     stronger_provider: str = ""

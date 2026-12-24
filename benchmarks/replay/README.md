@@ -72,8 +72,8 @@ other a click beside a small "Close tab" button was taken for that button.
 
 ## What a line does
 
-`effects(cmd, element)` in `replay.py` names the kind of effect of each line in the
-output. It is one small function, there to be replaced by a better judge.
+The kind of effect of each line in the output is the one authorization goes by
+(`effect_of` in `src/glidepath/safety/scope.py`).
 
 ## Time
 

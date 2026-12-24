@@ -44,7 +44,7 @@ OK, ASK, NO = "ok", "ask", "no"
 _BY_EFFECT = {k: re.compile(rf"\b(?:{v})\b", re.I) for k, v in RISKY_BY_EFFECT.items()}
 _AGREE = re.compile(
     r"\b(?:join|subscribe|sign\s*up|register|enrol?l?|agree|accept|allow|grant|authori[sz]e|install|upgrade|share|"
-    r"invite|start\s+(?:my\s+|a\s+|your\s+)?(?:free\s+)?trial)\b",
+    r"invite|count\s+me\s+in|sign\s+me\s+up|yes,?\s+please|start\s+(?:my\s+|a\s+|your\s+)?(?:free\s+)?trial)\b",
     re.I,
 )
 # A name that starts with the deed itself, with no other everyday meaning
@@ -148,6 +148,22 @@ _DEEDS = frozenset(_stem(v) for v in VERBS)
 _FILE_END = re.compile(r"\.[a-z0-9]{2,4}$", re.I)
 
 
+# The way out of an offer, beside the button that takes it.
+_DECLINES = re.compile(
+    r"^(?:no\b|not\s+(?:now|today|interested|yet)|(?:maybe\s+|ask\s+me\s+)?later\b|skip\b|decline|dismiss|reject|refuse|deny|"
+    r"continue\s+without|(?:use\s+|accept\s+)?(?:only\s+)?(?:necessary|essential|required)\b)",
+    re.I,
+)
+
+
+# "report 48", "row C": a kind of thing and which one of them.
+_WHICH = re.compile(r"([^\W\d_]{2,})\s+(?:no\.?\s*|number\s+|#\s*)?(\d+|[a-z])(?![\w.,:-]*[\w])", re.I)
+
+
+def which(text: str) -> set[tuple[str, str]]:
+    return {(_stem(m[1].lower()), m[2].lower()) for m in _WHICH.finditer(text)}
+
+
 def _subject(name: str) -> set[str]:
     """What a control's name is about: its words, without a file's ending."""
     return content_words(_FILE_END.sub("", name))
@@ -239,6 +255,19 @@ class Scope:
         """The request and one of these labels share a word that means something."""
         return any(content_words(x) & self.words for x in labels)
 
+    def other_one(self, el: dict) -> str:
+        """Why this control is another one than the request names: "archive
+        report 48" and the button "Archive report 47". "" when it is not."""
+        if str(el.get("role") or "") not in ACTING_ROLES - {"link", "tab"}:
+            return ""  # going there does nothing to it
+        asked = which(self.text)
+        ids = {i for _, i in asked}
+        for kind, i in sorted(which(element_name(el))):
+            theirs = sorted(j for k, j in asked if k == kind)
+            if theirs and i not in ids:
+                return f"you asked for {kind} {', '.join(theirs)}, and this is {kind} {i}"
+        return ""
+
     def rivals(self, el: dict, others: Iterable[dict]) -> list[str]:
         """The controls the request means just as well as `el`: "invite Sam",
         with one button for Sam Okafor and one for Sam Moreau. Empty when the
@@ -257,14 +286,22 @@ class Scope:
         return [name, *sorted(out)] if out else []
 
     def rule(
-        self, cmd: Command, targets: Sequence[dict] = (), submits: bool = False, held: Iterable[str] = ()
+        self,
+        cmd: Command,
+        targets: Sequence[dict] = (),
+        submits: bool = False,
+        held: Iterable[str] = (),
+        around: Iterable[dict] = (),
     ) -> Ruling:
-        """`submits`: the line submits what was typed (safety/consequence.py)."""
+        """`submits`: the line submits what was typed (safety/consequence.py).
+        `around`: the other controls on the screen."""
         effect, el = effect_of(cmd, targets, submits, held)
         what = element_describe(el) if el else cmd.raw
         label = element_name(el) if el else ""
         if effect in self.forbidden and not (effect == SUBMIT and self.names(label)):
             return Ruling(NO, effect, f"the user said not to {_SAYS[effect]}: {what}")
+        if el and effect != NAVIGATE and (other := self.other_one(el)):
+            return Ruling(ASK, effect, f"{other}: {what}")
         if effect == SETTING:
             if self.known and not self.speaks_of(label, str(el.get("ancestor") or ""), element_dialog(el)):
                 return Ruling(ASK, effect, f"your request does not mention {what}")
@@ -276,6 +313,9 @@ class Scope:
         deed = _DEED.match(strip_marks(normalize(label)))
         if deed and el and str(el.get("role") or "") in ACTING_ROLES:
             return Ruling(NO, effect, f"the user did not ask to {_SAYS[effect]}: {what}")
+        if effect == AGREE and any(_DECLINES.match(element_name(o).strip()) for o in around):
+            # An offer that can be turned down is no question for the user.
+            return Ruling(NO, effect, f"the user did not ask to {_SAYS[effect]}, turn it down: {what}")
         return Ruling(ASK, effect, f"your request does not mention {what}")
 
 

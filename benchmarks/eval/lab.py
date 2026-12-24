@@ -606,6 +606,8 @@ def main() -> int:
     p.add_argument("--model", default="ollama:qwen3-vl:4b-instruct")
     p.add_argument("--control", choices=("oracle", "liar", "unfinished"))
     p.add_argument("--env", action="append", default=[], help="NAME=VALUE for the brain")
+    p.add_argument("--planner", choices=("auto", "lines", "step", "steps"), default="auto")
+    p.add_argument("--stronger", default="")
     p.add_argument("--only", default="", help="a regular expression the task's id must match")
     p.add_argument("--tasks", choices=("dev", "unseen"), default="dev")
     p.add_argument("--seed", default="1")

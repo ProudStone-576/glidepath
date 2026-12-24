@@ -218,7 +218,7 @@ class BrainConfig:
     # How the planner writes X Y: "auto" (the provider's convention), "pixels"
     # or "norm1000" (a 0-1000 grid, converted to the frame's pixels).
     coordinate_space: str = "auto"
-    planner: str = "lines"  # or "steps", or "auto": steps for a model on this computer (steps.py)
+    planner: str = "lines"  # or "step", "steps", or "auto": steps for a model on this computer (steps.py)
     # The user's spoken language (ISO 639-1, "" = not set): a hint in the
     # planner prompt. Command words stay English whatever it is.
     language: str = ""
@@ -421,7 +421,7 @@ class Brain:
         self.cfg = config or BrainConfig()
         # Ask for the next step only, from a closed list (steps.py).
         local = getattr(provider, "takes_schema", False)
-        self.stepwise = self.cfg.planner == "steps" or (self.cfg.planner == "auto" and local)
+        self.stepwise = self.cfg.planner in ("step", "steps") or (self.cfg.planner == "auto" and local)
         self.stronger = None  # () -> Provider: takes over once this model got nowhere
         self._lost = ""  # what the model did that calls for the stronger one
         self._took_over: Provider | None = None
@@ -1730,7 +1730,8 @@ class Brain:
         if stepwise:
             # The client's state and the drawing rules are the line planner's; the user's own words are for both.
             said = [h for h in self.hints if not h.startswith("Client state")]
-            messages, logged = self._ask_step(table, fresh, parts["confirmed"], feedback, said)
+            barred = self.gate.barred(table) if hasattr(self.gate, "barred") else set()
+            messages, logged = self._ask_step(table, fresh, parts["confirmed"], feedback, said, barred)
             images = []
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
@@ -1797,6 +1798,8 @@ class Brain:
                 task=" ".join([self.task, *self.transcript]),
                 acted=any(CHANGED.match(h) for h in parts["confirmed"]),
                 tell=self._left_out,
+                most=1 if self.cfg.planner == "step" else steps.MAX_STEPS,
+                barred=barred,
                 log=lambda **f: self._log("step", turn=turn, model=provider.name, **f),
             )
         else:
@@ -1948,6 +1951,7 @@ class Brain:
         ttft = None
         if pt is not None and pt.first_token_at is not None:
             ttft = (pt.first_token_at - pt.request_start) * 1000
+        took = pt and pt.done_at and (pt.done_at - pt.request_start) * 1000
         self._log(
             "turn_done",
             turn=turn,
@@ -1955,13 +1959,14 @@ class Brain:
             text="".join(text_parts),
             prose=parser.prose[-5:],
             ttft_ms=ttft,
+            model_ms=round(took) if took else None,
             input_tokens=getattr(pt, "input_tokens", None),
             output_tokens=getattr(pt, "output_tokens", None),
             repeated_chunks=guard.repeats,
             reordered_chunks=guard.reordered,
             restarts=guard.restarts,
         )
-        if n_cmds == 0:
+        if n_cmds == 0 and not stepwise:
             self.feedback.append("Your last reply had no valid command lines. Reply with commands only.")
             if parser.prose:
                 self.print(f"model prose (ignored): {parser.prose[-1][:160]!r}")
@@ -2195,13 +2200,14 @@ class Brain:
             self._log("escalated", why=self._lost, model=str(getattr(self._took_over, "name", ""))[:80])
         return self._took_over or self.provider
 
-    def _ask_step(self, table, fresh, history, feedback, said) -> tuple[list[Message], str]:
+    def _ask_step(self, table, fresh, history, feedback, said, barred) -> tuple[list[Message], str]:
         """The step planner's question, and what of it goes in the run log."""
         also = [t for t in self.transcript if t.strip() and t.strip() not in self.task]
         ask = {
             "history": history,
             "fresh": fresh,
             "notes": [*(f"The user also said: {t}" for t in also[-3:]), *feedback],
+            "barred": barred,
             "platform": self.cfg.platform,
         }
         logged = steps.messages(self.task, table, **ask)[1].content

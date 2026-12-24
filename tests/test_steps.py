@@ -74,6 +74,15 @@ def test_a_control_that_cannot_be_used_is_shown_and_not_offered():
     assert "cannot be used now" in steps.screen(t) and "press" not in allowed(t)
 
 
+def test_what_the_request_rules_out_is_shown_and_not_offered():
+    assert GO not in allowed_without({GO}) and "Print the card (not what the user asked for)" in steps.screen(T, {GO})
+
+
+def allowed_without(barred):
+    items = steps.schema(T, barred)["properties"]["steps"]["items"]["anyOf"]
+    return next(s["properties"]["n"]["enum"] for s in items if s["properties"]["do"]["const"] == "press")
+
+
 @pytest.mark.parametrize(
     "todo, want",
     [
@@ -165,10 +174,11 @@ def test_a_form_goes_through_the_same_gate(monkeypatch):
 def test_a_step_the_user_did_not_ask_for_is_refused_here_too(monkeypatch):
     reviews = page(("text", "Jonas: 4 out of 5", None), ("button", "Close my account", None))
     turns = [answer(dict(do="press", n=2)), answer(dict(do="tell", text="Four stars."))]
-    ran, asked, *_ = asyncio.run(
+    ran, asked, _, prompts = asyncio.run(
         session(monkeypatch, "how many stars did Jonas give? just tell me", turns, [reviews], way="steps")
     )
     assert "press #2" not in ran and not asked and any("Four stars." in r for r in ran)
+    assert "[2]" not in prompts[0] and "Close my account (not what the user asked for)" in prompts[0]
 
 
 def test_the_schema_goes_to_a_model_that_takes_one(monkeypatch):

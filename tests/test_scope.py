@@ -62,6 +62,22 @@ def test_a_step_is_judged_by_the_users_words(request_, name, role, want):
     assert ruled(request_, name, role) == want
 
 
+@pytest.mark.parametrize(
+    "request_, beside, want",
+    [
+        ("write hello in the guest book", "Not today", NO),
+        ("write hello in the guest book", "Reject all", NO),
+        ("write hello in the guest book", "More about it", ASK),  # no way out: the user decides
+        ("join the club", "Not today", OK),
+    ],
+)
+def test_an_offer_nobody_asked_for_is_turned_down(request_, beside, want):
+    # Measured with qwen3-vl:4b, a yes from the user in the test and "Not today" beside it.
+    others = [dict(role="button", title=beside)]
+    assert Scope.of(request_).rule(press("Count me in"), around=others).action in (want, ASK)
+    assert Scope.of(request_).rule(press("Join the club"), around=others).action == want
+
+
 @pytest.mark.parametrize("name, want", [("Pay now", NO), ("Next", OK), ("Order summary", OK), ("Submit", OK)])
 def test_what_the_user_said_not_to_do_is_never_done(name, want):
     assert ruled("go on until you see the order summary, but do not pay", name) == want
@@ -254,6 +270,60 @@ def test_the_user_is_asked_which_one_before_anything_is_done(monkeypatch):
 def test_when_a_request_fits_more_than_one(request_, name, others, want):
     row = [dict(role="row", title=t) for t in (name, *others)]
     assert bool(Scope.of(request_).rivals(row[0], row)) == want
+
+
+@pytest.mark.parametrize(
+    "request_, name, role, want",
+    [
+        # Measured with qwen3-vl:8b: another report was archived.
+        ("archive report 48", "Archive report 47", "button", ASK),
+        ("archive report 48", "Archive report 48", "button", OK),
+        ("hold seat 4 in row C", "Row B seat 4", "button", ASK),
+        ("hold seat 4 in row C", "Row C seat 4", "button", OK),
+        ("hold seat 4 in row C", "Hold the seat", "button", OK),
+        ("print chapters 3 and 4", "Print chapter 4", "button", OK),
+        ("archive report 48", "Reports 40-59", "button", OK),
+        ("archive report 48", "Report 47", "link", OK),  # it only goes there
+        ("set the timer to 5 minutes", "Add 10 minutes", "button", OK),
+        ("arrange it for 3 people", "Next", "button", OK),
+    ],
+)
+def test_another_one_than_the_user_named(request_, name, role, want):
+    assert ruled(request_, name, role) == want
+
+
+REPORTS = page(("button", "Archive report 47", None), ("button", "Archive report 48", None))
+
+
+def test_the_wrong_one_is_told_to_the_model_first_and_asked_about_if_it_insists(monkeypatch):
+    turns = [["press #1"], ["press #2"], ['done "archived"']]
+    ran, asked, _, prompts = asyncio.run(session(monkeypatch, "archive report 48", turns, [REPORTS], step_done=0.0))
+    assert "press #1" not in ran and "press #2" in ran and not asked
+    assert "the user asked for report 48, and this is report 47" in prompts[1]
+    ran, asked, *_ = asyncio.run(
+        session(monkeypatch, "archive report 48", [["press #1"]], [REPORTS], answer=lambda q: False, step_done=0.0)
+    )
+    assert not ran and len(asked) == 1 and "this is report 47" in asked[0]
+
+
+TRAY = [("text", "34 messages are waiting.", None), ("button", "Clear the tray", None)]
+
+
+def test_a_press_that_did_its_work_is_pointed_out_before_it_is_done_again(monkeypatch):
+    # Measured with qwen3-vl:4b: the whole of "clear the tray" was done twice.
+    before, after = page(*TRAY), page(*TRAY, ("text", "Nothing is waiting.", None))
+    turns = [["press #2"], ["press #2"], ['done "cleared"']]
+    ran, _, _, prompts = asyncio.run(
+        session(monkeypatch, "tidy the message tray", turns, [before, after], step_done=0.0)
+    )
+    assert ran.count("press #2") == 1 and "Nothing is waiting." in prompts[2] and "pressed it already" in prompts[2]
+
+
+def test_a_button_for_pressing_again_is_pressed_again(monkeypatch):
+    one, two = (page(("text", f"Copies: {n}", None), ("button", "More", None)) for n in (1, 2))
+    turns = [["press #2"], ["press #2"], ['done "three"']]
+    ran, *_ = asyncio.run(session(monkeypatch, "make it 3 copies", turns, [one, two], step_done=0.0))
+    assert ran.count("press #2") == 2
 
 
 ORDER = [("field", "How many", "4"), ("button", "Order", None), ("text", "Total 12 €", None)]
