@@ -1177,8 +1177,12 @@ class SessionBrain(Brain):
         texts = texts + self._browser_facts
         # Only the app the last open brought up: a link that landed in another
         # browser leaves the one opened before behind it (measured: Firefox).
-        opened = getattr(self.executor, "opened_ready", [])[-1:]
-        return texts + [outcomes.normalize(a) for a in opened]
+        opened = [outcomes.normalize(a) for a in getattr(self.executor, "opened_ready", [])[-1:]]
+        # A program's name runs words together: "msedge", opened as "Microsoft
+        # Edge", shows as "edge" too. "notepad" never shows as "note".
+        for asked, _ in getattr(self.executor, "opened_by", [])[-1:]:
+            opened += [w for w in outcomes.words(outcomes.normalize(asked)) if len(w) > 2 and w in opened[-1]]
+        return texts + opened
 
     def _screen_now(self) -> list[str] | None:
         frame = self.ring.newest()

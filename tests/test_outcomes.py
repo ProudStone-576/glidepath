@@ -101,6 +101,31 @@ def test_an_open_rename_box_is_not_the_renamed_file():
     assert o.judge(screen_texts(renamed, typed=["ember"])).kind == "verified"
 
 
+@pytest.mark.parametrize(
+    "text, shown, kind",
+    [
+        # Measured in benchmarks/eval, both ended the task as done:
+        ("note", "Notepad", "inconclusive"),
+        ("read", "Mark all 34 messages as read?", "inconclusive"),
+        ("read", "127.0.0.1 says: mark all as read? This cannot be undone.", "inconclusive"),
+        ("saved", "Unsaved changes", "inconclusive"),
+        ("100", "Total 1000", "inconclusive"),
+        ("read", "All 34 messages are read.", "verified"),
+        ("note", "2 notes", "verified"),
+        ("delete it?", "Delete it?", "verified"),  # the question itself was expected
+        ("youtube.com/watch", "https://www.youtube.com/watch?v=abc", "verified"),
+        ("search_query=cats", "youtube.com/results?search_query=cats", "verified"),
+        ("保存", "保存しました", "verified"),  # no spaces between words
+        ("sent", "Drafts", "failed"),
+    ],
+)
+def test_part_of_a_word_or_a_question_is_no_evidence(text, shown, kind):
+    o = Outcomes([Subgoal("do it", [Check(text)])])
+    o.baseline(screen_texts(HOME))
+    o.progress(screen_texts(table(dict(role="text", title=shown))), 1)
+    assert o.judge(screen_texts(table(dict(role="text", title=shown)))).kind == kind
+
+
 def test_a_subgoal_without_a_check_leaves_the_task_open():
     o = Outcomes([Subgoal("play the first video", [Check("youtube.com/watch")]), Subgoal("share it", [])])
     o.baseline(screen_texts(HOME))
@@ -533,6 +558,7 @@ def test_an_app_the_task_opened_and_saw_ready_counts_as_shown():
     brain = SimpleNamespace(executor=SimpleNamespace(opened_ready=[]), _browser_facts=[])
     assert o.judge(SessionBrain._with_opened(brain, screen_texts(RESULTS))).kind == "inconclusive"
     brain.executor.opened_ready.append("msedge")
+    brain.executor.opened_by = [("Microsoft Edge", "msedge")]
     assert o.judge(SessionBrain._with_opened(brain, screen_texts(RESULTS))).kind == "verified"
 
 

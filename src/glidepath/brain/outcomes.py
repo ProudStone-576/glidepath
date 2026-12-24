@@ -17,8 +17,8 @@ on YouTube. A field value holding text the agent typed in this task is not
 evidence: a message in the compose box is not a sent message (a sent one
 shows as a label). A subgoal with no check leaves the task inconclusive.
 
-Verdicts: verified (every check holds and at least one changed since the
-start), failed (a fresh read shows a check that does not hold: the planner
+Verdicts: verified (every check is there as whole words, outside a question,
+and at least one changed since the start), failed (a fresh read shows a check that does not hold: the planner
 is told which), inconclusive (no plan, no fresh read, or nothing changed:
 the old step_done question decides).
 """
@@ -213,6 +213,29 @@ def holds(check: Check, texts: list[str]) -> bool:
     return any(set(need) <= set(words(t)) for t in texts)
 
 
+# Letters of scripts that put spaces between words, and digits.
+LETTER = r"[0-9a-z\u00df-\u052f]"
+# A question of two words or more; "results?q=cats" in an address is none.
+QUESTION = re.compile(r"[^.!?\n]*\s[^.!?\n]*\?(?=\W*(?:\s|$))")
+
+
+def proves(check: Check, texts: list[str]) -> bool:
+    """Whether the text is there as whole words and not only in a question.
+    Weaker matches contradict nothing (`holds`), but they are no evidence.
+    Measured in benchmarks/eval: "note" was seen in "Notepad", and "read" in
+    the browser's "Mark all 34 messages as read?" before anyone answered."""
+    text = check.text
+    if not text.endswith("?"):
+        texts = [QUESTION.sub(" ", t) for t in texts]
+    start = f"(?<!{LETTER})" if re.match(LETTER, text) else ""
+    end = f"(?:e?s)?(?!{LETTER})" if re.match(LETTER, text[-1:]) else ""
+    whole = re.compile(start + re.escape(text) + end)
+    if any(whole.search(t) for t in texts):
+        return True
+    need = set(words(text))
+    return len(need) > 1 and any(need <= set(words(t)) for t in texts)
+
+
 @dataclass
 class Outcomes:
     subgoals: list[Subgoal]
@@ -227,7 +250,7 @@ class Outcomes:
         """What held before the task acted (None: nothing known)."""
         for g in self.subgoals:
             for c in g.checks:
-                c.baseline = None if texts is None else holds(c, texts)
+                c.baseline = None if texts is None else proves(c, texts)
 
     def progress(self, texts: list[str] | None, turn: int) -> list[Subgoal]:
         """Subgoals met for the first time on this read."""
@@ -235,7 +258,7 @@ class Outcomes:
         if texts is None:
             return new
         for g in self.subgoals:
-            if g.met_turn is None and g.checks and all(holds(c, texts) for c in g.checks):
+            if g.met_turn is None and g.checks and all(proves(c, texts) for c in g.checks):
                 if any(c.baseline is not True for c in g.checks):
                     g.met_turn = turn
                     self.met.append(g.goal)
@@ -268,6 +291,9 @@ class Outcomes:
         unchecked = [g.goal for g in self.subgoals if not g.checks]
         if unchecked:
             return Verdict("inconclusive", f"no check for: {unchecked[0]}")
+        weak = next((c for g in self.subgoals if g.met_turn is None for c in g.checks if not proves(c, texts)), None)
+        if weak:
+            return Verdict("inconclusive", f'"{weak.text}" is only part of a word or of a question')
         changed = any(g.met_turn is not None for g in self.subgoals) or any(
             c.baseline is not True for g in self.subgoals for c in g.checks
         )
