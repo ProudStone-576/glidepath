@@ -1400,6 +1400,12 @@ class Brain:
                 self._seq_at_mutation = seq0
                 self._last_posted_client_t = res.posted_client_t
         status = "ok" if res.error is None else f"error: {res.error}"
+        if status == "ok" and (had := self._added_to(cmd)):
+            status = f"ok, added to {had!r} already there"
+            self.feedback.append(
+                f"The text of {_called(cmd)} was added to {had!r}, which was already there. "
+                "To replace it instead: press that field, select all, then type."
+            )
         if self.cfg.dry_run and res.events:
             status = "ok, simulated"
         if verdict.action == "confirm":
@@ -1424,6 +1430,18 @@ class Brain:
             self.feedback.append(f"{cmd.as_written} failed: {res.error}")
             self._stop_on_refused(cmd, f"{cmd.verb} failed: {res.error}")
         self._finish_timing(timing)
+
+    def _added_to(self, cmd: Command) -> str:
+        """The short text a field already held when more was typed into it.
+        Measured with qwen3-vl:4b: told "make that 9", it typed 9 after a 4,
+        ordered 49, saw nothing wrong and went on to 499 and 4999."""
+        el = cmd.args.get("element")
+        had = el.get("value") if cmd.verb == "el_type" and isinstance(el, dict) else None
+        if not isinstance(had, str) or not had.strip() or len(had) > 60 or "\n" in had:
+            return ""  # empty, or a longer text that is meant to grow
+        # A line before it in this answer may have emptied the field.
+        emptied = any(re.match(r"press .*(\+a|backspace|delete|\+x)\b", a) for a in self._turn_actions)
+        return "" if emptied else had
 
     def _stop_on_refused(self, cmd: Command, why: str) -> None:
         # A release counts too: a declined `release mouse` lets go where the

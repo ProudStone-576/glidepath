@@ -422,6 +422,17 @@ def test_one_answer_does_not_submit_the_same_thing_over_and_over(monkeypatch):
     assert f"already pressed {SAME_SUBMITS} times in this answer" in prompts[1]
 
 
+def test_text_added_to_what_a_field_held_is_named_to_the_planner(monkeypatch):
+    # Measured with qwen3-vl:4b: "make that 9" typed after a 4 ordered 49, then 499, then 4999.
+    import asyncio
+
+    turns = [['type #1 "cats"'], ["press #1", "press ctrl+a", 'type #1 "dogs"'], ['done "typed"']]
+    _, _, prompts = asyncio.run(replay(monkeypatch, turns, every_line_changes=True, step_done=0.0))
+    assert "was added to 'https://www.youtube.com/', which was already there" in prompts[1]
+    assert "(ok, added to 'https://www.youtube.com/' already there)" in prompts[1]
+    assert '"dogs" (ok)' in prompts[2] and "was added to" not in prompts[2]
+
+
 def test_an_answer_that_only_repeats_itself_is_cut_off(monkeypatch):
     # Measured with qwen3-vl 2B and 4B: a minute or three of the same line.
     import asyncio
