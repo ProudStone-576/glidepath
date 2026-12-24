@@ -425,6 +425,7 @@ class Brain:
         self.timings: list[ActionTiming] = []
         self.extra_images: list[Frame] = []
         self.interrupted = asyncio.Event()
+        self._users_doing = False  # the user did it, not a refused line or a change on screen
         # A terminal confirmation is open, and when the last one opened and
         # closed (time.monotonic): see ANSWER_KEY and _answers_prompt.
         self._answering = False
@@ -521,6 +522,7 @@ class Brain:
                 self._target_pending = False
                 self._refocus_target = None
                 self._log("refocus", line="", result="pending_cleared", reason=reason)
+        self._users_doing |= reason.startswith("user")
         self.interrupted.set()
         self._log("interrupt", reason=reason)
 
@@ -2308,7 +2310,9 @@ class Brain:
                 while self.user_idle and self.user_idle() < 1.5 and not self.killswitch.stopped:
                     await asyncio.sleep(0.1)
                 self.interrupted.clear()
-                self.feedback.append("The user interrupted; re-check the screen before acting.")
+                if self._users_doing:
+                    self.feedback.append("The user interrupted; re-check the screen before acting.")
+                self._users_doing = False
             turn += 1
             early = None
             if (

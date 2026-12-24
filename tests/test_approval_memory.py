@@ -333,8 +333,12 @@ def test_a_focus_that_moved_within_its_own_window_asks_nothing(monkeypatch):
     asked = []
     turns = [[LINE], ["click 20 20", LINE], ['say "added"']]
     error = "context_changed: the focused element changed"
-    sent, _ = switched(monkeypatch, turns, back_after=2, error=error, asked=asked)
+    sent, prompts = switched(monkeypatch, turns, back_after=2, error=error, asked=asked)
     assert asked == [] and sent == [LINE, "click 20 20", LINE, 'say "added"']
+    # Measured with qwen3-vl:8b: it was told that another window had come up and
+    # that the user had interrupted. Neither had happened.
+    assert "the focus had moved to something else" in prompts[1]
+    assert "another window came" not in prompts[1] and "The user interrupted" not in prompts[1]
 
 
 def test_typing_goes_on_when_its_own_window_is_back(monkeypatch):

@@ -498,6 +498,10 @@ OTHER_WINDOW_HINT = (
     'If the task needs the window from before, bring it back with open "its name or title"; if a box is in the way, '
     "deal with it first."
 )
+OTHER_FOCUS_HINT = (
+    "the focus had moved to something else since your last step, so nothing was done. Look at the new screenshot: "
+    "press the control this is meant for first, or deal with the box that is in the way."
+)
 STRANGER = "it acts in a window that came to the front while it worked in another one"
 UNCHOSEN_HINT = (
     "the window in front is not one you brought there, and nobody asked you to write in it. Bring yours back with "
@@ -1042,7 +1046,8 @@ class SessionBrain(Brain):
                 self.killswitch.trigger(FAILED_STOP)
                 return
             if failure == failures.CONTEXT_CHANGED:
-                hint = CONTEXT_HINT if timing.extra.get("verdict") == "confirm" else OTHER_WINDOW_HINT
+                hint = OTHER_FOCUS_HINT if FOCUS_CHANGED in error else OTHER_WINDOW_HINT
+                hint = CONTEXT_HINT if timing.extra.get("verdict") == "confirm" else hint
                 self.feedback.append(f"{cmd.raw} did not run: {hint}")
             elif failure == failures.SCREEN_MOVED:
                 self.feedback.append(f"{cmd.raw} did not run: {MOVED_HINT}")

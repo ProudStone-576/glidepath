@@ -241,7 +241,13 @@ def note_append(w):
     return Plan(
         f"add a last line to this note that says {line}, then save it",
         lambda: wait_for(check),
-        walk(write("press ctrl+end", "press enter", f'type "{line}"', "press ctrl+s")),
+        # The field's own way where it is a plain field, as models write it; else by key.
+        walk(
+            lambda p, w: (
+                put("Text Editor", "\\n" + line)(p, w) or write("press ctrl+end", "press enter", f'type "{line}"')(p, w)
+            ),
+            write("press ctrl+s"),
+        ),
     )
 
 
