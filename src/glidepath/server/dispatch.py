@@ -41,7 +41,7 @@ from ..act.keys import KEY_CODES, normalize_key
 from ..safety.authority import Grants, binding, expectation
 from ..safety.consequence import digest
 from ..safety.gate import MODIFIER_KEYS, UNKNOWN_FOCUS, SafetyGate, _unside, Verdict
-from ..safety.scope import ASK, CONSEQUENTIAL, NO, OK, SETTING_ROLES, Ruling, Scope, effect_of
+from ..safety.scope import ASK, CONSEQUENTIAL, NO, OK, ACTING_ROLES, SETTING_ROLES, Ruling, Scope, effect_of
 from ..tasks.routines import Recording
 
 
@@ -1016,6 +1016,14 @@ class SessionBrain(Brain):
                 cmd, timing, assessment, f"{quote(label)} is what the field is called, not what to write in it"
             )
             return True
+        if self._run_together and self._presses_a_button(cmd):
+            why, self._run_together = self._run_together, ""  # told once; after that the user's yes decides
+            self._not_run(cmd)
+            self._failure(failures.RUN_TOGETHER, True, verb=cmd.verb)
+            self._soft_skip(
+                cmd, timing, assessment, f"{why}. Empty the field (press it, press ctrl+a) and write it again"
+            )
+            return True
         r = self.gate.ruling(cmd, targets)
         el = command_element(cmd) or next((t for t in targets if isinstance(t, dict)), None)
         other = self.gate.scope.other_one(el) if r.action != OK and self.gate.scope and el else ""
@@ -1044,6 +1052,13 @@ class SessionBrain(Brain):
         if self._outside > OUTSIDE_STEPS:
             self.killswitch.trigger(f"it kept going for something you did not ask for ({r.reason.split(': ', 1)[-1]})")
         return True
+
+    @staticmethod
+    def _presses_a_button(cmd) -> bool:
+        el = command_element(cmd)
+        if cmd.verb == "press":
+            return bool({"return", "enter"} & set(cmd.args.get("keys") or ()))
+        return cmd.verb in ("click", "el_press") and (el is None or str(el.get("role") or "") in ACTING_ROLES)
 
     def _label_as_text(self, cmd) -> str:
         """The name of a field where its content belongs. Measured with

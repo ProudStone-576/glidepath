@@ -238,12 +238,13 @@ def test_what_was_submitted_once_is_not_submitted_again(monkeypatch):
 def test_another_text_is_another_submission(monkeypatch):
     turns = [['type #1 "hello"', "press #2"], ['type #1 "goodbye"', "press #2"], ['done "signed twice"']]
     typed = page(("field", "Your line", "hello"), ("button", "Sign the book", None))
+    emptied = page(("field", "Your line", ""), ("button", "Sign the book", None), ("text", "Signed. Thank you.", None))
     ran, asked, *_ = asyncio.run(
         session(
             monkeypatch,
             "write hello in the guest book, then write goodbye",
             turns,
-            [GUEST, typed, SIGNED],
+            [GUEST, typed, emptied],
             step_done=0.0,
         )
     )
@@ -413,3 +414,14 @@ def test_a_setting_nobody_named_is_asked_about(monkeypatch):
         session(monkeypatch, "turn the floor heating off", turns, [switches], answer=lambda q: True)
     )
     assert len(asked) == 1 and "Night light" in asked[0] and "does not mention" in asked[0]
+
+
+def test_two_numbers_that_became_one_are_not_sent(monkeypatch):
+    # Measured with qwen3-vl:4b and :8b: told "make that 9", it reserved 49.
+    four, more = (page(("field", "How many", n), ("button", "Reserve", None)) for n in ("4", "49"))
+    turns = [['type #1 "9"', "press #2"], ["press #1", "press ctrl+a", 'type #1 "9"', "press #2"], ['done "reserved"']]
+    ran, asked, _, prompts = asyncio.run(
+        session(monkeypatch, "reserve 9 compasses", turns, [four, more, more, more, four], step_done=0.0)
+    )
+    assert ran.count("press #2") == 1 and ran.index("press #2") > ran.index("press ctrl+a")
+    assert "so it now says '49'" in prompts[1]

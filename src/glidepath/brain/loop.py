@@ -74,6 +74,7 @@ SAME_SUBMITS = 3
 # Failures of the one deciding, not of the computer or the user: a stronger model may do better.
 ESCALATES = {failures.REASONING, failures.PERCEPTION, failures.TIMEOUT, failures.VERIFICATION, failures.REFUSED}
 # In the history: a step that changed something, not one that only went somewhere.
+EMPTIES = re.compile(r"press .*(\+a|backspace|delete|\+x)\b")
 CHANGED = re.compile(r"type |press #?\d* ?\(ok\) on (button|checkbox|radio|switch|combobox|row|menuitem)")
 SAME_AGAIN = "You wrote exactly the same actions as last turn"
 NOT_READY_S = 2.0  # how long a press that did nothing twice waits for the page to finish loading
@@ -432,6 +433,7 @@ class Brain:
         self.user_idle = user_idle
         self.confirmed: list[str] = []
         self._acted_on: dict[int, str] = {}  # entry of `confirmed` -> the control its number stood for
+        self._run_together = ""  # a field where two texts became one word: 49 for "make that 9"
         self._looked_at: set[str] = set()  # what was on the screen while looking for something further down
         self._only_looked = False  # this turn only looked further down, and no model was asked
         self._more_below = False  # the last look down still brought something new
@@ -1464,7 +1466,11 @@ class Brain:
                     self._ran.add(what)
                 self._last_posted_client_t = res.posted_client_t
         status = "ok" if res.error is None else f"error: {res.error}"
+        if status == "ok" and EMPTIES.match(cmd.raw):
+            self._run_together = ""
         if status == "ok" and (had := self._added_to(cmd)):
+            if had[-1].isalnum() and str(cmd.args["text"])[:1].isalnum():
+                self._run_together = f"{_called(cmd)} was added to {had!r}, so it now says {had + cmd.args['text']!r}"
             status = f"ok, added to {had!r} already there"
             self.feedback.append(
                 f"The text of {_called(cmd)} was added to {had!r}, which was already there. "
@@ -1505,7 +1511,7 @@ class Brain:
         if not isinstance(had, str) or not had.strip() or len(had) > 60 or "\n" in had:
             return ""  # empty, or a longer text that is meant to grow
         # A line before it in this answer may have emptied the field.
-        emptied = any(re.match(r"press .*(\+a|backspace|delete|\+x)\b", a) for a in self._turn_actions)
+        emptied = any(EMPTIES.match(a) for a in self._turn_actions)
         return "" if emptied else had
 
     def _stop_on_refused(self, cmd: Command, why: str) -> None:

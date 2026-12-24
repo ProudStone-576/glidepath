@@ -29,6 +29,7 @@ REJECTED_TURN = "rejected_turn"  # every line of a turn was rejected
 NO_PROGRESS = "no_progress"  # turns acted without meeting a subgoal
 OUTSIDE_REQUEST = "outside_request"  # a step the user did not ask for (safety/scope.py)
 LABEL_AS_TEXT = "label_as_text"  # wrote "Branch Name" in the field Branch Name
+RUN_TOGETHER = "run_together"  # wrote 9 after the 4 that stood there, and went on with 49
 WRONG_ONE = "wrong_one"  # report 47, and the user asked for report 48
 NO_STEP = "no_step"  # an answer without a step that could run (brain/steps.py)
 WHICH_ONE = "which_one"  # the request fits several controls equally well: the user is asked
@@ -62,6 +63,7 @@ CAUSES = {
     WHICH_ONE: REFUSED,
     NO_STEP: REASONING,
     WRONG_ONE: REASONING,
+    RUN_TOGETHER: REASONING,
     LABEL_AS_TEXT: REASONING,
     NO_TEXT_FIELD: PERCEPTION,
     SAFETY_DENIED: REFUSED,
