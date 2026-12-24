@@ -10,6 +10,7 @@ from test_scope import page, session
 from glidepath.brain import steps
 from glidepath.elements import parse_table
 from glidepath.providers.fake import FakeProvider
+from glidepath.safety.scope import MEANWHILE
 
 EDGE = [
     dict(role="button", title="Close tab", x=270, y=18, w=24, h=24),
@@ -298,3 +299,15 @@ def test_a_question_or_an_answer_is_given_at_once(monkeypatch):
         screen = page(("button", "Print", None))
         ran, *_ = asyncio.run(session(monkeypatch, request, [answer(todo)], [screen], way="steps"))
         assert not any(line.startswith("scroll") for line in ran) and ran[0].startswith("say")
+
+
+def test_a_change_of_mind_is_shown_as_one():
+    asked = steps.messages(f"reserve 3 teapots{MEANWHILE}make that 9", T)[1].content
+    assert asked.startswith("The user's request: reserve 3 teapots\nMeanwhile the user changed it: make that 9\n")
+
+
+def test_the_screens_own_colon_is_not_written():
+    todo = [dict(do="write", n=HOLDER, text=": 3"), dict(do="pick", n=LANGUAGE, text=": Finnish")]
+    out, _ = steps.lines({"steps": todo}, T, 1024, 768, task="reserve 3")
+    assert out[0] == 'type #5 "3"' and 'type "Finnish"' in out
+    assert steps.lines({"steps": todo[:1]}, T, 1024, 768, task="write : 3")[0] == ['type #5 ": 3"']

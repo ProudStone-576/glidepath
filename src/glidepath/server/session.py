@@ -36,6 +36,7 @@ from ..safety.acting import AgentActing, LockUnavailable
 from ..safety import egress
 from ..safety.consequence import PendingContent
 from ..safety.gate import TypedLine
+from ..safety.scope import MEANWHILE
 from ..tasks import TaskStore, demonstrations
 from ..tasks.routines import Recording
 from ..elements import ElementStore
@@ -253,7 +254,7 @@ def changed_request(said, text: str) -> str:
     if not said:
         return text
     earlier = "; then: ".join(" ".join(q.split()) for q, _ in said)
-    return f"{earlier}; then, while that was being done: {' '.join(text.split())}"
+    return f"{earlier}{MEANWHILE}{' '.join(text.split())}"
 
 
 def changed_hint(said) -> str:

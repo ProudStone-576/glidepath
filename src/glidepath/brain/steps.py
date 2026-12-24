@@ -22,6 +22,7 @@ from ..commands import quote
 from ..elements import element_name, element_role
 from ..platforms import PLATFORM_NAMES, resolve_platform
 from ..providers.base import Message
+from ..safety.scope import MEANWHILE
 
 MAX_STEPS = 6  # in one answer: a form's fields, not a plan
 MAX_LISTED = 90
@@ -150,7 +151,11 @@ def messages(
     os = resolve_platform(platform)
     system = SYSTEM.format(os=PLATFORM_NAMES[os], modifier="cmd" if os == "macos" else "ctrl")
     did = [f"{i}. {re.sub(r' #[0-9]+', '', h)}" for i, h in enumerate(history, 1)]
-    parts = [f"The user's request: {task}", "Done so far:\n" + ("\n".join(did) or "nothing")]
+    first, _, then = task.rpartition(MEANWHILE)
+    said = (
+        f"{first}\nMeanwhile the user changed it: {then}\nWhere the two differ, the change counts." if first else task
+    )
+    parts = [f"The user's request: {said}", "Done so far:\n" + ("\n".join(did) or "nothing")]
     if fresh:
         parts.append("New on the screen since: " + ", ".join(re.sub(r"^#\d+ ", "", f) for f in fresh))
     if notes:
@@ -217,6 +222,8 @@ def lines(
         if do in ("write", "pick", "press") and e is None:
             left.append(f"There is no control {n} on the screen.")
             continue
+        if do in ("write", "pick") and text.lstrip().startswith(":") and ":" not in task:
+            text = text.lstrip(" :")  # copied from "How many: empty"
         if do == "write" and text:
             has = str(e.get("value") or "")
             if has.strip() == text.strip():

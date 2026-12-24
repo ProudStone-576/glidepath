@@ -893,6 +893,7 @@ class SessionBrain(Brain):
         self._turn_front: str | None = None  # the window this turn was planned on
         self._outside = 0  # steps refused because the user did not ask for them
         self._pressed: dict[str, tuple[set[str], str]] = {}  # control -> names on screen and its state when pressed
+        self._old_number_told = False
         self._others_told: set[str] = set()  # controls that were another one than the user named
         self._which = False  # the user was asked which of several controls they mean
         self._did: dict | None = None  # the last consequential step that ran (`_did_that_already`)
@@ -1024,6 +1025,12 @@ class SessionBrain(Brain):
                 cmd, timing, assessment, f"{why}. Empty the field (press it, press ctrl+a) and write it again"
             )
             return True
+        if not self._old_number_told and self._presses_a_button(cmd) and (why := self._old_number()):
+            self._old_number_told = True
+            self._not_run(cmd)
+            self._failure(failures.OLD_VALUE, True, verb=cmd.verb)
+            self._soft_skip(cmd, timing, assessment, f"{why}. Write the new one there first")
+            return True
         r = self.gate.ruling(cmd, targets)
         el = command_element(cmd) or next((t for t in targets if isinstance(t, dict)), None)
         other = self.gate.scope.other_one(el) if r.action != OK and self.gate.scope and el else ""
@@ -1059,6 +1066,17 @@ class SessionBrain(Brain):
         if cmd.verb == "press":
             return bool({"return", "enter"} & set(cmd.args.get("keys") or ()))
         return cmd.verb in ("click", "el_press") and (el is None or str(el.get("role") or "") in ACTING_ROLES)
+
+    def _old_number(self) -> str:
+        """Measured with qwen3-vl:4b and :8b: told "make that 9" while it
+        filled in a form, it went on and sent the 3."""
+        newest = self.elements.latest if self.elements is not None else None
+        if self.gate.scope is None or newest is None:
+            return ""
+        fields = [e for e in newest.elements.values() if str(e.get("role") or "") in TEXT_ROLES]
+        # Written just now, and the last read of the screen may be from before.
+        typed = [{"value": re.sub(r"#\d+", "", c)} for c in self.confirmed if c.startswith("type ")]
+        return self.gate.scope.outdated(fields + typed)
 
     def _label_as_text(self, cmd) -> str:
         """The name of a field where its content belongs. Measured with

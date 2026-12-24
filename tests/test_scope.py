@@ -10,7 +10,7 @@ from test_server import send
 from glidepath.commands import Command, parse_line
 from glidepath.providers.fake import FakeProvider
 from glidepath.safety import scope as sc
-from glidepath.safety.scope import ASK, NO, OK, Scope
+from glidepath.safety.scope import ASK, MEANWHILE, NO, OK, Scope
 
 
 def press(name, role="button", **more):
@@ -425,3 +425,36 @@ def test_two_numbers_that_became_one_are_not_sent(monkeypatch):
     )
     assert ran.count("press #2") == 1 and ran.index("press #2") > ran.index("press ctrl+a")
     assert "so it now says '49'" in prompts[1]
+
+
+@pytest.mark.parametrize(
+    "change, value, stale",
+    [
+        ("make that 9", "3", True),
+        ("make that 9", ": 3", True),
+        ("make that 9", "9", False),
+        ("make that 9", "13", False),
+        ("no, call it Beta", "3", False),
+        ("3 is right", "3", False),
+    ],
+)
+def test_a_number_the_user_changed_since(change, value, stale):
+    s = Scope.of(f"reserve 3 teapots for Jonas{MEANWHILE}{change}")
+    assert bool(s.outdated([dict(title="How many", value=value), dict(title="For", value="Jonas")])) is stale
+
+
+def test_the_old_number_is_not_sent_after_a_change(monkeypatch):
+    # Measured with qwen3-vl:4b: "make that 9" came while it filled the form in, and it sent the 3.
+    three, nine = (page(("field", "How many", n), ("button", "Reserve", None)) for n in ("3", "9"))
+    turns = [["press #2"], ["press #1", "press ctrl+a", 'type #1 "9"', "press #2"], ['done "reserved"']]
+    ran, _, _, prompts = asyncio.run(
+        session(
+            monkeypatch,
+            f"reserve 3 teapots{MEANWHILE}make that 9",
+            turns,
+            [three, three, three, nine],
+            step_done=0.0,
+        )
+    )
+    assert ran == ["press #1", "press ctrl+a", 'type #1 "9"', "press #2", *ran[4:]]
+    assert "'How many' still has the old number" in prompts[1]

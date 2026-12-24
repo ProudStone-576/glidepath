@@ -164,6 +164,7 @@ _DECLINES = re.compile(
 )
 
 
+MEANWHILE = "; then, while that was being done: "  # between a request and what the user said during it
 LIST_SHOWN = 3  # this many of a kind on the screen are a list
 # "report 48", "row C": a kind of thing and which one of them.
 _WHICH = re.compile(r"([^\W\d_]{2,})\s+(?:no\.?\s*|number\s+|#\s*)?(\d+|[a-z])(?![\w.,:-]*[\w])", re.I)
@@ -287,6 +288,22 @@ class Scope:
             if len(shown.get(kind, ())) >= LIST_SHOWN and i not in shown[kind]:
                 return f"{kind} {i}"
         return ""
+
+    def outdated(self, fields: Iterable[dict]) -> str:
+        """A field that still holds the number the user has changed since:
+        "reserve 3", and then "make that 9". "" when none does."""
+        first, _, then = self.text.rpartition(MEANWHILE)
+        new = set(re.findall(r"\d+", then))
+        old = set(re.findall(r"\d+", first)) - new
+        said = [(element_name(e), str(e.get("value") or "")) for e in fields]
+        if not old or not new or any(new & set(re.findall(r"\d+", v)) for _, v in said):
+            return ""
+        name = next((n for n, v in said if v.strip(" :") in old), "")
+        return (
+            f"the user changed it to {', '.join(sorted(new))} meanwhile, and {name!r} still has the old number"
+            if name
+            else ""
+        )
 
     def surely_other(self, el: dict) -> bool:
         """The request names this very control but for which one: "archive
