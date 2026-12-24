@@ -2262,10 +2262,12 @@ class Brain:
         with self.acting():
             try:
                 return await self._run(task)
-            except BaseException:
+            except BaseException as exc:
                 for w in self._watchers:
                     w.cancel()
                 self._watchers = []
+                if isinstance(exc, asyncio.CancelledError):  # the user stopped it, or said something else
+                    self._log("run_done", status="stopped", summary="cancelled", commands=len(self.timings), error=None)
                 await self._let_go_bounded("run ended with an error or a cancel")
                 released = self.executor.release_all()
                 if released:

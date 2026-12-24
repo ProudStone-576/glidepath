@@ -477,6 +477,24 @@ def test_scrolling_that_changes_nothing_is_stuck():
     assert result.status == "stuck" and result.turns == 3
 
 
+def test_a_run_that_is_cut_off_says_how_it_ended():
+    # Measured in benchmarks/eval: the user's key fell between two steps, and
+    # the log of that task just stopped.
+    brain, *_ = make(["wait 5000\n"], dry_run=False)
+    rows = []
+    brain._log = lambda kind, **k: rows.append((kind, k.get("status")))
+
+    async def go():
+        task = asyncio.create_task(brain.run("fill in the form"))
+        await asyncio.sleep(0.2)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        assert task.cancelled()
+
+    asyncio.run(go())
+    assert [r for r in rows if r[0] == "run_done"] == [("run_done", "stopped")]
+
+
 @pytest.mark.parametrize(
     "script, answered",
     [
