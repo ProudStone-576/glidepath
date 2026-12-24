@@ -333,6 +333,8 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
         AxAction::Press => return Err("bad_command: element has no press action".into()),
         AxAction::Insert(text) if p.value => {
             let current = current.ok_or("bad_command: could not read the current field value")?;
+            // A classic edit box shows no line break for a bare LF.
+            let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
             UiaAct::SetValue(format!("{current}{text}"))
         }
         AxAction::Insert(_) => return Err("bad_command: element takes no text".into()),
@@ -525,6 +527,9 @@ mod tests {
         let insert = AxAction::Insert("lo".into());
         let set = plan_act(field, &insert, Some("hel"), false).unwrap();
         assert_eq!((set.via(), set), ("ax-value", UiaAct::SetValue("hello".into())));
+        let two = AxAction::Insert("lo\nyou\r\nthere".into());
+        let set = plan_act(field, &two, Some("hel"), false).unwrap();
+        assert_eq!(set, UiaAct::SetValue("hello\r\nyou\r\nthere".into()));
         let empty = plan_act(field, &insert, Some(""), false).unwrap();
         assert_eq!(empty, UiaAct::SetValue("lo".into()));
         assert!(plan_act(field, &insert, None, false).is_err());
