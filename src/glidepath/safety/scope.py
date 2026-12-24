@@ -165,6 +165,7 @@ _DECLINES = re.compile(
 
 
 MEANWHILE = "; then, while that was being done: "  # between a request and what the user said during it
+ON_ASKING = "; then, asked what they meant: "  # between a request and the user's answer to a question about it
 LIST_SHOWN = 3  # this many of a kind on the screen are a list
 # "report 48", "row C": a kind of thing and which one of them.
 _WHICH = re.compile(r"([^\W\d_]{2,})\s+(?:no\.?\s*|number\s+|#\s*)?(\d+|[a-z])(?![\w.,:-]*[\w])", re.I)
@@ -342,11 +343,30 @@ class Scope:
         it is not known what has the keyboard."""
         if el is not None and str(el.get("role") or "") not in PAGE_ROLES or AGREE in self.permitted or not self.known:
             return ""
-        around = list(around)
         if not any(_DECLINES.match(element_name(o).strip()) for o in around):
             return ""
         offers = (o for o in around if str(o.get("role") or "") in ACTING_ROLES and not self.names(element_name(o)))
         return next((element_describe(o) for o in offers if AGREE in named_effects(element_name(o))), "")
+
+    def named_instead(self, el: dict, others: Iterable[dict]) -> str:
+        """The control of the same kind that the request names in full, when
+        `el` is another: "invite Sam Baptiste", and this is "Invite Sam
+        Ferreira"."""
+        name, role = element_name(el), el.get("role")
+        deed, mine = content_words(name) & _DEEDS, _subject(name)
+        if self.many or not deed or not mine & self.words or not mine - self.words:
+            return ""
+        for o in others:
+            theirs = _subject(element_name(o))
+            if (
+                o.get("role") == role
+                and theirs
+                and theirs <= self.words
+                and content_words(element_name(o)) & _DEEDS == deed
+            ):
+                if mine & self.words < theirs:
+                    return element_name(o)
+        return ""
 
     def rule(
         self,
@@ -358,6 +378,7 @@ class Scope:
     ) -> Ruling:
         """`submits`: the line submits what was typed (safety/consequence.py).
         `around`: the other controls on the screen."""
+        around = list(around)
         effect, el = effect_of(cmd, targets, submits, held)
         what = element_describe(el) if el else cmd.raw
         label = element_name(el) if el else ""
@@ -365,6 +386,8 @@ class Scope:
             return Ruling(NO, effect, f"the user said not to {_SAYS[effect]}: {what}")
         if el and effect != NAVIGATE and (other := self.other_one(el)):
             return Ruling(NO if self.surely_other(el) else ASK, effect, f"{other}: {what}")
+        if el and effect != NAVIGATE and (meant := self.named_instead(el, around)):
+            return Ruling(NO, effect, f"the user asked for {meant!r}, and this is {what}")
         if effect == MOVE:
             return Ruling(
                 OK if not self.known or _MOVES.search(self.text) else NO,

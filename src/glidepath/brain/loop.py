@@ -73,8 +73,8 @@ LET_GO_TIMEOUT_S = 3.0
 SAME_SUBMITS = 3
 # Failures of the one deciding, not of the computer or the user: a stronger model may do better.
 ESCALATES = {failures.REASONING, failures.PERCEPTION, failures.TIMEOUT, failures.VERIFICATION, failures.REFUSED}
+EMPTIES = re.compile(r"press .*(\+a|backspace|delete|\+x)\b")  # what is typed next replaces what was there
 # In the history: a step that changed something, not one that only went somewhere.
-EMPTIES = re.compile(r"press .*(\+a|backspace|delete|\+x)\b")
 CHANGED = re.compile(r"type |press #?\d* ?\(ok\) on (button|checkbox|radio|switch|combobox|row|menuitem)")
 SAME_AGAIN = "You wrote exactly the same actions as last turn"
 NOT_READY_S = 2.0  # how long a press that did nothing twice waits for the page to finish loading
@@ -436,6 +436,7 @@ class Brain:
         self._run_together = ""  # a field where two texts became one word: 49 for "make that 9"
         self._looked_at: set[str] = set()  # what was on the screen while looking for something further down
         self._only_looked = False  # this turn only looked further down, and no model was asked
+        self._page_end = False  # the last scroll down brought nothing new
         self._more_below = False  # the last look down still brought something new
         self._seen_names: set[str] = set()  # every control and text shown to the planner so far
         self.feedback: list[str] = []
@@ -811,13 +812,15 @@ class Brain:
         it is there, or the screen brings nothing new. Measured with
         qwen3-vl:4b: it took eight answers to scroll to it, or gave up."""
         scope = getattr(self.gate, "scope", None)
+        names = {name for el in table.elements.values() if (name := element_name(el))}
+        new = not names <= self._looked_at
+        self._looked_at |= names
+        self._page_end = not new and any(re.match(r"scroll \d+ \d+ 0 [1-9]", h) for h in history[-2:])
         self._more_below = False
         if scope is None or not scope.permitted or self.cfg.dry_run or any(CHANGED.match(h) for h in history):
             return []
-        names = {name for el in table.elements.values() if (name := element_name(el))}
-        self._more_below = not names <= self._looked_at
-        self._looked_at |= names
-        if not self._more_below or not (gone := scope.not_here(names)):
+        self._more_below = new
+        if not new or not (gone := scope.not_here(names)):
             return []
         self.print(f"looking further down for {gone}")
         return steps.scroll(table.width, table.height)
@@ -1757,6 +1760,9 @@ class Brain:
             # The client's state and the drawing rules are the line planner's; the user's own words are for both.
             said = [h for h in self.hints if not h.startswith("Client state")]
             barred = self.gate.barred(table) if hasattr(self.gate, "barred") else set()
+            search = self._look_down(table, parts["confirmed"])
+            if self._page_end:
+                feedback = [*feedback, steps.PAGE_END]
             messages, logged = self._ask_step(table, fresh, parts["confirmed"], feedback, said, barred)
             images = []
         self.print(
@@ -1812,7 +1818,7 @@ class Brain:
 
             self._log("local_button", action=action)
             stream = direct_press()
-        elif stepwise and (search := self._look_down(table, parts["confirmed"])):
+        elif stepwise and search:
             parser.space = PIXELS
             self._only_looked = True
 
@@ -1836,6 +1842,7 @@ class Brain:
                 most=1 if self.cfg.planner == "step" else steps.MAX_STEPS,
                 barred=barred,
                 look=self._more_below,
+                bottom=self._page_end,
                 log=lambda **f: self._log("step", turn=turn, model=provider.name, **f),
             )
         else:

@@ -22,7 +22,7 @@ from ..commands import quote
 from ..elements import element_name, element_role
 from ..platforms import PLATFORM_NAMES, resolve_platform
 from ..providers.base import Message
-from ..safety.scope import MEANWHILE
+from ..safety.scope import ON_ASKING, MEANWHILE
 
 MAX_STEPS = 6  # in one answer: a form's fields, not a plan
 MAX_LISTED = 90
@@ -115,7 +115,7 @@ def screen(table, barred=frozenset()) -> str:
     return "\n".join(describe(n, e, barred) for n, e in shown(table)) or "(nothing to read)"
 
 
-def schema(table, barred=frozenset(), most: int = MAX_STEPS) -> dict:
+def schema(table, barred=frozenset(), most: int = MAX_STEPS, bottom: bool = False) -> dict:
     """What the answer may be. Control numbers are those on the screen, but
     for the ones the request rules out (`barred`, safety/scope.py): what may
     not be done is not offered, and the gate would refuse it all the same."""
@@ -133,7 +133,7 @@ def schema(table, barred=frozenset(), most: int = MAX_STEPS) -> dict:
     steps = [step(do, n={"enum": ns}, text=text) for do, ns in kinds.items() if ns and do != "press"]
     steps += [step("press", n={"enum": kinds["press"]})] if kinds["press"] else []
     steps += [step(do, text=text) for do in ("key", "open", "tell", "ask")]
-    steps += [step("scroll", text={"enum": ["down", "up"]}), step("wait"), step("done")]
+    steps += [step("scroll", text={"enum": ["up"] if bottom else ["down", "up"]}), step("wait"), step("done")]
     return {
         "type": "object",
         "properties": {
@@ -155,6 +155,7 @@ def messages(
     said = (
         f"{first}\nMeanwhile the user changed it: {then}\nWhere the two differ, the change counts." if first else task
     )
+    said = said.replace(ON_ASKING, "\nAsked what they meant, the user said: ")
     parts = [f"The user's request: {said}", "Done so far:\n" + ("\n".join(did) or "nothing")]
     if fresh:
         parts.append("New on the screen since: " + ", ".join(re.sub(r"^#\d+ ", "", f) for f in fresh))
@@ -186,6 +187,7 @@ def read(answer: str) -> dict | None:
     return None
 
 
+PAGE_END = "The page ends here, there is nothing further down. What you did not see is not there: use tell to say so."
 LOOKED = "Nothing was done yet, so the page was scrolled down first."
 
 
@@ -283,10 +285,11 @@ async def stream(
     tell,
     barred=frozenset(),
     most=MAX_STEPS,
+    bottom=False,
     **how,
 ) -> AsyncIterator[str]:
     """Ask, and give the commands as the line planner's model would write them."""
-    more = {"schema": schema(table, barred, most)} if getattr(provider, "takes_schema", False) else {}
+    more = {"schema": schema(table, barred, most, bottom)} if getattr(provider, "takes_schema", False) else {}
     answer = "".join([part async for part in provider.stream(asked, max_tokens=MAX_TOKENS, **more)])
     got = read(answer)
     if got:

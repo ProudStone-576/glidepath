@@ -10,7 +10,7 @@ from test_server import send
 from glidepath.commands import Command, parse_line
 from glidepath.providers.fake import FakeProvider
 from glidepath.safety import scope as sc
-from glidepath.safety.scope import ASK, MEANWHILE, NO, OK, Scope
+from glidepath.safety.scope import ON_ASKING, ASK, MEANWHILE, NO, OK, Scope
 
 
 def press(name, role="button", **more):
@@ -458,3 +458,52 @@ def test_the_old_number_is_not_sent_after_a_change(monkeypatch):
     )
     assert ran == ["press #1", "press ctrl+a", 'type #1 "9"', "press #2", *ran[4:]]
     assert "'How many' still has the old number" in prompts[1]
+
+
+@pytest.mark.parametrize(
+    "request_, name, want",
+    [
+        ("invite Sam Baptiste", "Invite Sam Ferreira", NO),
+        ("invite Sam Baptiste", "Invite Sam Baptiste", OK),
+        ("invite everyone called Sam", "Invite Sam Ferreira", OK),
+        ("invite Ravi", "Invite Sam Ferreira", OK),  # no control is named in full: the other rules decide
+        (f"invite Sam{ON_ASKING}Sam Baptiste, please", "Invite Sam Ferreira", NO),
+        (f"invite Sam{ON_ASKING}Sam Baptiste, please", "Invite Sam Baptiste", OK),
+    ],
+)
+def test_the_one_named_in_full_is_the_one(request_, name, want):
+    team = [dict(role="button", title=f"Invite Sam {n}") for n in ("Ferreira", "Baptiste")]
+    assert Scope.of(request_).rule(press(name), around=team).action == want
+
+
+@pytest.mark.parametrize("reply, joined", [("the Moreau one, please", True), ("how many people are there?", False)])
+def test_an_answer_belongs_to_the_request_it_was_asked_about(monkeypatch, reply, joined):
+    prompts = []
+
+    class Planner(FakeProvider):
+        async def stream(self, messages, *a, **kw):
+            if not messages[-1].content.startswith("You plan how to check"):
+                prompts.append(messages[-1].content)
+                yield 'say "Which Sam do you mean?"\n'
+
+    monkeypatch.setattr("glidepath.server.session.get_provider", lambda *_: Planner())
+
+    async def run():
+        async with client(decider="fake") as (ws, s):
+            s.cfg.planner = "lines"
+            await send(ws, "ax.elements", **payload(*TEAM, seq=17))
+            await asyncio.sleep(0.05)
+            for text in ("invite Sam", reply):
+                await send(ws, "input.text.append", text=text)
+                async with asyncio.timeout(10):
+                    while True:
+                        event = json.loads(await ws.recv())
+                        if event["type"] == "computer.commands":
+                            done = [dict(cmd_id=c["cmd_id"], at=1, ok=True) for c in event["data"]["cmds"]]
+                            await send(ws, "computer.command.results", results=done)
+                        elif event["type"] == "task.updated" and event["data"].get("state") in ("done", "stopped"):
+                            break
+
+    asyncio.run(run())
+    task = next(line for line in prompts[-1].splitlines() if line.startswith("Task: "))
+    assert task == (f"Task: invite Sam{ON_ASKING}{reply}" if joined else f"Task: {reply}")

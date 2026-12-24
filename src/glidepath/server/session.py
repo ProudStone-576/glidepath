@@ -36,7 +36,7 @@ from ..safety.acting import AgentActing, LockUnavailable
 from ..safety import egress
 from ..safety.consequence import PendingContent
 from ..safety.gate import TypedLine
-from ..safety.scope import MEANWHILE
+from ..safety.scope import MEANWHILE, ON_ASKING, Scope
 from ..tasks import TaskStore, demonstrations
 from ..tasks.routines import Recording
 from ..elements import ElementStore
@@ -386,6 +386,7 @@ class Session:
         # here; it reaches only the planner prompt.
         self.memory = ""
         self.user_tasks = set()  # task ids the user started in the app (origin "user")
+        self.asked_about = ""  # the request the last task ended with a question about
         self.said_so_far = []  # the requests the running task changed (`ask`): (request, lines that ran)
         self.routines = {}  # supplied by this client only, never read from another session
         self.replay = None  # a Future of how the newest replay ended (routines.Replay); never set for one cut off
@@ -1268,13 +1269,18 @@ class Session:
         self.stopped.discard(t.id)
         self.current = t.id
         self.said_so_far = list(said)
+        request = changed_request(said, t.title)
+        asked, self.asked_about = self.asked_about, ""
+        if asked and user and not said and not routine and not Scope.of(text).known:
+            # "Which Sam do you mean?" "Sam Baptiste, please": no request of its own.
+            request = f"{asked}{ON_ASKING}{' '.join(text.split())}"
         if said and not routine:
             b.hints.append(changed_hint(said))
             b.private_hints.append(b.hints[-1])  # like the history: in the prompt, never in the run log
         if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
             b.recording = Recording(relearn.request if relearn else t.title, self.target_app)
         self.replay = asyncio.get_running_loop().create_future() if routine else None
-        self.job = asyncio.create_task(self.plan(b, t, routine, relearn, changed_request(said, t.title)))
+        self.job = asyncio.create_task(self.plan(b, t, routine, relearn, request))
         return self.describe(t)
 
     async def fresh(self):
@@ -1354,6 +1360,8 @@ class Session:
             # "asked": the model put a question to the user (spoken as a say
             # line); the user answers with a new request. Not a failure.
             proof = None if b.cfg.guide else receipt.build(result, b)
+            if result.status == "asked" and routine is None and relearn is None:
+                self.asked_about = request or t.title
             if result.status in ("done", "asked"):
                 if proof is not None:
                     self._receipts[t.id] = proof

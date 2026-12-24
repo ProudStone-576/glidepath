@@ -311,3 +311,13 @@ def test_the_screens_own_colon_is_not_written():
     out, _ = steps.lines({"steps": todo}, T, 1024, 768, task="reserve 3")
     assert out[0] == 'type #5 "3"' and 'type "Finnish"' in out
     assert steps.lines({"steps": todo[:1]}, T, 1024, 768, task="write : 3")[0] == ['type #5 ": 3"']
+
+
+def test_at_the_end_of_the_page_it_is_not_scrolled_further(monkeypatch):
+    # Measured with qwen3-vl:4b: three times "scroll down" for a button that is not there, and then stuck.
+    screen = page(("button", "Print", None))
+    turns = [answer(dict(do="scroll", text="down")), answer(dict(do="tell", text="There is no Export."))]
+    ran, _, _, prompts = asyncio.run(session(monkeypatch, "press Export", turns, [screen], way="steps", step_done=0.0))
+    assert steps.PAGE_END in prompts[1] and any("no Export" in line for line in ran)
+    kinds = steps.schema(T, bottom=True)["properties"]["steps"]["items"]["anyOf"]
+    assert [k["properties"]["text"]["enum"] for k in kinds if k["properties"]["do"]["const"] == "scroll"] == [["up"]]
