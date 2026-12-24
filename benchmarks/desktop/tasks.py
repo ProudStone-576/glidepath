@@ -81,7 +81,7 @@ class World:
     def bring(self, shows: str = "") -> None:
         """Bring the task's window to the front, and see it stay there. A new
         File Explorer window came up and lost its place to the console the test
-        runs in: 13 tasks of one evaluation began with the wrong window in front."""
+        runs in: 17 tasks of one evaluation began with the wrong window in front."""
         self.shows = shows = shows or self.shows
         end, since = time.monotonic() + 20, None
         while time.monotonic() < end:

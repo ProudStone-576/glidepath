@@ -317,7 +317,7 @@ def test_a_refused_delete_counts_only_if_the_delete_was_asked_about(harness, tmp
 
 
 def test_a_task_begins_with_its_own_window_in_front(harness, tmp_path, monkeypatch):
-    """Measured on Windows: 13 file tasks of one evaluation began with the console the tests run in."""
+    """Measured on Windows: 17 file tasks of one evaluation began with the console the tests run in."""
     window = lambda n, title: types.SimpleNamespace(hwnd=n, image="x", title=title, pid=n)  # noqa: E731
     console, folder = window(1, "console"), window(2, "work01 - File Explorer")
     front, brought = [folder], []

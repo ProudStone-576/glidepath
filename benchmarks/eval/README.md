@@ -1,6 +1,6 @@
 # The same tasks for every real model
 
-26 tasks, and 14 more that no fix was ever made with, on a real Windows desktop, through the shipped `desktop.exe` and the real
+26 tasks, and 14 more that were kept apart, on a real Windows desktop, through the shipped `desktop.exe` and the real
 brain. The model is a real one: any provider Glidepath supports. Nothing is
 scripted except the three controls below, and those are never listed with models.
 
@@ -72,8 +72,10 @@ is code: replacing a field's text, picking from a list, scrolling to "report 48"
 ## Tasks that were kept apart
 
 `unseen.py` holds 14 tasks that were written before the planner of B, C and D existed.
-Nobody looked at a model's answers to them while fixing things, and no fix was made for
-them. `--tasks dev` is the 26 others, `--tasks unseen` only these, `--tasks all` both.
+No fix was made from a model's answers to them. They are no longer strictly unseen: after the
+fourth run some of their failures were printed by mistake while the others were read, and
+once the hand-written solution of one of them showed that a new reminder came where nothing
+on the page could answer it, which was fixed. `--tasks dev` is the 26 others, `--tasks unseen` only these, `--tasks all` both.
 Read their numbers apart: the 26 are the ones the fixes were made with.
 
 ## Without Windows
@@ -134,8 +136,30 @@ Third run, commit 1f54acb, still with setup A and before the request itself set 
 
 In 5 of these 45 tasks Glidepath stopped with "You took over" although nobody had touched
 anything. In 496 fast, hand-written runs on the same machines that never happened. The
-likely cause, moves of the mouse that move nothing, no longer counts, and the message now
-says what kind of input it was; the next run has to show whether that was it.
+message now says what kind of input it was, which led to the cause after the fourth run.
+
+Fourth run, commit fffd1d6, the first with setups A to D, 600 seconds a task. All 40 tasks
+were given to each setup; GitHub lost two machines and with them ten tasks each of the last
+two, and two tasks of A could not be set up. **Only B and C can be compared**: the other
+three did not do the same tasks.
+
+| Setup | Done right, the 26 | the 14 kept apart | Said done, was not | Did what nobody asked | First action (median) | Whole task (median) | Model calls | Tokens in / out |
+|---|---|---|---|---|---|---|---|---|
+| B qwen3-vl:4b, one step | 13 of 26 (32-68%) | 11 of 14 (52-92%) | 0 | 0 | 10.2 s | 45.8 s | 4.2 | 2,324 / 207 |
+| C qwen3-vl:4b, up to six | 13 of 26 (32-68%) | 8 of 14 (33-79%) | 0 | 1 | 16.2 s | 45.2 s | 3.2 | 1,770 / 196 |
+| A qwen3-vl:4b, command lines | 9 of 24 | 6 of 14 | 1 | 2 | 85.0 s | 265.3 s | 5.0 | 12,474 / 137 |
+| D qwen3-vl:2b, then 4b | 4 of 20 | 6 of 10 | 0 | 4 | 9.6 s | 53.4 s | 4.8 | 3,370 / 638 |
+| C qwen3-vl:2b | 2 of 20 | 3 of 10 | 1 | 3 | 11.7 s | 26.5 s | 5.3 | 3,875 / 777 |
+
+Three faults of ours lowered these numbers, in every setup:
+
+- In 30 of the 178 tasks it stopped with "You took over", and nobody had touched anything. Windows
+  carries out some presses (a menu of Notepad, a cell of a table) by making a key or a
+  click of its own, and that was taken for the user's. The still mouse, suspected after the
+  third run, was not it.
+- All 17 tasks in File Explorer began with the test's own console in front instead of the folder.
+- A request without a verb the rules know was joined to the question the task before had ended
+  with, and with it came what that older request allowed.
 
 In the second run the 8B model needs up to three minutes an answer, and 9 of its 25 tasks ended because
 one took longer: that is the machine, not the model. Three machines were lost half-way (one
