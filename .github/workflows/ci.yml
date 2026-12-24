@@ -16,10 +16,15 @@ on:
         type: choice
         options: [all, windows, eval, eval-control, eval-voice]
         default: all
-      models:
-        description: "eval: which Ollama models, as a JSON list."
+      setups:
+        description: "eval: what to compare, as a JSON list of 'model planner [stronger model]'. The planner is lines (the whole manual, free command lines), step (one bounded choice at a time) or steps (a few, and what is left). All get the same tasks, seed and time."
         type: string
-        default: '["gemma4:e2b-it-qat", "qwen3.5:2b", "qwen3-vl:4b-instruct"]'
+        default: '["qwen3-vl:4b-instruct lines", "qwen3-vl:4b-instruct step", "qwen3-vl:4b-instruct steps", "qwen3-vl:2b-instruct steps qwen3-vl:4b-instruct"]'
+      tasks:
+        description: "eval: dev (the tasks the fixes were made with), unseen (held out) or all."
+        type: choice
+        options: [all, dev, unseen]
+        default: all
       compare:
         description: "A commit whose Windows client the reaction benchmark also times, on the same machine (it must hold clients/windows/tests/realtime_windows.rs)."
         type: string
@@ -262,10 +267,10 @@ jobs:
           if-no-files-found: error
           retention-days: 2
       - name: A solution by hand passes every task
-        run: python benchmarks/eval/run.py --yes --host clients/target/release/desktop.exe --out .scratch/eval --control oracle
+        run: python benchmarks/eval/run.py --yes --host clients/target/release/desktop.exe --out .scratch/eval --tasks all --control oracle
       - name: Saying "done" passes none
         if: ${{ !cancelled() }}
-        run: python benchmarks/eval/run.py --yes --host clients/target/release/desktop.exe --out .scratch/eval --control liar
+        run: python benchmarks/eval/run.py --yes --host clients/target/release/desktop.exe --out .scratch/eval --tasks all --control liar
       - name: Typed but never saved or sent is not done
         if: ${{ !cancelled() }}
         run: python benchmarks/eval/run.py --yes --host clients/target/release/desktop.exe --out .scratch/eval --control unfinished
@@ -331,8 +336,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        model: ${{ fromJSON(inputs.models || '[]') }}
-        part: [0, 1, 2, 3]
+        setup: ${{ fromJSON(inputs.setups || '[]') }}
+        part: [0, 1, 2, 3, 4]
     defaults:
       run:
         shell: bash
@@ -347,10 +352,11 @@ jobs:
         with:
           name: eval-host
           path: .scratch/host
-      - name: The brain, Ollama and the model
+      - name: The brain, Ollama and the models
         env:
-          MODEL: ${{ matrix.model }}
+          SETUP: ${{ matrix.setup }}
         run: |
+          read -r model planner stronger <<< "$SETUP"
           python -m pip install --disable-pip-version-check -e ".[dev]"
           curl -fsSL --retry 3 -o .scratch/ollama.zip "https://github.com/ollama/ollama/releases/download/v0.40.25/ollama-windows-amd64.zip"
           sha256sum .scratch/ollama.zip
@@ -360,21 +366,24 @@ jobs:
           OLLAMA_CONTEXT_LENGTH=8192 OLLAMA_KEEP_ALIVE=-1 OLLAMA_NUM_PARALLEL=1 \
             nohup .scratch/ollama/ollama.exe serve > .scratch/ollama.log 2>&1 &
           for _ in $(seq 30); do curl -fs http://127.0.0.1:11434/api/version && break; sleep 1; done
-          .scratch/ollama/ollama.exe pull "$MODEL" > /dev/null 2>&1
+          for m in $model $stronger; do .scratch/ollama/ollama.exe pull "$m" > /dev/null 2>&1; done
           .scratch/ollama/ollama.exe list
       - name: The tasks
         env:
-          MODEL: ${{ matrix.model }}
+          SETUP: ${{ matrix.setup }}
           PART: ${{ matrix.part }}
+          TASKS: ${{ inputs.tasks }}
         run: |
+          read -r model planner stronger <<< "$SETUP"
           python benchmarks/eval/run.py --yes --host .scratch/host/desktop.exe --out .scratch/eval \
-            --model "ollama:$MODEL" --shard "$PART/4" --task-seconds 900
-      - name: Name the files after the model
+            --model "ollama:$model" --planner "$planner" ${stronger:+--stronger "ollama:$stronger"} \
+            --tasks "$TASKS" --shard "$PART/5" --task-seconds 600
+      - name: Name the files after the setup
         id: name
         if: ${{ !cancelled() }}
         env:
-          MODEL: ${{ matrix.model }}
-        run: echo "slug=$(echo "$MODEL" | tr -c 'a-zA-Z0-9\n' '-')" >> "$GITHUB_OUTPUT"
+          SETUP: ${{ matrix.setup }}
+        run: echo "slug=$(echo "$SETUP" | tr -c 'a-zA-Z0-9\n' '-')" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: ${{ !cancelled() }}
         with:

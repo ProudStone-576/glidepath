@@ -9,6 +9,9 @@
 #
 #   -Quick            half of the tasks
 #   -Model a:b,c:d    only these models
+#   -Unseen           also the 14 tasks no fix was ever made with (unseen.py)
+#   -Planner steps    how the model is asked: auto, lines, step or steps
+#   -Stronger a:b     a model that takes over when the first gets nowhere
 #   -Voice            also the microphone and speaker checks (voice.py)
 #   -Mic              also read a few phrases aloud yourself
 #   -ListOnly         only say what was found
@@ -16,6 +19,9 @@
 param(
     [switch]$Quick,
     [string[]]$Model = @(),
+    [switch]$Unseen,
+    [ValidateSet('auto', 'lines', 'step', 'steps')][string]$Planner = 'auto',
+    [string]$Stronger = '',
     [switch]$Voice,
     [switch]$Mic,
     [switch]$ListOnly,
@@ -59,6 +65,9 @@ if ($Install) {
 $run = @((Join-Path $PSScriptRoot 'run.py'), '--host', $exe, '--out', $Out, '--seed', $Seed)
 foreach ($m in ($Model -split ',')) { if ($m) { $run += @('--model', $m) } }  # -File hands a list over as one string
 if ($Quick) { $run += '--quick' }
+if ($Unseen) { $run += @('--tasks', 'all') }
+$run += @('--planner', $Planner)
+if ($Stronger) { $run += @('--stronger', $Stronger) }
 $commit = & { $ErrorActionPreference = 'Continue'; git.exe -C $root rev-parse --short=12 HEAD 2>$null }
 if ($commit) { $run += @('--commit', $commit) }
 

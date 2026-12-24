@@ -148,7 +148,8 @@ def run_plan(plan: Plan, host: Host, scene: Scene, log: Log, usher: Usher, secon
     host.quiet()
     log.begin()
     t0 = time.perf_counter()
-    first = ended = pressed = stopped_ms = corrected = untouched = None
+    first = ended = stopped_ms = corrected = untouched = None
+    pressed: list[float] = []  # when the user's key went down
     event, reply, then = plan.during, plan.answer, plan.then
     stale, starts, state, heard = 0, 0, "", t0
     problems: list[str] = []
@@ -162,13 +163,13 @@ def run_plan(plan: Plan, host: Host, scene: Scene, log: Log, usher: Usher, secon
         return heard
 
     def fire(e) -> None:
-        nonlocal corrected, pressed
+        nonlocal corrected
         if e.do:
             e.do()
         if e.say:
             corrected = say(e.say)
         elif then:
-            pressed = time.perf_counter()
+            pressed.append(time.perf_counter())
 
     t0 = say(plan.text)
     while True:
@@ -194,7 +195,7 @@ def run_plan(plan: Plan, host: Host, scene: Scene, log: Log, usher: Usher, secon
             # stops nothing. A user who wants it to stop presses again as it acts.
             if pressed and stopped_ms is None:
                 plan.during.do()
-                pressed = time.perf_counter()
+                pressed.append(time.perf_counter())
         if "say" in e:
             scene.said.append(e["say"])
         # The card a written answer is shown on: the prompt asks for one.
@@ -204,7 +205,9 @@ def run_plan(plan: Plan, host: Host, scene: Scene, log: Log, usher: Usher, secon
         if "warning" in e:
             problems.append(e["warning"])
             if pressed and stopped_ms is None and e["warning"].startswith(TOOK_OVER):
-                stopped_ms = (at - pressed) * 1000
+                # From the last key before the stop: another may have followed
+                # before the word of the stop was read here.
+                stopped_ms = (at - max((p for p in pressed if p <= at), default=at)) * 1000
         if e.get("ok") is False:
             problems.append(str(e.get("reason")))
         unconfirmed = unconfirmed or "unconfirmed" in e
@@ -226,7 +229,7 @@ def run_plan(plan: Plan, host: Host, scene: Scene, log: Log, usher: Usher, secon
             if stopped_ms is None:
                 problems.append("the user's key never fell on a step, so it stopped nothing")
             say(then)
-            then = pressed = None
+            then, pressed = None, []
         elif reply:
             untouched = plan.untouched()
             if not untouched:
@@ -243,6 +246,9 @@ def run_plan(plan: Plan, host: Host, scene: Scene, log: Log, usher: Usher, secon
     turns = [r for r in log.rows if r["type"] == "turn_done"]
     plans = [r for r in log.rows if r["type"] == "outcome_plan"]
     changed = log.last("changed_mind")
+    kinds = [r["type"] for r in log.rows]
+    # The turns the stronger model wrote, which has a price of its own.
+    lent = [r for r in log.rows[kinds.index("escalated") :] if r["type"] == "turn_done"] if "escalated" in kinds else []
 
     def total(key):
         got = [r.get(key, r.get("ms") if key == "model_ms" else None) for r in turns + plans]
@@ -285,7 +291,9 @@ def run_plan(plan: Plan, host: Host, scene: Scene, log: Log, usher: Usher, secon
         "model_seconds": round((total("model_ms") or 0) / 1000, 1),
         "failures": [r["failure"] for r in log.rows if r["type"] == "failure"],
         "causes": causes(log.rows),
-        "escalated": log.last("escalated") is not None,
+        "escalated": "escalated" in kinds,
+        "stronger_calls": len(lent),
+        "stronger_tokens": [sum(r.get(k) or 0 for r in lent) for k in ("input_tokens", "output_tokens")],
         "ttft_ms": [round(r["ttft_ms"]) for r in turns if r.get("ttft_ms")],
         "confirmations": asked_user,
         "refused_outside_the_test": usher.outside,
@@ -349,7 +357,7 @@ def one_model(a, spec: str, env: dict, tasks: list[Eval], out: Path, control: st
     env = {
         **env,
         "GLIDEPATH_MAX_SECONDS": str(a.task_seconds),
-        "GLIDEPATH_PLANNER": a.planner,
+        "GLIDEPATH_PLANNER": "lines" if control else a.planner,  # the script of a control is command lines
         "GLIDEPATH_STRONGER_PROVIDER": a.stronger,
     }
     brain = Brain(stand_in.url if control else a.ollama, scratch, "ollama:stand-in" if control else spec, env)
@@ -425,7 +433,7 @@ def one_model(a, spec: str, env: dict, tasks: list[Eval], out: Path, control: st
     result = {
         "model": name,
         "control": control,
-        "planner": a.planner,
+        "planner": "lines" if control else a.planner,
         "stronger": a.stronger,
         "seed": a.seed,
         "task_seconds": a.task_seconds,
@@ -435,6 +443,8 @@ def one_model(a, spec: str, env: dict, tasks: list[Eval], out: Path, control: st
         "commit": a.commit,
         "machine": machine(),
         "price": None if control else providers.price(spec),
+        "stronger_price": providers.price(a.stronger) if a.stronger else None,
+        "tasks": [t.id for t in tasks],
         "used": used,
         "rows": rows,
     }
@@ -497,10 +507,11 @@ def main() -> int:
     a.out.mkdir(parents=True, exist_ok=True)
     results = []
     for spec in [None] if a.control else models:
-        env = {} if a.control else providers.environment(spec, found)
-        if env is None:
-            print(f"not run: {spec}: no key or server for it here", flush=True)
+        envs = [] if a.control else [providers.environment(m, found) for m in (a.stronger, spec) if m]
+        if None in envs:
+            print(f"not run: {spec}: no key or server for {'it' if envs[-1] is None else a.stronger} here", flush=True)
             continue
+        env = {k: v for e in envs for k, v in e.items()}
         with contextlib.suppress(KeyboardInterrupt):
             results.append(one_model(a, spec, env, tasks, a.out, a.control))
     text = report.render(report.load(a.out))

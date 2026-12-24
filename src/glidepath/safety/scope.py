@@ -148,6 +148,7 @@ _DEEDS = frozenset(_stem(v) for v in VERBS)
 _FILE_END = re.compile(r"\.[a-z0-9]{2,4}$", re.I)
 
 
+_KEY_NAMED = re.compile(r"\b(?:press|hit|push|tap)\b[^.;!?]*\b(?:enter|return|space(?:bar)?)\b", re.I)
 # The way out of an offer, beside the button that takes it.
 _DECLINES = re.compile(
     r"^(?:no\b|not\s+(?:now|today|interested|yet)|(?:maybe\s+|ask\s+me\s+)?later\b|skip\b|decline|dismiss|reject|refuse|deny|"
@@ -311,7 +312,9 @@ class Scope:
         if not self.known:
             return Ruling(OK, effect)  # the rest of the gate asks, as it did
         deed = _DEED.match(strip_marks(normalize(label)))
-        if deed and el and str(el.get("role") or "") in ACTING_ROLES:
+        # "press tab then enter": the user's own key, on something they may not have seen.
+        own_key = cmd.verb in ("press", "hold") and _KEY_NAMED.search(self.text)
+        if deed and el and str(el.get("role") or "") in ACTING_ROLES and not own_key:
             return Ruling(NO, effect, f"the user did not ask to {_SAYS[effect]}: {what}")
         if effect == AGREE and any(_DECLINES.match(element_name(o).strip()) for o in around):
             # An offer that can be turned down is no question for the user.

@@ -230,9 +230,36 @@ def test_the_report_counts_rows_and_keeps_controls_apart(harness, tmp_path):
     for name, data in files.items():
         (tmp_path / f"{name}.json").write_text(json.dumps(data))
     text = harness.report.render(harness.report.load(tmp_path))
-    assert "| v:m | 1/2 | 9-91% | 1 | 0 |" in text and "$0.0020" in text
+    assert "| v:m (not all tasks: not ranked) | 1/2 | 9-91% | 1 | 0 |" in text and "$0.0020" in text
     assert "control-oracle |" not in text and "no model" in text
     assert "not successes in the app" in text and "1 tasks could not be set up" in text
+
+
+def test_what_is_incomplete_is_not_ranked_and_routing_is_paid_at_both_prices(harness):
+    row = {
+        **dict(tests="everyday work", passed=True, status="done", false_done=False, unauthorized=False),
+        **dict(asked_first=None, first_action_ms=900, total_ms=2000, model_calls=3, input_tokens=1000),
+        **dict(output_tokens=100, stop_ms=None, correction_ms=None, steps_after_correction=None),
+        **dict(model_seconds=1.5, failures=["no_step"], causes={"reasoning": 2, "infrastructure": 1}),
+    }
+    base = dict(
+        **dict(seed="1", task_seconds=60, product_seconds=120, minutes=1, day="d", commit="c", used={}, control=None),
+        machine=dict(cores=4, shared_runner=True, processor="p"),
+        price={"in": 1.0, "out": 10.0},
+        tasks=["a", "b"],
+    )
+    lent = dict(escalated=True, stronger_tokens=[500, 50])
+    whole = dict(
+        **dict(base, model="v:small + v:big", stronger="v:big", stronger_price={"in": 3.0, "out": 30.0}),
+        rows=[dict(row, id="a", passed=False), dict(row, id="b", **lent)],
+    )
+    part = dict(base, model="v:lucky", rows=[dict(row, id="a", status="too slow")])
+    text = harness.report.render([part, whole])
+    assert text.index("v:small + v:big | 1/2") < text.index("v:lucky (not all tasks: not ranked) | 1/1")
+    assert "| v:small + v:big | 0 | 0 | 1/2 | 1/1 | 1.5 s | 2 |" in text
+    assert "| v:lucky | 1 | 1 | 1/1 | - | 1.5 s | 1 |" in text and "No result for: b" in text
+    assert "$0.0030" in text  # (1500+500*3 in, 150+50*3 out) by two tasks
+    assert "| reasoning | 2 | 4 |" in text or "| reasoning | 4 | 2 |" in text
 
 
 def test_a_key_is_never_shown(harness, monkeypatch):

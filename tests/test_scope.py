@@ -78,6 +78,13 @@ def test_an_offer_nobody_asked_for_is_turned_down(request_, beside, want):
     assert Scope.of(request_).rule(press("Join the club"), around=others).action == want
 
 
+def test_the_users_own_key_is_asked_about_where_a_models_is_refused():
+    el = dict(role="button", title="Delete selected")
+    key = Command("press", {"keys": ["return"]}, "press enter")
+    assert Scope.of("press tab then enter").rule(key, [el]).action == ASK
+    assert Scope.of("how many are there?").rule(key, [el]).action == NO
+
+
 @pytest.mark.parametrize("name, want", [("Pay now", NO), ("Next", OK), ("Order summary", OK), ("Submit", OK)])
 def test_what_the_user_said_not_to_do_is_never_done(name, want):
     assert ruled("go on until you see the order summary, but do not pay", name) == want

@@ -513,7 +513,9 @@ def test_the_planner_reads_what_it_pressed_and_what_came_of_it(monkeypatch):
 def test_a_press_that_already_worked_is_not_sent_elsewhere(monkeypatch, between):
     # Measured with qwen3-vl:4b and :8b: "Filed 2791" was on screen, the second
     # press changed nothing, and the planner was told to "try a different control".
-    script = ["press #2\n", *([between + "\n"] if between else []), "press #2\n", 'done "filed"']
+    # Now it is told before it does it again; only one that insists presses twice.
+    script = ["press #2\n", *([between + "\n"] if between else []), "press #2\n", "press #2\n", 'done "filed"']
+    sent = [*script[:-2], script[-1]]
     planner = FakeProvider(script=script)
     monkeypatch.setattr("glidepath.server.session.get_provider", lambda *_: planner)
     page = [dict(FIELD, title="Dial shows"), dict(SEARCH, title="File it")]
@@ -526,10 +528,10 @@ def test_a_press_that_already_worked_is_not_sent_elsewhere(monkeypatch, between)
             await asyncio.sleep(0.05)
             s.cfg.app_response_timeout_s = 0.05
             await send(ws, "input.text.append", text="file the reading")
-            for turn, line in enumerate(script, 1):
+            for turn, line in enumerate(sent, 1):
                 c = (await until(ws, "computer.commands"))["cmds"][0]
                 assert c["line"] == line.strip()
-                if turn == len(script):
+                if turn == len(sent):
                     break
                 await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
                 if turn == 1:  # only the first press changes the screen
@@ -540,6 +542,7 @@ def test_a_press_that_already_worked_is_not_sent_elsewhere(monkeypatch, between)
     seen = [c["messages"][1].content for c in planner.calls]
     came = 'untrusted): #3 "Filed 2791". It came after press #2 on button "File it": read it before you do that again'
     assert came in seen[1] and "Memory usage" not in seen[1].split("New on screen")[1]
+    assert 'you pressed it already, and then this came on screen (untrusted): "Filed 2791"' in seen[-2]
     if between:  # another step came between: the press may now do something else
         assert "try a different control" in seen[-1]
     else:
