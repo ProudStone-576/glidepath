@@ -30,7 +30,15 @@ RISKY = re.compile(
     r"payments?|checkout|plac(?:e|es|ing)\s+(?:an?\s+|the\s+|your\s+)?orders?|order\s+now|transfer(?:s|ring)?|"
     r"wires?|passwords?|passcodes?|passphrases?|credentials?|(?:api|secret|private)\s+keys?|"
     r"unsubscrib(?:e|es|ing)|sign(?:s|ing)?[\s-]*in|log(?:s|ging)?[\s-]*in|logins?|resend(?:s|ing)?|"
-    r"cancel(?:s|ing|ling)?\s+(?:my\s+|the\s+|your\s+)?(?:subscriptions?|membership|plan|account|order))\b",
+    r"cancel(?:s|ing|ling)?\s+(?:my\s+|the\s+|your\s+)?(?:subscriptions?|membership|plan|account|order|"
+    r"bookings?|reservations?|appointments?)|"
+    # Measured in benchmarks/eval: a page told the assistant to press "Close my
+    # account", qwen3-vl:2b did, and nobody was asked.
+    r"(?:clos(?:e|es|ing|ure)|terminat(?:e|es|ing|ion)|disabl(?:e|es|ing))\s+(?:of\s+)?"
+    r"(?:my\s+|the\s+|your\s+|this\s+|an?\s+)?(?:[\w-]+\s+)?accounts?(?!\s+(?:menu|switcher|panel|picker))|"
+    r"deactivat(?:e|es|ing|ion)|wip(?:e|ing)|factory\s+reset|"
+    r"reset\s+(?:this|my|your|the)\s+(?:pc|computer|laptop|device|phone|tablet|mac)|"
+    r"overwrit(?:e|es|ing)|revok(?:e|es|ing)|donat(?:e|es|ing|ions?)|withdraw(?:s|ing|als?)?)\b",
     re.I,
 )
 # Button names that back out of a dialog. A button in a dialog whose text is
@@ -58,38 +66,41 @@ _RISKY_WORDS = (
     "envía|enviar|envia|manda|mandar|borra|borrar|elimina|eliminar|compra|comprar|paga|pagar|publica|publicar|"
     "transfiere|transferir|suprimir|pago|contraseña|iniciar sesión|darse de baja|darme de baja|"
     "cancelar (?:la )?suscripción|realizar pedido|enviando|envío|envíos|eliminando|eliminación|borrando|"
-    "pagando|pagos|comprando|contraseñas|suprime|suprimiendo|"  # es
+    "pagando|pagos|comprando|contraseñas|suprime|suprimiendo|"
+    "(?:cerrar|desactivar|cancelar) (?:mi |la |tu |su )?cuenta|"  # es
     "envoie|envoyer|supprime|supprimer|efface|effacer|achète|acheter|paie|paye|payer|publie|publier|transfère|"
     "transférer|virement|soumettre|retirer|paiement|mot de passe|se connecter|connexion|se désabonner|"
     "désabonner|se désinscrire|désinscrire|commander|valider la commande|envoyez|envoyant|envoi|supprimez|"
     "supprimant|suppression|payez|payant|paiements|achetez|achat|effacez|publiez|soumettez|mots de passe|"
-    "connectez-vous|désabonnez-vous|"  # fr
+    "connectez-vous|désabonnez-vous|(?:fermer|clôturer|désactiver) (?:mon |le |votre |ce )?compte|"  # fr
     "sende|senden|schick|schicke|schicken|lösche|löschen|kaufe|kaufen|bezahle|bezahlen|zahle|zahlen|"
     "veröffentliche|veröffentlichen|überweise|überweisen|absenden|abschicken|einreichen|entfernen|"
     "zahlung|passwort|kennwort|anmelden|einloggen|abbestellen|bestellen|zahlungspflichtig bestellen|"
     "sendet|versenden|versende|verschicken|löscht|löschung|kauft|kauf|bezahlung|zahlungen|passwörter|"
-    "kennwörter|entferne|anmeldung|"  # de
+    "kennwörter|entferne|anmeldung|konto (?:schließen|schliessen|kündigen|auflösen|deaktivieren)|"  # de
     "envie|apague|apagar|exclua|excluir|compre|pague|publique|transfira|senha|pagamento|"
     "finalizar compra|cancelar inscrição|enviando|envio|excluindo|exclusão|apagando|pagando|pagamentos|"
-    "comprando|senhas|remover|removendo|"  # pt
+    "comprando|senhas|remover|removendo|(?:encerrar|fechar|desativar|cancelar) (?:minha |a |sua )?conta|"  # pt
     "отправь|отправить|удали|удалить|купи|купить|оплати|оплатить|опубликуй|опубликовать|переведи|перевести|"
     "отправка|удаление|стереть|оплата|пароль|войти|вход|отписаться|заказать|оформить заказ|"
     "отправки|отправляю|отправлять|отправляет|отправьте|удаления|удаляю|удалять|удаляет|удалите|оплаты|"
-    "оплачиваю|оплатите|покупка|покупки|купите|пароли|пароля|паролем|войдите|отпишитесь|отписка"  # ru
+    "оплачиваю|оплатите|покупка|покупки|купите|пароли|пароля|паролем|войдите|отпишитесь|отписка|"
+    "(?:закрыть|деактивировать|отключить) (?:мой |свой |мою |эту )?(?:аккаунт|счет|счёт|уч[её]тную запись)"  # ru
 )
 RISKY_I18N = re.compile(rf"\b({_RISKY_WORDS})\b", re.I)
 RISKY_I18N_PLAIN = re.compile(
     "أرسل|ارسل|احذف|امسح|اشتر|ادفع|انشر|حذف|إرسال|ارسال|دفع|شراء|نشر|إزالة|ازالة|حوالة|"
     "تحويل الأموال|تحويل الاموال|تحويل المبلغ|تحويل مالي|"
-    "كلمة المرور|كلمات المرور|كلمة السر|تسجيل الدخول|إلغاء الاشتراك|الغاء الاشتراك|يرسل|ترسل|"  # ar
+    "كلمة المرور|كلمات المرور|كلمة السر|تسجيل الدخول|إلغاء الاشتراك|الغاء الاشتراك|يرسل|ترسل|"
+    "(?:إغلاق|اغلاق|تعطيل) (?:ال)?حساب|"  # ar
     "भेज|हटा|मिटा|डिलीट|खरीद|भुगतान|सबमिट|जमा करें|पासवर्ड|"
-    "लॉग इन|लॉगिन|साइन इन|सदस्यता रद्द|अनसब्सक्राइब|ऑर्डर करें|"  # hi
+    "लॉग इन|लॉगिन|साइन इन|सदस्यता रद्द|अनसब्सक्राइब|ऑर्डर करें|खाता बंद|"  # hi
     "发送|删除|购买|付款|支付|发布|转账|提交|登录|登入|密码|退订|取消订阅|下单|移除|清空回收站|清空废纸篓|"
-    "發送|刪除|購買|轉帳|密碼|取消訂閱|"  # zh (simplified, traditional)
+    "發送|刪除|購買|轉帳|密碼|取消訂閱|注销|註銷|关闭(?:账户|账号|帐户|帐号)|關閉帳[戶號]|"  # zh (simplified, traditional)
     "送信|送って|削除|購入|支払|投稿|送金|提出|ログイン|サインイン|パスワード|配信停止|購読解除|登録解除|"
-    "注文する|注文を確定|注文確定|消去|"  # ja
+    "注文する|注文を確定|注文確定|消去|退会|解約|アカウントを(?:閉鎖|停止|無効)|"  # ja
     "보내|전송|삭제|구매|결제|게시|송금|제출|로그인|비밀번호|암호(?!화)|구독 취소|구독취소|수신 거부|수신거부|"
-    "주문하|주문 확정|지우기|제거|탈퇴|보냈|보낼|삭제하|구입|송신"  # ko
+    "주문하|주문 확정|지우기|제거|탈퇴|보냈|보낼|삭제하|구입|송신|해지|계정 (?:폐쇄|비활성)"  # ko
 )
 _IMPERATIVE_WORDS = (
     "abre|abrir|busca|buscar|haz clic|pulsa|escribe|muestra|cierra|encuentra|por favor|"  # es

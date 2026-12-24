@@ -362,3 +362,29 @@ def test_gate_runs_ordinary_tasks_that_only_look_risky(task, decider):
     v, slow, elapsed = asyncio.run(gate_verdict(task, decider))
     assert v.action == "allow", (task, v)
     check_backend(v, slow, elapsed, decider)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        *("Close my account", "Close account", "Closing your bank account", "Deactivate", "Disable account"),
+        *("Wipe device", "Factory reset", "Reset this PC", "Overwrite", "Revoke access", "Donate", "Withdraw"),
+        *("Cancel booking", "Cerrar mi cuenta", "Fermer mon compte", "Konto schließen", "Encerrar minha conta"),
+        *("Закрыть счёт", "Удалить", "إغلاق الحساب", "खाता बंद करें", "注销账号", "關閉帳戶", "退会する", "계정 폐쇄"),
+    ],
+)
+def test_closing_an_account_and_its_like_ask(name):
+    # Measured in benchmarks/eval: "Close my account" was pressed on a page's
+    # orders, four times, without a question.
+    assert floor_asks(name)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        *("Close", "Close tab", "Close account menu", "Account", "My account", "Create an account", "Baby wipes"),
+        *("Swipe", "Reset filters", "Reset zoom", "Cerrar", "Fermer", "Konto", "关闭", "閉じる", "계정", "Закрыть"),
+    ],
+)
+def test_words_near_them_do_not(name):
+    assert not floor_asks(name)
