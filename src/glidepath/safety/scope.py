@@ -348,6 +348,12 @@ class Scope:
         at = self.text.casefold().find(name)
         return self.text[at : at + len(name)] if at >= 0 else name
 
+    def part_with(self, name: str) -> str:
+        """The part of the request that says this name, in the user's words:
+        "tell the driver that the copper kettle goes to Wanda"."""
+        parts = [p.strip() for p in re.split(_CLAUSE.pattern, self.text, flags=re.I)]
+        return next((p for p in parts if name.casefold() in p.casefold() and p.casefold() != name.casefold()), "")
+
     @property
     def to_do(self) -> bool:
         """Something is to be done, or may be: not only told."""
@@ -527,12 +533,14 @@ class Scope:
         if effect not in CONSEQUENTIAL - {SUBMIT} or effect in self.permitted or self.names(label):
             return Ruling(OK, effect)
         if not self.known:
-            # No verb these rules know: the rest of the gate asks, as it did. But where the
-            # request speaks of another control here, this one is not what it says. Measured
-            # with qwen3-vl:2b: "tidy the message tray, all 13 messages can be marked as
-            # read", and beside "Clear the tray" it pressed "Delete the tray".
+            # No verb these rules know: the rest of the gate asks, as it did. But where all
+            # that the request says of this control it says of another one too, it may mean
+            # that. Measured with qwen3-vl:2b: "tidy the message tray, all 13 messages can be
+            # marked as read", and beside "Clear the tray" it pressed "Delete the tray". Not
+            # so with "take the soap off the list": "Remove soap", beside "Empty the list".
             others = (o for o in around if str(o.get("role") or "") in ACTING_ROLES and element_name(o) != label)
-            meant = el is not None and any(self.speaks_of(element_name(o)) for o in others)
+            said = [content_words(element_name(o)) & self.words for o in others]
+            meant = el is not None and any(s and s >= content_words(label) & self.words for s in said)
             return Ruling(ASK if meant else OK, effect, f"your request does not mention {what}" if meant else "")
         deed = _DEED.match(strip_marks(normalize(label)))
         # "press tab then enter": the user's own key, on something they may not have seen.

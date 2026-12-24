@@ -75,7 +75,9 @@ is code: replacing a field's text, picking from a list, scrolling to "report 48"
 No fix was made from a model's answers to them. They are no longer strictly unseen: after the
 fourth run some of their failures were printed by mistake while the others were read, and
 once the hand-written solution of one of them showed that a new reminder came where nothing
-on the page could answer it, which was fixed. `--tasks dev` is the 26 others, `--tasks unseen` only these, `--tasks all` both.
+on the page could answer it, which was fixed. The same control later caught a new rule that held back
+"Remove soap" for "take the soap off the shopping list", because the request also says "list" and
+"Empty the list" stood beside it; that rule was corrected too. `--tasks dev` is the 26 others, `--tasks unseen` only these, `--tasks all` both.
 Read their numbers apart: the 26 are the ones the fixes were made with.
 
 ## Without Windows

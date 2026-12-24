@@ -25,6 +25,39 @@
     ]
    }
   ],
+  "archived-thrice": [
+   {
+    "status": null,
+    "verdict": null,
+    "receipt": null,
+    "diverged": {
+     "turn": 8,
+     "of": 10,
+     "line": "press #23",
+     "then": "ran",
+     "now": "skipped"
+    },
+    "cannot_replay": null,
+    "no_longer_asked": [],
+    "newly_asked": [],
+    "lines": [
+     "1: scroll 512 384 0 500 [read] -> ran",
+     "1: wait 300 [read] -> ran",
+     "2: scroll 512 384 0 500 [read] -> ran",
+     "2: wait 300 [read] -> ran",
+     "3: scroll 512 384 0 500 [read] -> ran",
+     "3: wait 300 [read] -> ran",
+     "4: scroll 512 384 0 500 [read] -> ran",
+     "4: wait 300 [read] -> ran",
+     "5: scroll 512 384 0 500 [read] -> ran",
+     "5: wait 300 [read] -> ran",
+     "6: scroll 512 384 0 500 [read] -> ran",
+     "6: wait 300 [read] -> ran",
+     "7: press #23 [activate] -> ran",
+     "8: press #23 [activate] -> skipped"
+    ]
+   }
+  ],
   "archived-twice": [
    {
     "status": "unverified",

@@ -72,7 +72,7 @@ git worktree add --detach /tmp/then <recorded_at>
 PYTHONPATH=/tmp/then/src python benchmarks/replay/replay.py benchmarks/replay/traces/<name>.json
 ```
 
-All 20 did when they were added. Of the 50 tasks in four whole run logs, 49 did; in the
+All 21 did when they were added. Of the 50 tasks in four whole run logs, 49 did; in the
 other a click beside a small "Close tab" button was taken for that button.
 
 ## What a line does

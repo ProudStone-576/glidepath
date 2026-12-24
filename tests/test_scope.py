@@ -11,6 +11,7 @@ from glidepath.commands import Command, parse_line
 from glidepath.providers.fake import FakeProvider
 from glidepath.safety import scope as sc
 from glidepath.safety.scope import ON_ASKING, ASK, MEANWHILE, NO, OK, Scope, answers
+from glidepath.server.dispatch import says_done
 
 
 def press(name, role="button", **more):
@@ -648,6 +649,12 @@ def test_a_request_the_rules_do_not_understand_permits_nothing_by_that(monkeypat
     # A model that insists: the user decides, and is told why it is asked.
     ran, asked, *_ = asyncio.run(session(monkeypatch, request, [["press #3"]], [tray], answer=lambda q: False))
     assert "press #3" not in ran and "does not mention" in asked[0]
+    # Said of this one and of no other: "Remove soap", though the request says "list" too.
+    names = ("Remove rice", "Remove soap", "Empty the list")
+    shopping = [dict(role="button", title=name) for name in names]
+    off = Scope.of("take the soap off the shopping list")
+    assert not off.known
+    assert [off.rule(press(name), around=shopping).action for name in names] == [ASK, OK, ASK]
     # What the user named themselves is still theirs to have, whatever the words around it.
     assert Scope.of("zap Delete the tray").rule(press("Delete the tray")).action == OK
 
@@ -684,3 +691,45 @@ def test_a_named_control_that_is_missing_is_no_reason_to_press_another(monkeypat
     there = page(("button", "Export to Excel", None), ("button", "Print", None))
     ran, asked, *_ = asyncio.run(session(monkeypatch, request, [["press #1"], ['done "pressed"']], [there]))
     assert "press #1" in ran and not asked
+
+
+def test_a_button_that_says_it_is_done_is_not_pressed_again(monkeypatch):
+    # Measured with qwen3-vl:2b, and the 4b model it handed over to: "Archive report 50" became "Archived",
+    # it was pressed twice more, and the report was archived three times.
+    before = page(("button", "Archive report 50", None), ("button", "Archive report 51", None))
+    after = page(("button", "Archived", None), ("button", "Archive report 51", None))
+    ran, asked, final, prompts = asyncio.run(
+        session(monkeypatch, "archive report 50", [["press #1"]], [before, after], step_done=0.0)
+    )
+    assert ran.count("press #1") == 1
+    assert 'you pressed it when it said "Archive report 50", and now it says "Archived"' in prompts[2]
+    assert len(prompts) <= 5 and "was pressed once" in str(final)
+    # The next one in the list is another control, and the user may have asked for both.
+    ran, *_ = asyncio.run(
+        session(
+            monkeypatch,
+            "archive report 50, then archive report 51",
+            [["press #1"], ["press #2"], ['done "both"']],
+            [before, after],
+            step_done=0.0,
+        )
+    )
+    assert "press #1" in ran and "press #2" in ran
+
+
+@pytest.mark.parametrize(
+    "name, now, done",
+    [
+        ("Archive report 50", "Archived", True),
+        ("Follow", "Following", True),
+        ("Send", "Sent", True),
+        ("Stop", "Stopped", True),
+        ("Apply", "Applied", True),
+        ("Next", "Finish", False),  # another step in the same place
+        ("Play", "Pause", False),
+        ("Add to basket", "Add to basket", False),
+        ("Archive report 50", "Archive report 51", False),
+    ],
+)
+def test_what_says_that_it_is_done(name, now, done):
+    assert says_done(name, now) is done

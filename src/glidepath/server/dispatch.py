@@ -621,6 +621,27 @@ class WireSink(Executor):
                 return None
 
 
+def same_place(a: dict, b: dict) -> bool:
+    """The one lies where the middle of the other is: a new name can be shorter."""
+    mid = lambda e: (e["x"] + e["w"] / 2, e["y"] + e["h"] / 2)  # noqa: E731
+    within = lambda p, e: e["x"] <= p[0] <= e["x"] + e["w"] and e["y"] <= p[1] <= e["y"] + e["h"]  # noqa: E731
+    return within(mid(a), b) or within(mid(b), a)
+
+
+_PAST = {"send": "sent", "pay": "paid", "buy": "bought", "make": "made", "do": "done", "take": "taken"}
+
+
+def says_done(name: str, now: str) -> bool:
+    """`now` says of the deed in `name` that it is done: "Archive report 50"
+    and "Archived", "Follow" and "Following", "Send" and "Sent"."""
+    words = re.findall(r"[a-z]+", name.casefold())
+    if not words or name.casefold() == now.casefold():
+        return False
+    w = words[0]
+    done = {w + "d", w + "ed", w + w[-1] + "ed", w[:-1] + "ied", w + "ing", _PAST.get(w, w + "ed")}
+    return bool((done & set(re.findall(r"[a-z]+", now.casefold()))) - set(words))
+
+
 def same_control(a: dict, b: dict) -> bool:
     """The same role, names and place, whatever its state says now."""
     near = all(abs((a.get(k) or 0) - (b.get(k) or 0)) <= 2 for k in ("x", "y", "w", "h"))
@@ -980,6 +1001,8 @@ class SessionBrain(Brain):
         self._turn_front: str | None = None  # the window this turn was planned on
         self._outside = 0  # steps refused because the user did not ask for them
         self._pressed: dict[str, tuple[set[str], str]] = {}  # control -> names on screen and its state when pressed
+        self._pressed_as: list[dict] = []  # the same controls, as they were listed then
+        self._renamed_told = 0  # presses of a control that says by its new name that it is done
         self._old_number_told = False
         self._left_out_told: set[bool] = set()
         self._asked_press: tuple[str, set[str]] | None = None  # the control the user named, and what was shown then
@@ -1129,12 +1152,15 @@ class SessionBrain(Brain):
             self._not_run(cmd)
             self._failure(failures.LEFT_OUT, True, verb=cmd.verb)
             names = ", ".join(quote(m) for m in missing)
+            # Measured with qwen3-vl:4b: told of "Wanda" alone, it wrote "Wanda" where the kettle that goes to her belonged.
+            parts = dict.fromkeys(p for m in missing if (p := self.gate.scope.part_with(m)))
+            words = f" ({'; '.join(quote(p[:160]) for p in parts)})" if parts else ""
             self._soft_skip(
                 cmd,
                 timing,
                 assessment,
-                f"the user also said {names}, which is in no field and no choice yet. Put it where it belongs first; "
-                "if it does not belong here, press again",
+                f"the user also said {names}, which is in no field and no choice yet{words}. Put all that was said of it "
+                "where it belongs first; if it does not belong here, press again",
                 hold=True,
             )
             return True
@@ -1293,9 +1319,11 @@ class SessionBrain(Brain):
         of every press, what the screen showed then."""
         if cmd.verb in ("type", "el_type"):
             self._pressed.clear()  # something was entered: the same press now does something else
+            self._pressed_as.clear()
         elif cmd.verb == "el_press" and self.table is not None:
             el = command_element(cmd)
             self._pressed[element_describe(el)] = (self._names(self.table), str(el.get("value") or ""))
+            self._pressed_as.append(el)
             if self.gate.scope is not None and self.gate.scope.names(element_name(el)):
                 self._asked_press = element_describe(el), self._names(self.table)
         if self.gate.weighty is not None and self.gate.weighty[0] is cmd:
@@ -1373,9 +1401,44 @@ class SessionBrain(Brain):
             self._done_summary = f"{did['on']} was pressed once"
         return True
 
+    def _was(self, cmd) -> str:
+        """The name under which this control was pressed, when its new one says
+        that it is done: "Archive report 50" and now "Archived". Measured
+        with qwen3-vl:2b and :4b: pressed twice more, and archived each time."""
+        el = command_element(cmd)
+        if cmd.verb != "el_press" or el is None or self.table is None:
+            return ""
+        listed = list(self.table.elements.values())
+        for was in reversed(self._pressed_as):
+            name = element_name(was)
+            if el.get("role") != was.get("role") or not says_done(name, element_name(el)):
+                continue
+            alike = [e for e in listed if e.get("role") == was.get("role") and says_done(name, element_name(e))]
+            if same_place(el, was) or len(alike) == 1 and element_describe(was) not in map(element_describe, listed):
+                return name
+        return ""
+
     def _skips_pressed(self, cmd, timing, assessment) -> bool:
         """Any other press that did its work already. The planner is told once
         for each control: some buttons are for pressing again."""
+        if was := self._was(cmd):
+            self._renamed_told += 1
+            self._not_run(cmd)
+            self._failure(failures.ALREADY_DONE, self._renamed_told <= 1, verb=cmd.verb, attempt=self._renamed_told)
+            now = quote(element_name(command_element(cmd)))
+            self._soft_skip(
+                cmd,
+                timing,
+                assessment,
+                f"you pressed it when it said {quote(was)}, and now it says {now}: that is done, and another press "
+                "would do it again or undo it. If nothing of the task is left, write done.",
+                hold=True,
+            )
+            if self._renamed_told > MAX_ALREADY_DONE:
+                self.killswitch.trigger(f"{quote(was)} was pressed once, and I could not confirm that this is all")
+            elif self._renamed_told > 1:
+                self._done_summary = f"{quote(was)} was pressed once, and now it says {now}"
+            return True
         if not (came := self._pressed_before(cmd)):
             return False
         del self._pressed[element_describe(command_element(cmd))]

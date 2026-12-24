@@ -346,6 +346,8 @@ def test_a_name_that_is_nowhere_is_pointed_out_once_before_it_is_sent(monkeypatc
         session(monkeypatch, PICKUP, [first, again, ENOUGH], [page(*PARCEL)], way="steps", step_done=0.0)
     )
     assert 'the user also said "Mara", which is in no field and no choice' in prompts[1]  # and not Wednesday
+    # Not the name alone: qwen3-vl:4b wrote only that where the whole message belonged.
+    assert '("arrange a pickup for Mara on Wednesday")' in prompts[1]
     assert ran[:4] == ['type #1 "Oskar"', "press #2", 'type #1 "Mara"', "press #3"]
 
 
