@@ -91,6 +91,10 @@ shut down by GitHub, two lost contact); of their tasks only the five that a log 
 are counted, all failed.
 Between 3 and 5 of 23 there is no difference that so few tasks could show.
 
+Two of the 8B model's failures were the test's: it wrote the right answer on Glidepath's
+answer card, as the prompt asks, or in its "done", and only speech was counted. Cards count
+now; the table is left as it was judged.
+
 These models are not fit for whole tasks. The rows were judged
 again with today's rules, which are stricter: a model that is still pressing when it is
 cut off has not finished, silence is no answer to "that button does not exist", and a "no"

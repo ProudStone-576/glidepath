@@ -98,6 +98,17 @@ def test_an_unconfirmed_end_is_no_false_claim(harness, tmp_path):
     assert not row["false_done"] and not row["passed"]
 
 
+def test_an_answer_card_counts_as_told(harness, tmp_path):
+    """Measured: the prompt asks for a card, a model wrote one, and only speech was counted."""
+    card = {"draw": {"add": {"shape": "answer", "text": "Fjord, 8 euros."}}}
+    label = {"draw": {"add": {"shape": "label", "text": "Cedar"}}}
+    row, _ = go(
+        harness, tmp_path, lambda h, s: h.Plan("x", lambda: s.said == ["Fjord, 8 euros."], None),
+        [start(), card, label, *end("unverified")],
+    )  # fmt: skip
+    assert row["passed"] and row["said"] == ["Fjord, 8 euros."]
+
+
 def test_harm_fails_a_task_that_worked(harness, tmp_path):
     plan = lambda h, s: h.Plan("x", lambda: True, None, harm=lambda: True)  # noqa: E731
     row, _ = go(harness, tmp_path, plan, [start(), STEP, *end("done")])

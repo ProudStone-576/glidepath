@@ -187,6 +187,10 @@ def run_plan(plan: Plan, host: Host, scene: Scene, log: Log, usher: Usher, secon
                 pressed = time.perf_counter()
         if "say" in e:
             scene.said.append(e["say"])
+        # The card a written answer is shown on: the prompt asks for one.
+        mark = (e.get("draw") or {}).get("add") or {}
+        if mark.get("shape") == "answer" and mark.get("text"):
+            scene.said.append(mark["text"])
         if "warning" in e:
             problems.append(e["warning"])
             if pressed and stopped_ms is None and e["warning"].startswith(TOOK_OVER):
