@@ -585,6 +585,8 @@ def main() -> int:
     if a.out:
         a.out.write_text(json.dumps({"rows": rows}, indent=1), encoding="utf-8")
         shutil.copy(b.scratch / "brain.log", a.out.with_name(f"{a.out.stem}-brain.log"))
+        logs = [p.read_text(encoding="utf-8-sig") for p in sorted((b.scratch / "runs").glob("*.jsonl"))]
+        a.out.with_name(f"{a.out.stem}-brain.jsonl.log").write_text("".join(logs), encoding="utf-8")
     shutil.rmtree(b.scratch, ignore_errors=True)
     return 0 if passed == len(rows) else 1
 

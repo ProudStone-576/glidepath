@@ -504,3 +504,49 @@ def test_client_clock_mapping_needs_both_clocks():
     assert client_to_session(None, f) is None
     assert client_to_session(4.5, None) is None
     assert client_to_session(4.5, Frame(b"", 1, 1, 10.0)) is None
+
+
+# ------------------------------------------------------------------ slips of small models, measured in benchmarks/eval
+TWENTY = dict(SEARCH, n=20)
+
+
+def understood(line, *els):
+    parser = LineParser(width=W, height=H, elements=table(*els))
+    (p,) = parser.feed(line + "\n")
+    p = parser.again(p) if isinstance(p, Rejected) else p
+    assert parser.count == 1
+    return p
+
+
+@pytest.mark.parametrize(
+    "line, meant",
+    [
+        *(("press 20", "press #20"), ("press #20 [left]", "press #20"), ("click #20 [x1]", "press #20")),
+        *(('press #20 "Search"', "press #20"), ("click #20 Search", "press #20"), ("focus #20 [left]", "focus #20")),
+        *(('type #1 "june" [left]', 'type #1 "june"'), ("click 60 30 [right] [x2]", "click 60 30 right x2")),
+    ],
+)
+def test_a_slip_that_leaves_no_doubt_is_read_as_meant(line, meant):
+    p = understood(line, FIELD, TWENTY)
+    assert isinstance(p, Command) and p.raw == meant
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        *("press 21", "press #20 [right]", "press #20 [x2]", 'press #20 "Send"', "press #20 Se", "press #20 left"),
+        *("click 60 30 [now]", "click 600 30 [left]", "press 20 Search"),
+        *("press #20 (ok)", "click 60 30 (ok)", 'type #1 "june" (ok)'),  # copied from what already ran
+    ],
+)
+def test_what_could_mean_something_else_is_still_refused(line):
+    p = understood(line, FIELD, TWENTY)
+    assert isinstance(p, Rejected) and p.raw == line
+
+
+def test_a_disabled_control_is_not_pressed_by_a_slip_either():
+    assert "disabled" in understood("press #20 [left]", FIELD, dict(TWENTY, enabled=False)).reason
+
+
+def test_one_digit_stays_a_key():
+    assert understood("press 2", FIELD, SEARCH).args == {"keys": ["2"]}

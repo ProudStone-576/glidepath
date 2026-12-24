@@ -32,6 +32,7 @@ from ..commands import (
     MUTATING,
     NORM1000,
     PIXELS,
+    VERB_ALIASES,
     Command,
     LineParser,
     Rejected,
@@ -141,6 +142,17 @@ def _action(cmd: Command) -> str:
     compared, never shown to the model."""
     el = cmd.args.get("element")
     return f"{cmd.as_written}\n{el.get('role')} {element_name(el)}" if isinstance(el, dict) else cmd.as_written
+
+
+# Lines that decide where the next keys go.
+AIMS = frozenset({"click", "double", "drag", "open", "el_press", "el_focus", "el_type"})
+
+
+def _aims(raw: str) -> bool:
+    """A refused line that would have moved the focus or typed something."""
+    word = re.match(r"[A-Za-z_]+", raw)
+    verb = word[0].lower() if word else ""
+    return VERB_ALIASES.get(verb, verb) in AIMS | {"press", "type", "focus"}
 
 
 def _same_view(before, now) -> bool:
@@ -1686,9 +1698,10 @@ class Brain:
         text_parts: list[str] = []
 
         done_queued = False
+        adrift = None  # the refused line that should have picked where keys go
 
         def handle(parsed: list, now: float, ls: float | None) -> None:
-            nonlocal n_cmds, done_queued
+            nonlocal n_cmds, done_queued, adrift
             pt = getattr(self.provider, "timing", None) if action is None else None
             headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
             for p in parsed:
@@ -1698,10 +1711,25 @@ class Brain:
                     self._log("after_done", turn=turn, raw=p.raw)
                     continue
                 if isinstance(p, Rejected):
+                    p = parser.again(p)
+                if isinstance(p, Rejected):
                     self.print(f"rejected: {p.raw!r} ({p.reason})")
                     self.feedback.append(f"rejected {p.raw!r}: {p.reason}")
                     self._log("rejected", raw=p.raw, reason=p.reason)
+                    if _aims(p.raw):
+                        adrift = p.raw
                     continue
+                if adrift is not None and p.verb in ("type", "press", "hold"):
+                    # Measured: a click the parser refused, and the file name
+                    # and Return after it went to whatever had the focus.
+                    self.print(f"skipped: {p.raw!r} (after a refused line)")
+                    self.feedback.append(
+                        f"{p.as_written.split(chr(10))[0]} did not run: it relied on {adrift!r}, which was rejected."
+                    )
+                    self._log("skipped_after_rejected", verb=p.verb, turn=turn)
+                    continue
+                if p.verb in AIMS:
+                    adrift = None
                 n_cmds += 1
                 t = ActionTiming(
                     turn=turn,

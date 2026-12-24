@@ -189,3 +189,32 @@ def test_the_same_text_into_the_same_field_is_never_progress(line, stuck):
             brain._repeat_blocked = [line]
         assert brain._after_repeat(changes, result) is (stuck and n == 2)
     assert result.status == ("stuck" if stuck else "max_turns")
+
+
+# ------------------------------------------------------------------ a line that was refused, and the keys after it
+def _typed(backend):
+    return [e.text for e in backend.posted if e.kind == "unicode"]
+
+
+@pytest.mark.parametrize("refused", ["click 746 9999", "click 1 1 [now]", "press #20", "type #3"])
+def test_text_after_a_refused_click_goes_nowhere(refused):
+    """Measured with qwen3-vl:4b: the click on New folder was refused, and
+    the folder's name and Return went to whatever had the focus."""
+    brain, provider, backend, _ = _live([f'{refused}\ntype "Cedar"\npress enter\n', 'done "x"\n'], max_turns=2)
+    asyncio.run(brain.run("make a folder"))
+    assert backend.posted == []
+    feedback = provider.calls[1]["messages"][1].content
+    assert f'type "Cedar" did not run: it relied on {refused!r}' in feedback
+
+
+def test_text_after_the_next_click_that_is_understood_runs():
+    lines = 'click 746 9999\ntype "lost"\nclick 20 20\ntype "Cedar"\n'
+    brain, _, backend, _ = _live([lines, 'done "x"\n'], max_turns=2)
+    asyncio.run(brain.run("make a folder"))
+    assert _clicks(backend) == 1 and _typed(backend) == ["Cedar"]
+
+
+def test_a_refused_line_that_aims_at_nothing_holds_no_text_back():
+    brain, _, backend, _ = _live(['wait forever\ntype "Cedar"\n', 'done "x"\n'], max_turns=2)
+    asyncio.run(brain.run("write it"))
+    assert _typed(backend) == ["Cedar"]

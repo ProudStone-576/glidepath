@@ -404,6 +404,38 @@ def test_after_a_submit_a_failed_check_is_inconclusive():
     assert judge_in_brain(screen_texts(HOME), commits=1) == "inconclusive"
 
 
+@pytest.mark.parametrize("page_comes, verdict", [(True, "verified"), (False, "inconclusive")])
+def test_the_page_a_submit_leads_to_may_take_a_moment(page_comes, verdict):
+    """Measured on Windows: judged on the page before it, results on screen a moment later."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from glidepath.server.dispatch import SessionBrain
+
+    shown = [screen_texts(HOME), None, screen_texts(WATCH if page_comes else HOME)]
+
+    async def fresh(wait=None):
+        return shown.pop(0) if len(shown) > 1 else shown[0]
+
+    async def news(timeout):
+        await asyncio.sleep(0.01)
+        return True
+
+    async def no_browser():
+        return None
+
+    brain = SimpleNamespace(
+        _screen_fresh=fresh,
+        _commits=1,
+        gate=SimpleNamespace(declined=0),
+        _read_browser=no_browser,
+        elements=SimpleNamespace(news=news),
+    )
+    o = Outcomes([Subgoal("play the first video", [Check("youtube.com/watch")])])
+    o.baseline(screen_texts(HOME))
+    assert asyncio.run(SessionBrain._judge(brain, o, 0.2, last=True)).kind == verdict
+
+
 UNCHECKABLE = '{"subgoals": [{"goal": "play the first video", "shows": []}]}'
 
 

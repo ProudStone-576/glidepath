@@ -626,6 +626,26 @@ def grid_to_frame(cmd: Command, width: int, height: int) -> Parsed:
     return out
 
 
+def as_meant(line: str, elements=None) -> str | None:
+    """A refused line as a small model clearly meant it, else None. Measured
+    with qwen3-vl:4b and qwen3.5:2b: the brackets of the command list copied
+    along ("press #21 [left]"), a listed control's number without its #
+    ("press 20"), its name written after it. A line copied from the confirmed
+    commands, with its "(ok)", is no new command and stays refused."""
+    s = re.sub(r"""(?<=["'])\s+\[(?:left|x1)\]$""", "", line.strip())  # type #1 "june" [left]
+    if m := re.fullmatch(r"(press|click|focus)\s+(#?)(\d+)\s*(.*)", s, re.I):
+        verb, mark, n, tail = m.groups()
+        el = elements.get(int(n)) if elements is not None and len(n) < 6 else None
+        if isinstance(el, dict) and (mark or len(n) > 1):  # one digit is a key: press 5
+            said = " ".join(tail.strip("\"'").split()).casefold()
+            own = " ".join(element_name(el).split()).casefold()
+            if re.fullmatch(r"(?:\[(?:left|x1)\]\s*)*", tail) or (mark and len(said) >= 3 and said in own):
+                s = f"{verb} #{n}"
+    if re.fullmatch(r"(?:click|double)\s[\d\s,]+(?:\s*\[?(?:left|right|middle|x[1-3])\]?)+", s, re.I):
+        s = s.replace("[", "").replace("]", "")
+    return s if s != line.strip() else None
+
+
 @dataclass
 class LineParser:
     """Feed streamed text; get complete, validated commands back immediately.
@@ -662,6 +682,18 @@ class LineParser:
     def flush(self) -> list[Parsed]:
         line, self.buffer = self.buffer, ""
         return self._line(line) if line.strip() else []
+
+    def again(self, refused: Rejected) -> Parsed:
+        """The command a refused line clearly meant, else the refusal."""
+        meant = as_meant(refused.raw, self.elements)
+        if meant is None:
+            return refused
+        self.count -= 1
+        got = self._line(meant)
+        if not got:
+            self.count += 1
+            return refused
+        return got[0] if isinstance(got[0], Command) else Rejected(refused.raw, got[0].reason, refused.index)
 
     def _line(self, line: str) -> list[Parsed]:
         stripped = line.strip()

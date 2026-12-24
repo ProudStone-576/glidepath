@@ -101,9 +101,13 @@ pub type Drawer = Box<dyn FnMut(&Change)>;
 pub type VoiceSink = Box<dyn FnMut(&[u8])>;
 
 /// Frames are kept this long (and at most KEEP_FRAMES of them), so a slow
-/// model's commands still map to the frame it planned from.
-const KEEP_FOR: Duration = Duration::from_secs(60);
-const KEEP_FRAMES: usize = 240;
+/// model's commands still map to the frame it planned from. Only the place of
+/// the frame and of its windows are kept, not the picture. A model on a CPU
+/// took 66 s for one turn (qwen3-vl:4b, benchmarks/eval): its click was
+/// refused and the task stopped. An old frame lets nothing through: the window
+/// under the point must still be the one that frame showed.
+const KEEP_FOR: Duration = Duration::from_secs(300);
+const KEEP_FRAMES: usize = 1200;
 /// When the elements are read again (in the background, one read at a time).
 /// Input was posted, the app or its windows changed: with the next frame.
 /// The picture changed: no sooner than TABLE_GAP after the last read, and

@@ -1186,9 +1186,21 @@ class SessionBrain(Brain):
             self.cfg.max_turns = min(self.cfg.max_turns, turn + 1)
             self._log("failure", failure=failures.NO_PROGRESS, turn=turn, attempt=self._quiet, retry=False)
 
-    async def _judge(self, o: outcomes.Outcomes, wait: float = FRESH_READ_S) -> outcomes.Verdict:
+    async def _judge(self, o: outcomes.Outcomes, wait: float = FRESH_READ_S, last=False) -> outcomes.Verdict:
+        """`last`: no turn follows this one."""
         await self._read_browser()
+        loop = asyncio.get_running_loop()
+        end = loop.time() + wait
         v = o.judge(await self._screen_fresh(wait))
+        while last and v.kind == "failed" and self._commits and (left := end - loop.time()) > 0:
+            # The page a submit leads to can take a moment, and nobody can be
+            # asked to look again: keep reading (measured on Windows: judged
+            # on the page before it, with the results on screen a moment later).
+            if not await self.elements.news(left):
+                break
+            await self._read_browser()
+            if (texts := await self._screen_fresh(max(0.0, end - loop.time()))) is not None:
+                v = o.judge(texts)
         if v.kind == "failed" and self._commits:
             # Something was submitted. Telling the planner it is not done
             # makes it submit again (measured: one message sent three times).
@@ -1239,7 +1251,7 @@ class SessionBrain(Brain):
             return await self._unchecked(summary, "no plan")
         if not o.checkable:
             return await self._unchecked(summary, "no checks")
-        v = await self._judge(o, DONE_READ_S)
+        v = await self._judge(o, DONE_READ_S, last=self._commits > 0)
         self.last_check = (v.kind, v.detail)
         self._log("outcome_check", verdict=v.kind, detail=v.detail, failures=o.failures)
         if (

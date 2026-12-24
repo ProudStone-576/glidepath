@@ -1268,7 +1268,7 @@ class Session:
 
     async def fresh(self):
         if self.fresh_after is not None:
-            if not await self.ring.wait_for(lambda f: f.t > self.fresh_after, 5):
+            if not await self.ring.wait_for(lambda f: self.ring.pushed > self.fresh_after, 5):
                 raise ValueError("waiting for a fresh frame")
             self.fresh_after = None
 
@@ -1745,7 +1745,7 @@ class Session:
                 # Live act/draw/delegate tools, not the one calling stop (the
                 # Live `task stop` tool runs this and must finish it).
                 cancelled += self.live.cancel_tools()
-            self.fresh_after = self.clock.now()
+            self.fresh_after = self.ring.pushed
             for job in (*(self.unheard() if hush else ()), self.job):
                 if job and not job.done() and job != asyncio.current_task():
                     job.cancel()
