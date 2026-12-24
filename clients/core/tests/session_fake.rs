@@ -2375,3 +2375,32 @@ fn the_elements_come_with_the_title_of_the_window_in_front_and_of_no_other() {
     assert_eq!(second["window"], json!("willow.txt - Notepad"));
     assert_ne!(second["table"], first["table"]);
 }
+
+#[test]
+fn a_switch_while_the_focus_is_read_is_seen_before_anything_is_posted() {
+    // Measured in benchmarks/eval (switched-away): the user brought another
+    // note forward just then. Its text field has the same name, so only the
+    // window tells them apart, and the approved Return went into it.
+    let (mut c, mut brain, h, _shown) = drawing_session(Mode::Drive, vec![]);
+    *h.focus.borrow_mut() = focus(APP.pid, "document", "Text Editor");
+    command(&mut brain, &mut c, json!([cmd("c0", "press a")]));
+    pump_for(&mut c, 320);
+    let state = brain.state();
+    while !brain.idle() {}
+    let mut line = cmd("c1", "press return");
+    line["expect"] = json!({ "front": state["front"], "focus": { "role": "document", "title": "Text Editor" } });
+    let r = command(&mut brain, &mut c, json!([line.clone()]));
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+
+    // Until the reports after that line are out: they read the focus too.
+    pump_for(&mut c, 1500);
+    let reads = *h.focus_reads.borrow();
+    pump_for(&mut c, 300);
+    assert_eq!(*h.focus_reads.borrow(), reads, "quiet");
+    let posted = h.posted.borrow().len();
+    *h.switch_at_focus.borrow_mut() = Some((h.foreground_window.clone(), 7));
+    line["cmd_id"] = json!("c2");
+    let r = command(&mut brain, &mut c, json!([line]));
+    assert_eq!(errors(&r), ["context_changed: another window is in front"]);
+    assert_eq!(h.posted.borrow().len(), posted, "nothing went into the other window");
+}

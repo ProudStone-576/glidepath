@@ -15,6 +15,9 @@ use crate::protocol::{AxElement, DisplayInfo, Mode};
 pub const FIXTURE_JPEG: &[u8] = include_bytes!("../fixtures/frame.jpg");
 pub const FIXTURE_SIZE: [u32; 2] = [1280, 800];
 
+/// A window cell (`FakeCapture::foreground_window`) and what it becomes.
+pub type Switch = (Rc<RefCell<u64>>, u64);
+
 pub struct FakeCapture {
     pub display: DisplayInfo,
     pub windows: Vec<WindowInfo>,
@@ -131,6 +134,8 @@ pub struct FakeAccessibility {
     pub focus: Rc<RefCell<Option<crate::backend::Focused>>>,
     /// How many times `focused` was read (a UI Automation call on Windows).
     pub focus_reads: Rc<RefCell<u32>>,
+    /// The window in front once `focused` was read: the user switched meanwhile.
+    pub switch_at_focus: Rc<RefCell<Option<Switch>>>,
     /// When set, `tree` fails with it (an app too slow to read whole).
     pub tree_error: Rc<RefCell<Option<String>>>,
     /// What `reread` says of any control; None: this backend cannot.
@@ -165,6 +170,9 @@ impl Accessibility for FakeAccessibility {
     }
     fn focused(&mut self) -> Option<crate::backend::Focused> {
         *self.focus_reads.borrow_mut() += 1;
+        if let Some((front, window)) = self.switch_at_focus.borrow_mut().take() {
+            *front.borrow_mut() = window;
+        }
         self.focus.borrow().clone()
     }
     fn begin_tree(&mut self, tag: u32, target: TargetBinding, _region: [f64; 4], _frame: [u32; 2]) -> bool {
@@ -361,6 +369,7 @@ pub struct FakeHandles {
     pub ax_finished: Rc<RefCell<Vec<u32>>>,
     pub focus: Rc<RefCell<Option<crate::backend::Focused>>>,
     pub focus_reads: Rc<RefCell<u32>>,
+    pub switch_at_focus: Rc<RefCell<Option<Switch>>>,
     pub tree_error: Rc<RefCell<Option<String>>>,
     pub one: Rc<RefCell<Option<AxNode>>>,
     pub values_read: Rc<RefCell<Vec<(f64, f64)>>>,
@@ -408,6 +417,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         ax_finished: ax.finished.clone(),
         focus: ax.focus.clone(),
         focus_reads: ax.focus_reads.clone(),
+        switch_at_focus: ax.switch_at_focus.clone(),
         tree_error: ax.tree_error.clone(),
         one: ax.one.clone(),
         values_read: ax.values_read.clone(),

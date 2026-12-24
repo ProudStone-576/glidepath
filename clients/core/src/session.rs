@@ -1335,18 +1335,20 @@ impl<T: Transport> Client<T> {
         let Some(expect) = &c.expect else {
             return Ok(());
         };
+        let focus = expect.focus.as_ref().map(|want| match self.read_focus() {
+            Some((role, title, _)) if role == want.role && title == want.title => Ok(()),
+            _ => Err(format!("{CONTEXT_CHANGED}: the focused element changed")),
+        });
+        // Last, with nothing slow between it and the post. The focus is read
+        // from the app, which takes milliseconds: measured in benchmarks/eval,
+        // the user switched to another note in that time, whose text field has
+        // the same name, and the approved Return went into it.
         if let Some(front) = &expect.front
             && self.front_token().as_deref() != Some(front.as_str())
         {
             return Err(format!("{CONTEXT_CHANGED}: another window is in front"));
         }
-        if let Some(want) = &expect.focus {
-            match self.read_focus() {
-                Some((role, title, _)) if role == want.role && title == want.title => {}
-                _ => return Err(format!("{CONTEXT_CHANGED}: the focused element changed")),
-            }
-        }
-        Ok(())
+        focus.unwrap_or(Ok(()))
     }
 
     /// Drive on the whole screen: a click, drag or scroll lands only on the
