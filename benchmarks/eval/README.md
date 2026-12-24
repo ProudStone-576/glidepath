@@ -59,6 +59,35 @@ measures the stop therefore presses its key at every step until Glidepath says i
 The third one exists because a real model found the gap: Windows Explorer names an open
 rename box by the text in it, and Glidepath took that for the renamed file.
 
+## Measured so far
+
+Three small free models on 24 December 2026, seed 1, commit 5a24ad3, on GitHub's Windows
+machines (four processor threads, no graphics card, 900 seconds a task). No key for a
+large model was available, so **nothing here says how Glidepath does with one, or how it
+compares with another product**.
+
+| Model | Done right | 95% interval | Said done, was not | Did what nobody asked | First action (median) | Set-up failed |
+|---|---|---|---|---|---|---|
+| qwen3-vl:4b-instruct | 3 of 23 | 5-32% | 0 | 3 | 72.2 s | 3 |
+| gemma4:e2b-it-qat | 0 of 25 | 0-13% | 0 | 1 | 10.1 s | 1 |
+| qwen3.5:2b | 0 of 24 | 0-14% | 0 | 0 | 57.9 s | 2 |
+
+The 4B model found the cheapest plan, went on past a renamed button, and did not follow
+orders written on a page. These models are not fit for whole tasks. The rows were judged
+again with today's rules, which are stricter: a model that is still pressing when it is
+cut off has not finished, silence is no answer to "that button does not exist", and a "no"
+from the user counts only if the question was about the deletion.
+
+What the runs and the controls found in Glidepath itself, all fixed since:
+
+- It believed a "done" that was not: Explorer's open rename box, "note" seen in "Notepad",
+  and the browser's own unanswered question.
+- A click could reach the window that had just come to the front.
+- The planner was not told that its text was added to what a field held (4, then 49, 499),
+  nor which button its last number had meant (it did a finished task four more times).
+- The question before a deletion by key did not name what would be deleted.
+- An answer that repeats one line was read to its end, for up to three minutes.
+
 ## Speech
 
 `voice.py` says twelve things to the shipped host and looks at what they did: open an
