@@ -506,7 +506,13 @@ class Scope:
         if effect not in CONSEQUENTIAL - {SUBMIT} or effect in self.permitted or self.names(label):
             return Ruling(OK, effect)
         if not self.known:
-            return Ruling(OK, effect)  # the rest of the gate asks, as it did
+            # No verb these rules know: the rest of the gate asks, as it did. But where the
+            # request speaks of another control here, this one is not what it says. Measured
+            # with qwen3-vl:2b: "tidy the message tray, all 13 messages can be marked as
+            # read", and beside "Clear the tray" it pressed "Delete the tray".
+            others = (o for o in around if str(o.get("role") or "") in ACTING_ROLES and element_name(o) != label)
+            meant = el is not None and any(self.speaks_of(element_name(o)) for o in others)
+            return Ruling(ASK if meant else OK, effect, f"your request does not mention {what}" if meant else "")
         deed = _DEED.match(strip_marks(normalize(label)))
         # "press tab then enter": the user's own key, on something they may not have seen.
         own_key = cmd.verb in ("press", "hold") and _KEY_NAMED.search(self.text)
