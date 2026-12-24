@@ -385,3 +385,16 @@ def test_a_form_button_waits_for_what_the_user_gave(monkeypatch):
     )
     assert 'the user also said "3601"' in prompts[1]
     assert ran[:2] == ['type #1 "3601"', "press #2"]
+
+
+def test_what_was_named_and_pressed_is_not_called_undone(monkeypatch):
+    # Measured with qwen3-vl:4b: "Archive report 9" had become "Archived", the check
+    # for a text that never comes failed, and it pressed the button again.
+    before, after = reports(8, 9), page(("button", "Archive report 8", None), ("button", "Archived", None))
+    turns = [answer(dict(do="press", n=2)), answer(dict(do="tell", text="Archived.")), answer(dict(do="press", n=2))]
+    plan = '{"subgoals": [{"goal": "archive it", "shows": ["archive report 9 started"]}]}'
+    ran, _, _, prompts = asyncio.run(
+        session(monkeypatch, "archive report 9", turns, [before, after], way="steps", step_done=0.5, plan=plan)
+    )
+    assert sum(line == "press #2" for line in ran) == 1
+    assert not any("You wrote done, but" in p for p in prompts)

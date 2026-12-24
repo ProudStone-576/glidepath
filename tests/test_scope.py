@@ -133,6 +133,7 @@ async def session(
     step_done=1.0,
     way="lines",
     models=None,
+    plan='{"subgoals": []}',
 ):
     """Run `request` with a planner that writes `turns`. `screens[i]`: what the
     screen shows once i lines ran. `while_asked`: what it shows after the first
@@ -144,7 +145,7 @@ async def session(
     class Planner(FakeProvider):
         async def stream(self, messages, *a, **kw):
             if messages[-1].content.startswith("You plan how to check"):
-                yield '{"subgoals": []}'
+                yield plan
                 return
             prompts.append(messages[-1].content)
             for line in turns[min(len(prompts), len(turns)) - 1]:

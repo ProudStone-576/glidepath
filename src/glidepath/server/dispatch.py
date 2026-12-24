@@ -897,6 +897,7 @@ class SessionBrain(Brain):
         self._pressed: dict[str, tuple[set[str], str]] = {}  # control -> names on screen and its state when pressed
         self._old_number_told = False
         self._left_out_told: set[bool] = set()
+        self._asked_press: tuple[str, set[str]] | None = None  # the control the user named, and what was shown then
         self._others_told: set[str] = set()  # controls that were another one than the user named
         self._which = False  # the user was asked which of several controls they mean
         self._did: dict | None = None  # the last consequential step that ran (`_did_that_already`)
@@ -1145,6 +1146,8 @@ class SessionBrain(Brain):
         elif cmd.verb == "el_press" and self.table is not None:
             el = command_element(cmd)
             self._pressed[element_describe(el)] = (self._names(self.table), str(el.get("value") or ""))
+            if self.gate.scope is not None and self.gate.scope.names(element_name(el)):
+                self._asked_press = element_describe(el), self._names(self.table)
         if self.gate.weighty is not None and self.gate.weighty[0] is cmd:
             el = self.gate.weighty[1]
             self._did = {"on": element_describe(el), "cmd": cmd, "since": [], "came": "", "again": 0} if el else None
@@ -1758,6 +1761,12 @@ class SessionBrain(Brain):
             # Something was submitted. Telling the planner it is not done
             # makes it submit again (measured: one message sent three times).
             v = outcomes.Verdict("inconclusive", f"after a submit: {v.detail}")
+        elif v.kind == "failed" and (done := self._asked_press_answered()):
+            # The same for a press on the very control the user named, once
+            # the screen answered it. Measured with qwen3-vl:4b: "Archive
+            # report 50" had become "Archived", the planned text was not
+            # there, and told to finish it the model archived it again.
+            v = outcomes.Verdict("inconclusive", f"after {done}: {v.detail}")
         elif v.kind == "verified" and self._nothing_done():
             v = outcomes.Verdict(
                 "inconclusive", f"nothing was done for it, and the screen showed it already: {v.detail}"
@@ -1849,6 +1858,15 @@ class SessionBrain(Brain):
     def _early_head_start(self):
         # A model on this computer cannot be called back once it has begun to read the prompt.
         return None if one_at_a_time(self._took_over or self.provider) else super()._early_head_start()
+
+    def _asked_press_answered(self) -> str:
+        """The control the user named was pressed, and what the screen shows
+        is not what it showed before: which control."""
+        table = self.elements.latest if self.elements is not None else None
+        if self._asked_press is None or table is None:
+            return ""
+        on, before = self._asked_press
+        return f"a press on {on}" if self._names(table) != before else ""
 
     def _nothing_done(self) -> bool:
         """The user wants something done, and no step so far could have done
