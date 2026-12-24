@@ -3,7 +3,7 @@ judged against what the screen shows, without a model (brain/outcomes.py)."""
 
 import pytest
 
-from glidepath.brain.outcomes import Check, Outcomes, Subgoal, normalize, parse_plan, screen_texts
+from glidepath.brain.outcomes import Check, Outcomes, Subgoal, normalize, only_opens, parse_plan, screen_texts
 from glidepath.elements import parse_table
 
 
@@ -154,13 +154,16 @@ async def replay(
     unread_after_first=False,
     after_second=None,
     plan_with_turn=0,
+    base_url=None,
+    calls=None,
 ):
     """Run a planned task in Background with a planner that writes `turns`
     (and PLAN when asked for checks). `after_first`: the element the screen
     shows once the first line ran. `every_line_changes`: each line ran gets a
     new frame (the screen reacts, the subgoal stays unmet). `after_second`: the
     same for the second line. `plan_with_turn`: the checks come once the planner
-    was asked for that turn (a slow answer). Returns (lines run, final task update, planner prompts)."""
+    was asked for that turn (a slow answer). `base_url`: where the model is.
+    `calls`: gets "turn" and "plan" as the model is asked. Returns (lines run, final task update, planner prompts)."""
     import asyncio
     import json
 
@@ -178,10 +181,14 @@ async def replay(
         def __init__(self):
             super().__init__()
             self.name = "test:planner"
+            self.base_url = base_url
 
         async def stream(self, messages, *a, **kw):
             text = messages[-1].content
-            if text.startswith("You plan how to check"):
+            planning = text.startswith("You plan how to check")
+            if calls is not None:
+                calls.append("plan" if planning else "turn")
+            if planning:
                 while len(prompts) < plan_with_turn:
                     await asyncio.sleep(0.005)
                 yield plan or PLAN
@@ -252,6 +259,45 @@ def test_a_done_the_screen_shows_is_verified(monkeypatch):
     assert final["receipt"]["checks"] == [
         {"goal": "play the first video", "shows": ["youtube.com/watch"], "seen": True}
     ]
+
+
+@pytest.mark.parametrize("url, order", [("http://127.0.0.1:11434/v1", ["turn", "plan"]), ("https://api.x.ai/v1", None)])
+def test_a_local_model_is_asked_for_the_checks_after_its_first_reply(monkeypatch, url, order):
+    """It answers one call at a time: the plan ahead of the first turn held the first command back."""
+    import asyncio
+
+    calls = []
+    after = address("https://www.youtube.com/watch?v=abc")
+    turns = [["press #1"], ['done "played it"']]
+    _, final, _ = asyncio.run(replay(monkeypatch, turns, after_first=after, step_done=0.0, base_url=url, calls=calls))
+    assert final["state"] == "done" and final["receipt"]["verdict"] == "verified"
+    assert calls[:2] == (order or calls[:2]) and set(calls[:2]) == {"turn", "plan"}
+
+
+@pytest.mark.parametrize(
+    ("task", "acted", "enough"),
+    [
+        ("switch to relay", ['open "Relay"'], True),
+        ("go to the edge window", ['open "Microsoft Edge"'], True),
+        ("open file explorer and go to pictures", ['open "File Explorer"', 'open "Pictures"'], True),
+        ("open file explorer and go to pictures", ['open "File Explorer"'], False),
+        ("open notepad and write hello", ['open "Notepad"'], False),
+        ("open the second email", ['open "Mail"'], False),
+        ("open notepad", ['open "Notepad"', "press enter"], False),
+        ("open notepad", [], False),
+    ],
+)
+def test_an_app_in_front_answers_only_a_request_to_bring_it_up(task, acted, enough):
+    assert only_opens(task, acted) is enough
+
+
+def test_a_done_without_a_plan_is_not_taken_from_a_blind_decider(monkeypatch):
+    import asyncio
+
+    after = address("https://www.youtube.com/watch?v=abc")
+    turns = [["press #1", 'done "played it"']]
+    _, final, _ = asyncio.run(replay(monkeypatch, turns, after_first=after, plan="sorry", decider="local"))
+    assert final["state"] != "done"
 
 
 def test_a_step_seen_before_the_checks_came_counts(monkeypatch):

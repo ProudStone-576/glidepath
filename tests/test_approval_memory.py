@@ -8,9 +8,13 @@ must not cover a Return in a chat app (the WhatsApp incident, 18 Dec 2026)."""
 import asyncio
 import json
 
+import pytest
+
 from brain_host import as_brain_host
 from test_background_recovery import planner
-from test_server import ack, client, send
+from test_server import ack, client, frame, send
+
+from glidepath.providers.fake import FakeProvider
 
 
 def run(monkeypatch, tasks, front="Notepad"):
@@ -128,10 +132,91 @@ def test_another_window_in_front_drops_the_yes(monkeypatch):
 
 
 def test_approved_lines_carry_the_window_they_were_approved_in(monkeypatch):
-    _, sent = run_windows(monkeypatch, [["press left"], ["press enter", 'done "ok"']], ["w1"])
+    _, sent = run_windows(
+        monkeypatch, [["press left", "press right"], ["press left", "press enter", 'done "ok"']], ["w1"]
+    )
     by_line = {c["line"]: c for c in sent}
-    assert "expect" not in by_line["press left"]  # nothing was approved
+    assert "expect" not in by_line["press right"]  # nothing was approved, and it follows at once
     assert by_line["press enter"]["expect"] == {"front": "w1"}
+
+
+def test_text_right_after_an_open_goes_only_to_the_window_it_brought_up(monkeypatch):
+    turns = [['open "Notepad"', "press ctrl+end", 'type "milk"', "press ctrl+s", "press left", 'done "ok"']]
+    as_brain_host(monkeypatch, "windows")
+    planner(monkeypatch, turns, [])
+
+    async def go():
+        sent = {}
+        async with client("drive", platform="windows", drive_consent=True) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "client.state", held=[], pointer={"x": 0, "y": 0}, front="desk")
+            await send(ws, "input.text.append", text="put milk on the list")
+            async with asyncio.timeout(10):
+                while len(sent) < 5:
+                    event = json.loads(await ws.recv())
+                    if event["type"] == "computer.commands":
+                        for c in event["data"]["cmds"]:
+                            sent[c["line"]] = c.get("expect", {}).get("front")
+                            seen = dict(opened_app="Notepad", ready=True, front="note")
+                            row = dict(cmd_id=c["cmd_id"], at=1, ok=True, error="", observed=seen)
+                            await send(ws, "computer.command.results", results=[row])
+        return sent
+
+    sent = asyncio.run(go())
+    assert sent['open "Notepad"'] is None
+    assert sent["press ctrl+end"] == sent['type "milk"'] == sent["press ctrl+s"] == "note", sent
+    assert sent["press left"] is None  # ctrl+s may have opened a box
+
+
+@pytest.mark.parametrize("line", ["press left", "press enter"])  # without and with a question to the user
+def test_the_first_line_goes_only_to_the_window_the_planner_was_shown(monkeypatch, line):
+    """Another window comes up while the model is answering. Its answer is about the old one."""
+    as_brain_host(monkeypatch, "windows")
+    prompts, sent, holding = [], [], asyncio.Event()
+
+    class Slow(FakeProvider):
+        async def stream(self, messages, *a, **kw):
+            prompts.append(messages[-1].content)
+            if len(prompts) > 1:
+                yield 'say "I see another window."\n'
+                return
+            holding.set()
+            await asyncio.sleep(0.4)
+            yield line + "\n"
+            yield 'type "secret"\n'
+
+    monkeypatch.setattr("glidepath.server.session.get_provider", lambda *_: Slow())
+    state = dict(held=[], pointer={"x": 0, "y": 0})
+
+    async def go():
+        async with client("drive", platform="windows", drive_consent=True) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "client.state", **state, front="w1")
+            await send(ws, "input.text.append", text="fill the form")
+            await holding.wait()
+            await asyncio.sleep(0.2)
+            await send(ws, "client.state", **state, front="w2")
+            async with asyncio.timeout(10):
+                while len(prompts) < 2:
+                    event = json.loads(await ws.recv())
+                    kind, data = event["type"], event["data"]
+                    if kind == "computer.commands":
+                        for c in data["cmds"]:
+                            sent.append(c)
+                            # As the client does: nothing is posted into a window that was not expected.
+                            late = c.get("expect", {}).get("front") not in (None, "w2")
+                            error = "context_changed: another window is in front" if late else ""
+                            row = dict(cmd_id=c["cmd_id"], at=1, ok=not late, error=error)
+                            await send(ws, "computer.command.results", results=[row])
+                            await ws.send(frame(seq=30 + len(sent)))
+                    elif kind == "confirm.request":
+                        await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=True)
+
+    asyncio.run(go())
+    assert [c["line"] for c in sent] == [line], sent
+    assert sent[0]["expect"]["front"] == "w1"
+    if line == "press left":
+        assert "another window came to the front" in prompts[1]
 
 
 def test_a_commit_asks_every_time_in_the_same_window(monkeypatch):

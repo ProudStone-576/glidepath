@@ -111,6 +111,42 @@ def drive(monkeypatch, turns, front_after_open, ready=True):
     return asyncio.run(run())
 
 
+def two_windows(monkeypatch, fronts):
+    """`open "list"` twice, with the token of the window in front after each command."""
+    as_brain_host(monkeypatch, "windows")
+    planner(monkeypatch, [['open "list"'], ['open "list"'], ['say "ok?"']], [])
+
+    async def run():
+        sent = []
+        async with client("drive", platform="windows", drive_consent=True) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="write milk on the list")
+            async with asyncio.timeout(10):
+                while True:
+                    event = json.loads(await ws.recv())
+                    kind, data = event["type"], event["data"]
+                    if kind == "computer.commands":
+                        for c in data["cmds"]:
+                            sent.append(c["line"])
+                            seen = dict(opened_app="notepad", ready=True, front="w1")
+                            row = dict(cmd_id=c["cmd_id"], at=1, ok=True, error="", observed=seen)
+                            await send(ws, "computer.command.results", results=[row])
+                            await send(ws, "client.state", frontmost_app="notepad", front=fronts.pop(0))
+                    elif kind == "task.updated" and data.get("state") in ("done", "stopped", "failed"):
+                        return sent
+
+    return asyncio.run(run())
+
+
+def test_another_window_of_the_same_app_is_not_the_one_that_was_opened(monkeypatch):
+    """Two Notepad windows: the skipped `open` left the user's own in front, and the text went there."""
+    assert two_windows(monkeypatch, ["w2", "w1"]).count('open "list"') == 2
+
+
+def test_the_same_window_is_not_opened_twice(monkeypatch):
+    assert two_windows(monkeypatch, ["w1", "w1"]).count('open "list"') == 1
+
+
 REOPENS = [['open "Notepad"'], ['open "Notepad"'], ['say "ok?"']]
 
 

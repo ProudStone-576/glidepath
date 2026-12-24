@@ -2019,6 +2019,14 @@ fn an_approved_line_runs_only_in_the_window_it_was_approved_in() {
         "{other:?}"
     );
     assert_eq!(h.posted.borrow().len(), posted, "nothing posted in another window");
+
+    // A second window of the very same program is another window too.
+    *h.foreground.borrow_mut() = Some(TargetBinding { pid, start_time: 1 });
+    *h.foreground_window.borrow_mut() = 7;
+    let second = send(&mut c, &mut brain, "c3", json!({ "front": front }));
+    assert!(!second.ok, "{second:?}");
+    *h.foreground_window.borrow_mut() = 0;
+    assert!(send(&mut c, &mut brain, "c4", json!({ "front": front })).ok);
 }
 
 #[test]

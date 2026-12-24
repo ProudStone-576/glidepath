@@ -293,6 +293,7 @@ class Session:
         self.stopped = set()
         self.state = {}
         self.state_t = 0.0  # monotonic time of the last client.state
+        self.fronts = deque(maxlen=16)  # (monotonic time, token) each time another window came to the front
         # When and after which command a line last moved keyboard focus
         # (SessionBrain); a focus report older than that does not count.
         self.focus_moved_t = 0.0
@@ -848,6 +849,8 @@ class Session:
                 if d.get("ax_focus"):
                     self.focus_reports = True  # this client reports focus (WireGate waits for it)
                 self.state_t = time.monotonic()
+                if not self.fronts or self.fronts[-1][1] != d.get("front"):
+                    self.fronts.append((self.state_t, d.get("front")))
                 self.elements.poke()  # a replay may be waiting for this focus
                 if "drive_consent" in d:
                     self.consent = self.drive_consent(d["drive_consent"])
@@ -857,6 +860,8 @@ class Session:
             case "computer.command.results":
                 for r in d["results"]:
                     if r["cmd_id"] == getattr(self, "cmd_id", None):
+                        if isinstance(seen := r.get("observed"), dict) and isinstance(seen.get("front"), str):
+                            self.state["front"] = seen["front"]  # the window an `open` brought up
                         self.resolve(r["cmd_id"], r)
             case "confirm.reply":
                 if d["confirm_id"] != getattr(self, "cmd_id", None):

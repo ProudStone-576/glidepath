@@ -322,7 +322,7 @@
         "ok": {"type": "boolean"},
         "at": {"type": "number", "description": "Client clock (the session ts clock) when the OS event was posted."},
         "error": {"type": "string"},
-        "observed": {"type": "object"}
+        "observed": {"type": "object", "description": "What the client saw. After `open`: opened_app (image name), ready, ms, and front, the client.state.front token of the window it brought up."}
       },
       "examples": [{"cmd_id": "0002", "ok": false, "at": 2.5, "error": "stale_target"}]
     },
@@ -358,7 +358,7 @@
         "pointer": {"type": "object", "required": ["x", "y"], "additionalProperties": false,
                     "properties": {"x": {"type": "number"}, "y": {"type": "number"}}},
         "drive_consent": {"type": "boolean"},
-        "front": {"type": "string", "description": "The window in front as an opaque per-session token: a keyed hash of its process and start time, never a name or anything that identifies the app. Changes when another window comes to the front. The brain binds a user's approval to it."},
+        "front": {"type": "string", "description": "The window in front as an opaque per-session token: a keyed hash of its process, start time and window handle, never a name or anything that identifies the app. Changes when another window comes to the front. The brain binds a user's approval to it."},
         "ax_focus": {"type": "object", "required": ["role", "title"], "additionalProperties": false,
                      "description": "The focused element of the target app (the frontmost app without a target): what Space or Return would press. title is its name (title, description, placeholder, help, else its nearest named ancestor); context is the title and text of the dialog around it. Never a value.",
                      "properties": {"role": {"type": "string"}, "title": {"type": "string"}, "context": {"type": "string"}, "after_cmd": {"type": "string", "description": "cmd_id of the last command the client had run when it read this focus; the brain ignores a focus read that a later focus-moving command may have made stale."}, "settled_ms": {"type": "integer", "minimum": 0, "description": "How long the focus had been unchanged (polled) when it was read after the last command; a read settled for FOCUS_SETTLED_MS counts at once instead of after FOCUS_REPORT_LAG_S."}, "editable": {"type": "boolean", "description": "Optional. false: the client knows the focused element takes no typing (a read-only document, a web page itself). true: it reports an editable value. Absent: unknown."}}}

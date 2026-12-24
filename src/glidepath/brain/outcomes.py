@@ -42,6 +42,26 @@ MIN_CHARS, MAX_CHARS = 3, 80
 PLAN_TIMEOUT_S = 12.0
 PLAN_TOKENS = 400
 
+# A request, or a part of one, that only asks to bring something to the front.
+BRINGS_UP = re.compile(
+    r"(?:(?:please|now|just|can you|could you)\s+)*(?:open|launch|start|show me|go (?:back )?to|switch (?:back )?to|bring up)\b",
+    re.I,
+)
+PARTS = re.compile(r"\s*(?:[,;.]|\band\b|\bthen\b)\s*", re.I)
+
+
+def only_opens(task: str, acted: list[str]) -> bool:
+    """The whole task is to bring things up ("open File Explorer and go to
+    Pictures"), only `open` lines ran, and the last one named what the
+    task's last part asks for. Then the app in front answers the task."""
+    parts = [p for p in PARTS.split(task) if p]
+    opened = [m[1] for line in acted if (m := re.fullmatch(r'open\s+"(.*)"', line.strip()))]
+    if not parts or not opened or len(opened) != len(acted) or not all(BRINGS_UP.match(p) for p in parts):
+        return False
+    wanted = set(re.findall(r"\w{3,}", BRINGS_UP.sub("", parts[-1], count=1).casefold())) - {"the", "window", "app"}
+    return bool(wanted) and wanted <= set(re.findall(r"\w{3,}", opened[-1].casefold()))
+
+
 PROMPT = """You plan how to check a computer task, before it starts. Task:
 {task}
 

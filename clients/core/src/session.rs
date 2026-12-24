@@ -1304,7 +1304,8 @@ impl<T: Transport> Client<T> {
     /// `client.state.front`: the window in front as an opaque token.
     fn front_token(&self) -> Option<String> {
         let b = self.b.capture.foreground()?;
-        Some(format!("{:016x}", self.salt.hash_one((b.pid, b.start_time))))
+        let window = self.b.capture.foreground_window();
+        Some(format!("{:016x}", self.salt.hash_one((b.pid, b.start_time, window))))
     }
 
     /// A line the user approved runs only in the context they approved it
@@ -1436,6 +1437,8 @@ impl<T: Transport> Client<T> {
             "via": opened.via,
             "opened_app": opened.app,
             "ready": opened.ready,
+            // The window it brought up: how the brain knows that it has lost the front since.
+            "front": self.front_token(),
             "ms": started.elapsed().as_millis() as u64,
         }))
     }

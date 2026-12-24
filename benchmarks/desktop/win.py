@@ -102,12 +102,15 @@ def painted() -> bool:
 
 
 def close_new(before: set[int]) -> None:
-    """Close every window that is not in `before`: a File Explorer window is
-    asked to (the desktop is Explorer too), any other app is ended."""
-    for x in windows():
+    """Close every window that is not in `before`: asked to, where its program
+    had a window open before (File Explorer is the desktop too, and a second
+    Notepad window is the first one's program); any other program is ended."""
+    now = windows()
+    older = {x.pid for x in now if x.hwnd in before}
+    for x in now:
         if x.hwnd in before or x.pid == os.getpid() or x.image in SHELL:
             continue
-        if x.image == "explorer":
+        if x.image == "explorer" or x.pid in older:
             user.PostMessageW(x.hwnd, WM_CLOSE, 0, 0)
         elif p := kernel.OpenProcess(0x0001, False, x.pid):  # PROCESS_TERMINATE
             kernel.TerminateProcess(p, 0)

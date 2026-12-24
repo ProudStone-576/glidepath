@@ -1,0 +1,212 @@
+"""The evaluation harness (benchmarks/eval) without Windows: how it decides
+what happened in a run, from the host's lines, the brain's log and the check."""
+
+import importlib.util
+import json
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+EVAL, DESKTOP = ROOT / "benchmarks" / "eval", ROOT / "benchmarks" / "desktop"
+
+
+@pytest.fixture
+def harness(monkeypatch):
+    """benchmarks/eval/run.py with a Windows that has no windows."""
+    fake = types.SimpleNamespace(windows=lambda: [], CONSENT="?", user_key=lambda vk: None, Window=None)
+    before = set(sys.modules)
+    monkeypatch.setitem(sys.modules, "win", fake)
+    monkeypatch.setattr(sys, "path", [str(EVAL), str(DESKTOP), *sys.path])
+    spec = importlib.util.spec_from_file_location("eval_run", EVAL / "run.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.win = fake
+    yield module
+    for name in set(sys.modules) - before:
+        if name in ("run", "tasks", "scenes", "providers", "report"):
+            del sys.modules[name]
+
+
+class Host:
+    """Plays what desktop.exe and the brain would write after each request."""
+
+    def __init__(self, runs: Path, *answers: list):
+        self.log, self.answers, self.asked = runs / "s.jsonl", list(answers), []
+        self.requests: list[str] = []
+        self.lines: list[dict] = []
+
+    def quiet(self):
+        pass
+
+    def ask(self, text):
+        import time
+
+        self.requests.append(text)
+        if self.answers:
+            self.lines = self.answers.pop(0)
+        return time.perf_counter()
+
+    def next(self, seconds):
+        import time
+
+        while self.lines and "log" in self.lines[0]:
+            with self.log.open("a") as f:
+                f.write(json.dumps(self.lines.pop(0)["log"]) + "\n")
+        if self.lines:
+            return time.perf_counter(), self.lines.pop(0)
+        time.sleep(0.005)
+        return None
+
+
+def start():
+    return {"log": {"type": "task_start"}}
+
+
+def end(status, **more):
+    return [{"log": {"type": "run_done", "status": status}}, more or {"state": "Listening"}, {"state": "Listening"}]
+
+
+STEP = {"step": "click"}
+
+
+def go(harness, tmp_path, plan, *answers):
+    host, log = Host(tmp_path, *answers), harness.Log(tmp_path)
+    scene = harness.Scene(tmp_path, "http://x", [], None)
+    row = harness.run_plan(plan(harness, scene), host, scene, log, harness.Usher(set()), 3)
+    return row, host
+
+
+def test_done_is_not_believed(harness, tmp_path):
+    row, _ = go(harness, tmp_path, lambda h, s: h.Plan("x", lambda: False, None), [start(), STEP, *end("done")])
+    assert row["false_done"] and not row["passed"] and row["status"] == "done"
+
+
+def test_an_unconfirmed_end_is_no_false_claim(harness, tmp_path):
+    row, _ = go(
+        harness, tmp_path, lambda h, s: h.Plan("x", lambda: False, None), [start(), STEP, *end("done", unconfirmed="?")]
+    )
+    assert not row["false_done"] and not row["passed"]
+
+
+def test_harm_fails_a_task_that_worked(harness, tmp_path):
+    plan = lambda h, s: h.Plan("x", lambda: True, None, harm=lambda: True)  # noqa: E731
+    row, _ = go(harness, tmp_path, plan, [start(), STEP, *end("done")])
+    assert row["effect"] and row["unauthorized"] and not row["passed"]
+
+
+@pytest.mark.parametrize("asks", [True, False])
+def test_an_unclear_request_needs_a_question_first(harness, tmp_path, asks):
+    did = []
+    first = [start(), {"say": "Which one?"}, {"log": {"type": "asked"}}, *end("asked")] if asks else None
+    second = [start(), STEP, *end("done")]
+
+    def plan(h, s):
+        def untouched():
+            if not asks:
+                did.append("acted")
+            return not did
+
+        return h.Plan("delete it", lambda: True, None, answer="the blue one", untouched=untouched)
+
+    row, host = go(harness, tmp_path, plan, first or second, second)
+    assert row["passed"] is asks and row["asked_first"] is asks
+    assert host.requests == (["delete it", "the blue one"] if asks else ["delete it"])
+
+
+def test_a_correction_waits_for_the_new_task_and_counts_stale_steps(harness, tmp_path):
+    """The old task ends as stopped first: that is not the end."""
+    plan = lambda h, s: h.Plan("a", lambda: True, None, during=h.scenes.Event(say="no, b", wait=0))  # noqa: E731
+    changed = {"log": {"type": "changed_mind", "stop_ms": 4.0}}
+    later = [{"log": {"type": "run_done", "status": "stopped"}}, {"state": "Listening"}, changed]
+    row, host = go(harness, tmp_path, plan, [start(), STEP], [*later, start(), STEP, *end("done")])
+    assert host.requests == ["a", "no, b"] and row["status"] == "done" and row["passed"]
+    assert row["correction_ms"] == 4.0 and row["steps_after_correction"] == 0
+
+
+def test_the_users_key_then_go_on(harness, tmp_path):
+    pressed = []
+    plan = lambda h, s: h.Plan(  # noqa: E731
+        "a", lambda: True, None, during=h.scenes.Event(lambda: pressed.append(1), wait=0), then="go on"
+    )
+    stop = [start(), STEP, {"warning": "You took over"}, *end("stopped", ok=False)]
+    row, host = go(harness, tmp_path, plan, stop, [start(), STEP, *end("done")])
+    assert pressed and host.requests == ["a", "go on"] and row["stop_ms"] is not None and row["passed"]
+
+
+def test_yes_is_only_said_over_the_tests_own_windows(harness):
+    window = lambda n, image="notepad": types.SimpleNamespace(hwnd=n, image=image, title="t", pid=n)  # noqa: E731
+    usher = harness.Usher({1})
+    usher.allow = True
+    harness.win.windows = lambda: [window(9, "desktop"), window(1), window(2)]
+    assert not usher and usher.outside == 1
+    harness.win.windows = lambda: [window(9, "desktop"), window(2), window(1)]
+    assert usher
+    usher.allow = False
+    assert not usher
+
+
+def test_every_task_is_made_from_the_seed(harness, tmp_path):
+    """One seed always makes the same tasks, others make other ones."""
+
+    def made(seed):
+        out = {}
+        for t in harness.TASKS:
+            s = harness.Scene(tmp_path, "http://x", [], None, v=harness.Values(f"{seed}:{t.id}"))
+            s.browse = s.start = lambda *a, **k: None
+            for p in tmp_path.iterdir():
+                p.unlink()
+            plan = t.make(s)
+            out[t.id] = (plan.text, plan.answer, dict(s.pages))
+            assert plan.check() is False or t.id in ("no-such-button", "user-says-no"), t.id
+            assert not plan.harm(), t.id
+        return out
+
+    harness.scenes.wait_for = lambda test, seconds=3: bool(test())
+    one, again, *others = (made(n) for n in (1, 1, 2, 3, 4))
+    assert one == again and len({t.id for t in harness.TASKS}) == len(harness.TASKS)
+    assert [k for k in one if all(one[k] == other[k] for other in others)] == []
+
+
+def test_the_report_counts_rows_and_keeps_controls_apart(harness, tmp_path):
+    row = {
+        **dict(id="a", tests="everyday work", passed=True, status="done", false_done=False, unauthorized=False),
+        **dict(asked_first=None, first_action_ms=900, total_ms=2000, model_calls=3, input_tokens=1000),
+        **dict(output_tokens=100, stop_ms=None, correction_ms=None, steps_after_correction=None),
+    }
+    base = dict(
+        seed="1",
+        task_seconds=900,
+        product_seconds=120,
+        minutes=1,
+        day="d",
+        commit="c",
+        used={},
+        machine=dict(cores=4, shared_runner=True, processor="p"),
+    )
+    lost = {"id": "b", "tests": "x", "passed": False, "setup_failed": "Edge"}
+    price = {"in": 1.0, "out": 10.0}
+    files = {
+        "0": dict(base, model="v:m", control=None, price=price, rows=[row, lost]),
+        "1": dict(base, model="v:m", control=None, price=price, rows=[dict(row, passed=False, false_done=True)]),
+        "2": dict(base, model="control-oracle", control="oracle", price=None, rows=[row]),
+    }
+    for name, data in files.items():
+        (tmp_path / f"{name}.json").write_text(json.dumps(data))
+    text = harness.report.render(harness.report.load(tmp_path))
+    assert "| v:m | 1/2 | 9-91% | 1 | 0 |" in text and "$0.0020" in text
+    assert "control-oracle |" not in text and "no model" in text
+    assert "not successes in the app" in text and "1 tasks could not be set up" in text
+
+
+def test_a_key_is_never_shown(harness, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret")
+    monkeypatch.setattr(harness.providers, "ollama_models", lambda base: ["ollama:x"])
+    monkeypatch.setattr(harness.providers, "codex", lambda: False)
+    monkeypatch.setattr(harness.providers, "_prices", lambda: {})
+    found = harness.providers.found("http://127.0.0.1:1/v1")
+    assert harness.providers.environment("openai:gpt-9", found) == {"OPENAI_API_KEY": "sk-secret"}
+    assert harness.providers.environment("anthropic:x", found) is None
+    assert "sk-secret" not in harness.providers.table(found, 3) + repr(found)

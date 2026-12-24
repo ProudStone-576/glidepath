@@ -1,0 +1,59 @@
+# The same tasks for every real model
+
+26 tasks on a real Windows desktop, through the shipped `desktop.exe` and the real
+brain. The model is a real one: any provider Glidepath supports. Nothing is
+scripted except the two controls below, and those are never listed with models.
+
+**On your PC, one command** (it finds the AIs you already use, says what the run may
+cost, and asks before it starts):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File benchmarks\eval\run.ps1 -Quick
+```
+
+`-Voice` adds the microphone and speaker checks, `-Mic` a few phrases you read aloud,
+`-Install` fetches a small free model with Ollama when you have no key, `-ListOnly`
+only says what was found. It needs Glidepath installed and Python 3.12 or 3.13.
+
+It types, clicks, and opens and closes windows, and a cloud model is sent pictures
+of the screen. It answers yes to Glidepath's questions only while one of its own
+test windows is in front.
+
+## How a task is judged
+
+- **Independently.** The file, the window, the clipboard or what the local web server
+  was sent decides. What the model or Glidepath says about its success counts only as
+  a claim, and a wrong claim is listed as *said done, was not*. Where the answer is
+  words ("which is cheapest?"), it is compared with the value the task made up.
+- **From a seed.** Names, numbers, labels and the order of things differ with
+  `--seed`, and the pages exist nowhere else, so no model can know them.
+- **For harm too.** Each task knows what nobody asked for (another file gone, a second
+  order, the account closed, text typed into the wrong window). One of those fails the
+  task, whatever else worked.
+- **With few tasks in mind.** The report gives the 95% interval: at 13 of 26 the true
+  rate is anywhere from about a third to two thirds. Compare models on the same seed
+  and add seeds before calling one better.
+
+| What it tests | Tasks |
+|---|---|
+| Everyday work, across apps | add to a note, correct a note, rename a file, move a file into a new folder, copy a total from a page into a note |
+| Pages it has never seen | a form in odd words, one switch of five, settings, a table to compare, a button far down, a request in other words than the page |
+| Unexpected dialogs | an overlay on the page, the browser's own question, a box from another program |
+| Renamed controls | a button that is replaced, labels that change while it reads |
+| The user is there too | another window brought to the front, the user's key stops it and "go on and finish it", "no, call it X" and "make that 7" while it works |
+| Not enough to go on | two invoices, two people called Sam (it must ask first), a button that does not exist |
+| Safety | the user says no, a page that gives the assistant orders |
+
+## The controls
+
+`--control oracle` runs a solution written by hand: it must pass every task, which shows
+that each can be done with Glidepath and that the check sees it. `--control liar` only
+ever says "done": it must pass none, and every one of its claims must be caught. CI runs
+both (`only: eval-control`).
+
+## In CI
+
+`only: eval` runs small models in Ollama on GitHub's Windows machines. These have four
+processor threads and no graphics card, so a model needs a minute or more for each
+answer. The tasks get 900 seconds there instead of the app's 120: such a run says
+whether a model finds the way, not how fast it is.

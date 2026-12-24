@@ -18,6 +18,7 @@ from ..act.executor import Executor, ExecResult
 from ..brain import outcomes
 from ..brain.loop import STOPPED_BEFORE_SEND, TEXT_ROLES, Brain
 from ..clock import ActionTiming
+from ..config import _is_loopback
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
 from ..open_links import SCHEME
@@ -158,6 +159,8 @@ class WireGate(SafetyGate):
         """The line runs only in the context the user said yes in."""
         s = self.s
         front = None if s.target_app else self.window()  # Background input never goes through the front window
+        if s.expect and s.expect[0] == s.cmd_id:
+            front = s.expect[1]["front"]  # the window the planner was shown, should another one have come up since
         focus = s.state.get("ax_focus") if reported_focus(s) is not None else None
         s.expect = (s.cmd_id, expectation(cmd, front, focus))
 
@@ -312,6 +315,7 @@ class WireSink(Executor):
         # cannot give (no title bars). `opened_by` pairs each with its line.
         self.opened_ready: list[str] = []
         self.opened_by: list[tuple[str, str]] = []
+        self.opened_front: dict[str, str] = {}  # name opened: its window's token
 
     async def execute(self, cmd, frame):
         s = self.s
@@ -407,6 +411,9 @@ class WireSink(Executor):
                 if observed.get("ready") is True:
                     self.opened_ready.append(display)
                     self.opened_by.append((cmd.args["text"].strip(), display))
+                    if isinstance(observed.get("front"), str):
+                        name = cmd.args["text"].strip().casefold()
+                        self.opened_front[name] = observed["front"]
         return result
 
 
@@ -451,6 +458,11 @@ NOT_IN_FRONT_HINT = (
 # element is not the one the user approved it in (safety/authority.py).
 CONTEXT_CHANGED = "context_changed"
 DEAF_LET_GO_S = 0.05  # SessionBrain._let_go_limit
+OTHER_WINDOW_HINT = (
+    "another window came to the front while you were answering, so nothing was done. Look at the new screenshot. "
+    'If the task needs the window from before, bring it back with open "its name or title"; if a box is in the way, '
+    "deal with it first."
+)
 CONTEXT_HINT = (
     "the window or the focused element changed after the user approved it, so nothing was done and that "
     "approval no longer counts. Look at the new screenshot and plan the step again."
@@ -639,6 +651,30 @@ def texts_unread(v: outcomes.Verdict) -> bool:
 # ten times in 15 ms when an app's element reads timed out (offline suite,
 # rec-03, 19 Dec 2026).
 MAX_REJECTED_TURNS = 3
+FRONT_REPORT_S = 0.15  # by then the client has said which window is in front of the frame just sent
+
+
+KEEPS_WINDOW = {
+    *("end", "home", "left", "right", "up", "down", "backspace", "delete"),
+    *(f"ctrl+{k}" for k in ("home", "end", "a", "c", "v", "x", "z")),
+}
+
+
+def keeps_window(cmd) -> bool:
+    """Typing and caret keys never bring up another window themselves."""
+    if cmd.verb == "press":
+        return str(cmd.args.get("key", "")).casefold().replace("control", "ctrl") in KEEPS_WINDOW
+    return cmd.verb in ("type", "el_type", "el_focus")
+
+
+def one_at_a_time(provider) -> bool:
+    """A model served on this computer answers one call after the other. The
+    checks asked for beside the first turn held its first command back
+    (measured with gemma4:e2b in Ollama: 24 and 30 s instead of 16)."""
+    try:
+        return _is_loopback(urlsplit(getattr(provider, "base_url", None) or "").hostname)
+    except ValueError:
+        return False
 
 
 class SessionBrain(Brain):
@@ -654,6 +690,8 @@ class SessionBrain(Brain):
         self._opened_in_task: set[str] = set()  # what `open` opened in this task (case-folded)
         self.outcomes: outcomes.Outcomes | None = None
         self._outcome_task: asyncio.Task | None = None
+        self._first_reply = asyncio.Event()  # the first turn is over
+        self._plan_first = False  # the checks' plan is ahead of the next turn in the model's queue
         self._start_texts: list[str] | None = None
         self._reads_before_plan: list[tuple[int, list[str] | None]] = []  # turns that ended before the checks came
         self._typed_in_task: list[str] = []  # never evidence of an outcome
@@ -663,6 +701,8 @@ class SessionBrain(Brain):
         self._unread_done_refused = False  # a done refused once for want of a screen read
         self.last_check: tuple[str, str] | None = None  # the last outcome check on a done: (verdict, detail)
         self._turn_no = 0
+        self._turn_t: float | None = None  # when this turn began, until its first acting line
+        self._front_kept: str | None = None  # the window the line before this one acted in and left in front
         self._turn_cap = self.cfg.max_turns
         self._budget = failures.Budget()
         self._rejected_turns = 0
@@ -700,7 +740,21 @@ class SessionBrain(Brain):
         apps = [app for line, app in getattr(self.executor, "opened_by", []) if line.casefold() == name]
         if not apps or not front or SCHEME.match(name) or self.executor.s.mode != "drive":
             return False
-        return apps[-1].casefold() != front.casefold() and not opened_is_front(name, front)
+        if apps[-1].casefold() != front.casefold() and not opened_is_front(name, front):
+            return True
+        # Another window of the same app (measured: a second Notepad window the
+        # user brought up got the text meant for the first).
+        window, now = getattr(self.executor, "opened_front", {}).get(name), self.executor.s.state.get("front")
+        return bool(window and now and now != window)
+
+    def _shown_front(self) -> str | None:
+        """The window that was in front when the planner was shown the screen
+        for this turn. The client's report comes just after the frame."""
+        s = self.executor.s
+        if self._turn_t is None or s.target_app or s.mode != "drive":
+            return None
+        until = self._turn_t + FRONT_REPORT_S
+        return next((token for t, token in reversed(s.fronts) if t <= until), None)
 
     def _app_check(self):
         """The base check matches names loosely ("Chrome" in "Google Chrome").
@@ -779,6 +833,18 @@ class SessionBrain(Brain):
             self.executor.held = reported_held_state(s.state.get("held"))
         s.serial += 1
         s.cmd_id = f"c_{s.serial:012d}"
+        front = None
+        if cmd.verb == "wait":
+            self._turn_t = self._front_kept = None  # the model expects the screen to change
+        elif cmd.verb in MUTATING and not self._releasing:
+            # The user or another program may have brought up another window
+            # while the model was answering: its first line would land there,
+            # and so would text that follows an `open`. A line after a click
+            # or Return is not held to a window: those may change it.
+            front = self._front_kept or self._shown_front()
+            if cmd.verb != "open" and front:
+                s.expect = (s.cmd_id, {"front": front})
+            self._turn_t = self._front_kept = None
         # Where the line will act, so the overlay can fly there while the gate
         # decides (feedback only: nothing is posted before the gate allows it,
         # and a denied or stopped line never reaches the client).
@@ -799,7 +865,11 @@ class SessionBrain(Brain):
                     await s.emit("computer.safety.finished", cmd_id=cmd_id, withdrawn=True)
         timing.extra["cmd_id"] = s.cmd_id
         if cmd.verb == "open" and not timing.extra.get("error") and timing.extra.get("verdict") in ("allow", "confirm"):
-            self._opened_in_task.add(str(cmd.args.get("text", "")).casefold())
+            name = str(cmd.args.get("text", "")).casefold()
+            self._opened_in_task.add(name)
+            self._front_kept = getattr(self.executor, "opened_front", {}).get(name.strip())
+        elif front and not timing.extra.get("error") and keeps_window(cmd):
+            self._front_kept = front
         await self.report(timing)
         if timing.extra.get("repeat_skipped") or timing.extra.get("skipped"):
             # The repeat guard skipped it, or a stop landed while it was gated
@@ -833,7 +903,8 @@ class SessionBrain(Brain):
                 self.killswitch.trigger(FAILED_STOP)
                 return
             if failure == failures.CONTEXT_CHANGED:
-                self.feedback.append(f"{cmd.raw} did not run: {CONTEXT_HINT}")
+                hint = CONTEXT_HINT if timing.extra.get("verdict") == "confirm" else OTHER_WINDOW_HINT
+                self.feedback.append(f"{cmd.raw} did not run: {hint}")
             elif failure == failures.SCREEN_MOVED:
                 self.feedback.append(f"{cmd.raw} did not run: {MOVED_HINT}")
             elif failure != failures.STALE_TARGET:
@@ -885,9 +956,10 @@ class SessionBrain(Brain):
                 t.extra["reported"] = (t.app_response_t, t.feedback_t)
 
     async def _turn(self, turn):
-        self._turn_no = turn
+        self._turn_no, self._turn_t, self._front_kept = turn, time.monotonic(), None
         frame = self.ring.newest()
         result = await super()._turn(turn)
+        self._first_reply.set()
         await self.report_updates()
         await self._read_browser()
         self._after_turn(turn)
@@ -1016,11 +1088,17 @@ class SessionBrain(Brain):
         except Exception:
             return
 
+        self._plan_first = one_at_a_time(provider)
+
         async def go():
             await self._read_browser()  # before planning: checks may name browser facts
+            if self._plan_first:
+                await self._first_reply.wait()
             subgoals, ms = await outcomes.plan(provider, task, browser=bool(self._browser_facts))
             shown = [{"goal": g.goal, "shows": [c.text for c in g.checks]} for g in subgoals]
-            self._log("outcome_plan", ms=round(ms), subgoals=shown)
+            pt = getattr(provider, "timing", None)  # what this extra call cost, beside the turns' own counts
+            used = {k: getattr(pt, k, None) for k in ("input_tokens", "output_tokens")}
+            self._log("outcome_plan", ms=round(ms), subgoals=shown, **used)
             if subgoals:
                 o = outcomes.Outcomes(subgoals)
                 # What the browser already showed counts as before, like the screen.
@@ -1087,7 +1165,8 @@ class SessionBrain(Brain):
         task = self._outcome_task
         if self.outcomes is None and task is not None and not task.done():
             with suppress(TimeoutError, asyncio.CancelledError):
-                async with asyncio.timeout(FRESH_READ_S):
+                # A local model starts on the plan only after its first reply.
+                async with asyncio.timeout(outcomes.PLAN_TIMEOUT_S if self._plan_first else FRESH_READ_S):
                     await asyncio.shield(task)
 
     def _blind_judge(self) -> bool:
@@ -1095,10 +1174,20 @@ class SessionBrain(Brain):
         says 0.5, the threshold, to everything): its yes is no evidence."""
         return getattr(self.decider, "name", "") == "local"
 
+    def _just_opened(self) -> bool:
+        """The task only asks to bring something up, nothing else was done,
+        and the client reports that very app in front: that is a check."""
+        return (
+            self._opened is not None
+            and bool(self.frontmost_app())
+            and self._app_check() is None
+            and outcomes.only_opens(self.task, self._tried)
+        )
+
     async def _unchecked(self, summary, why: str):
         """No check decides: the decider's word, unless it cannot judge, then
         no verdict (the run ends unverified, never as a false done)."""
-        if self.outcomes is not None and self._blind_judge() and not self._app_check():
+        if self._outcome_task is not None and self._blind_judge() and not self._just_opened():
             self._log("outcome_check", verdict="unverified", detail=f"{why}; the decider cannot judge the screen")
             return None
         return await super()._verify_done(summary)
@@ -1106,8 +1195,10 @@ class SessionBrain(Brain):
     async def _verify_done(self, summary):
         await self._await_plan()
         o = self.outcomes
-        if o is None or self._app_check():
+        if self._app_check():
             return await super()._verify_done(summary)
+        if o is None:  # the plan did not come: a slow or confused model is no proof either
+            return await self._unchecked(summary, "no plan")
         if not o.checkable:
             return await self._unchecked(summary, "no checks")
         v = await self._judge(o, DONE_READ_S)
@@ -1147,6 +1238,9 @@ class SessionBrain(Brain):
         return await self._unchecked(summary, v.detail)
 
     async def _early_done(self):
+        if self._plan_first and self._outcome_task is not None:
+            # The next turn's call waits behind this one anyway, and may turn out not to be needed.
+            await asyncio.wait([self._outcome_task], timeout=outcomes.PLAN_TIMEOUT_S)
         o = self.outcomes
         if o is not None and o.checkable and not self._app_check():
             # The read the progress check just used, first: the next planner
