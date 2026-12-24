@@ -10,6 +10,7 @@ newest frame, held modifiers and confirmed commands.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import re
 import sys
 import time
@@ -37,6 +38,7 @@ from ..commands import (
     LineParser,
     Rejected,
     coordinate_space,
+    element_text,
     element_name,
     element_describe,
     parse_line,
@@ -47,6 +49,7 @@ from ..decide.base import Decider
 from ..open_links import SCHEME
 from ..providers.base import Message, Provider
 from ..redact import error_text
+from ..safety.consequence import REPEATED
 from ..safety.gate import AX_FOCUS_FAILED, FOCUS_KEYS, MODIFIER_KEYS, SafetyGate, Verdict, leaves_field_at
 from ..safety.acting import acting
 from ..safety.killswitch import KillSwitch
@@ -56,13 +59,17 @@ from ..types import Frame
 from ..platforms import resolve_platform
 from ..elements import requested_button
 from ..failures import nothing_ran
-from .prompt import build_context, system_prompt
+from .prompt import HISTORY_SHOWN, build_context, system_prompt
 from .stream_guard import StreamGuard
 
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
 # How long a run or batch that ends on an error, a cancel or a closed
 # connection waits for the move back and release that let go of the mouse.
 LET_GO_TIMEOUT_S = 3.0
+# The same button, for text it already submitted, this often in one answer:
+# measured with qwen3-vl:4b, one answer pressed "Print the card" 61 times.
+SAME_SUBMITS = 3
+NEW_SHOWN = 6  # more new names than this is another page, not an answer to the last step
 # The CLI input monitor's interrupt for a key the user pressed. While a
 # terminal confirmation is open it is the user's answer, not a takeover.
 # The Return (or keypad Enter) that closed the prompt can reach the monitor's
@@ -138,10 +145,15 @@ def sends_keys(cmd: Command) -> bool:
 def _action(cmd: Command) -> str:
     """An action as the repeated-step guard compares it. A number names a
     control of its own turn's table: `press #20` on a page that now has another
-    button there is another action. The control's name is app text: it is only
-    compared, never shown to the model."""
+    button there is another action."""
     el = cmd.args.get("element")
     return f"{cmd.as_written}\n{el.get('role')} {element_name(el)}" if isinstance(el, dict) else cmd.as_written
+
+
+def _called(cmd: Command) -> str:
+    """The line with what its number stands for: `press #1 on button "OK"`."""
+    what = element_text(cmd)
+    return f"{cmd.as_written} on {what}" if what else cmd.as_written
 
 
 # Lines that decide where the next keys go.
@@ -390,6 +402,8 @@ class Brain:
         self.ax_chain = ax_chain
         self.user_idle = user_idle
         self.confirmed: list[str] = []
+        self._acted_on: dict[int, str] = {}  # entry of `confirmed` -> the control its number stood for
+        self._seen_names: set[str] = set()  # every control and text shown to the planner so far
         self.feedback: list[str] = []
         self.transcript: list[str] = []
         self.hints: list[str] = []
@@ -1219,16 +1233,8 @@ class Brain:
             self._not_run(cmd)
             if assessment is not None:
                 assessment.cancel()
-            # Close the client's pending check without asking or posting the action.
-            await self.gate.finalize(cmd, Verdict("deny", "repeated action"))
-            timing.dispatched_t = self.clock.now()
-            timing.extra["verdict"] = "deny"
-            timing.extra["repeat_skipped"] = True
             self._repeat_blocked.append("type [redacted]" if cmd.verb in ("type", "el_type") else cmd.as_written)
-            self.confirmed.append(f"{cmd.as_written} (skipped: the same action already ran in the last two turns)")
-            self.print(f"  SKIPPED {cmd.raw}: repeated")
-            self._log("repeat_skipped", line=cmd.raw)
-            self._finish_timing(timing)
+            await self._skip_repeat(cmd, timing, "the same action already ran in the last two turns")
             return
         self._showed = True
         if cmd.verb == "inspect":
@@ -1278,7 +1284,14 @@ class Brain:
                 f"{cmd.as_written} refused: move the pointer to the start point first (move X Y), then hold mouse."
             )
         else:
-            verdict = await self._finalize(cmd, await assessment)
+            verdict = await assessment
+            if self._times_in_a_row(cmd) > SAME_SUBMITS and self._submits_again(cmd, verdict):
+                self._not_run(cmd)
+                why = f"already pressed {SAME_SUBMITS} times in this answer; look at the screen first"
+                self.feedback.append(f"{_called(cmd)} did not run again: {why}")
+                await self._skip_repeat(cmd, timing, why)
+                return
+            verdict = await self._finalize(cmd, verdict)
         timing.extra["verdict"] = verdict.action
         if verdict.fast:
             timing.extra["risk_backend"] = verdict.backend
@@ -1386,6 +1399,8 @@ class Brain:
             status = "ok, simulated"
         if verdict.action == "confirm":
             status += ", would ask user" if self.cfg.dry_run else ""
+        if what := element_text(cmd):
+            self._acted_on[len(self.confirmed)] = what
         self.confirmed.append(f"{cmd.as_written} ({status})")
         self._report(cmd, res.events, verdict, timing)
         if cmd.verb == "note" and res.error is None:
@@ -1603,7 +1618,8 @@ class Brain:
             turn=turn,
             max_turns=self.cfg.max_turns,
             held=self.executor.held.describe(),
-            confirmed=self.confirmed,
+            confirmed=self._history(),
+            fresh=self._new_on_screen(table),
             feedback=self.feedback,
             tasks_summary=self.tasks.summary(),
             notes=self.tasks.notes(a.id) if a and a.status != "done" else [],  # notes(None) includes every task
@@ -1846,6 +1862,25 @@ class Brain:
         no pointing or inspecting, no done."""
         return "say" in self._turn_verbs and self._turn_verbs <= {"say", "note", "task"}
 
+    async def _skip_repeat(self, cmd: Command, timing: ActionTiming, why: str) -> None:
+        # Close the client's pending check without asking or posting the action.
+        await self.gate.finalize(cmd, Verdict("deny", "repeated action"))
+        timing.dispatched_t = self.clock.now()
+        timing.extra["verdict"] = "deny"
+        timing.extra["repeat_skipped"] = True
+        self.confirmed.append(f"{cmd.as_written} (skipped: {why})")
+        self.print(f"  SKIPPED {cmd.raw}: repeated")
+        self._log("repeat_skipped", line=cmd.raw)
+        self._finish_timing(timing)
+
+    def _submits_again(self, cmd: Command, verdict: Verdict) -> bool:
+        return REPEATED in (self.gate.ordered_verdict(cmd, verdict).commit or "")
+
+    def _times_in_a_row(self, cmd: Command) -> int:
+        """How often this answer has now asked for `cmd` with nothing between."""
+        same = itertools.takewhile(_action(cmd).__eq__, reversed(self._turn_actions))
+        return sum(1 for _ in same)
+
     def _repeats(self, cmd: Command) -> bool:
         """Record an action line; True when it should not run: the last two
         turns ran these same actions and this turn is starting a third copy."""
@@ -2002,18 +2037,38 @@ class Brain:
                 if cmd.verb == "press" and "return" in cmd.args.get("keys", []):
                     no_change = True
                     self.feedback.append(
-                        f"No visible screen change after {cmd.as_written}. "
+                        f"No visible screen change after {_called(cmd)}. "
                         "In web browsers or background mode, Return may not submit the form: "
                         "try clicking the Search or Submit button or focusing the field first."
                     )
                 elif cmd.verb in ("click", "double", "el_press"):
                     no_change = True
                     self.feedback.append(
-                        f"No visible screen change after {cmd.as_written}. "
+                        f"No visible screen change after {_called(cmd)}. "
                         "Verify the target position or try a different control."
                     )
             self._last_mutating_cmd = None
         return no_change
+
+    def _history(self) -> list[str]:
+        """`confirmed` with what each number stood for: #1 is another control
+        once the screen changed. Measured with qwen3-vl:4b: it did the task,
+        read "press #20 (ok); press #1 (ok)" and did it four times more."""
+        first = max(0, len(self.confirmed) - HISTORY_SHOWN)
+        return [
+            f"{line} on {self._acted_on[i]}" if i in self._acted_on else line
+            for i, line in enumerate(self.confirmed[first:], first)
+        ]
+
+    def _new_on_screen(self, table) -> list[str]:
+        """The few things on screen that no earlier turn showed, such as the
+        message that says it worked. A new page is all new and says nothing."""
+        if not table:
+            return []
+        names = {n: name for n, el in table.elements.items() if (name := element_name(el))}
+        fresh = {name: n for n, name in names.items() if name not in self._seen_names} if self._seen_names else {}
+        self._seen_names.update(names.values())
+        return [f"#{n} {quote(name[:80])}" for name, n in fresh.items()] if len(fresh) <= NEW_SHOWN else []
 
     def _moved_since_mutation(self, client_t: float | None) -> bool:
         """The ring counted a changed frame since the last click or Return.

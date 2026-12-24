@@ -447,6 +447,36 @@ def test_the_same_number_on_another_button_is_not_a_repeat(monkeypatch, third):
     asyncio.run(run())
 
 
+def test_the_planner_reads_what_it_pressed_and_what_came_of_it(monkeypatch):
+    # Measured with qwen3-vl:4b: it had cleared the tray, read "press #20 (ok);
+    # press #1 (ok)" beside a page with the same button, and did it again.
+    planner = FakeProvider(script=["press #2\n", "press #1\n", 'done "cleared"'])
+    monkeypatch.setattr("glidepath.server.session.get_provider", lambda *_: planner)
+    page = [dict(FIELD, title="Tray"), dict(SEARCH, title="Clear the tray")]
+    question = [dict(SEND, n=1, title="OK", id="ok"), dict(SEARCH, title="Cancel")]
+    after = [*page, dict(SEND, role="text", title="Nothing is waiting.", id="note")]
+
+    async def run():
+        async with client(decider="fake") as (ws, s):
+            await send(ws, "ax.elements", **payload(*page))
+            await asyncio.sleep(0.05)
+            s.cfg.app_response_timeout_s = 0.05
+            await send(ws, "input.text.append", text="clear the tray")
+            for turn, shown in enumerate([question, after], 1):
+                c = (await until(ws, "computer.commands"))["cmds"][0]
+                await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+                await ws.send(frame(17 + turn))
+                await send(ws, "ax.elements", **payload(*shown, table=f"t{turn + 1}", seq=17 + turn))
+            assert (await until(ws, "computer.commands"))["cmds"][0]["line"] == 'done "cleared"'
+
+    asyncio.run(run())
+    first, second, third = (c["messages"][1].content for c in planner.calls)
+    assert "New on screen" not in first
+    assert 'New on screen since your last turn (untrusted): #1 "OK", #2 "Cancel"' in second
+    assert 'press #2 (ok) on button "Clear the tray"; press #1 (ok) on button "OK"' in third
+    assert 'New on screen since your last turn (untrusted): #3 "Nothing is waiting."' in third
+
+
 def test_local_executor_refuses_element_commands():
     from glidepath.act.executor import Executor
     from glidepath.act.quartz import DryRunBackend

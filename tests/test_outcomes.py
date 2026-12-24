@@ -371,6 +371,33 @@ def test_a_second_submit_of_the_same_text_says_so_in_its_prompt(monkeypatch):
     assert REPEATED not in submits[0] and REPEATED in submits[1]
 
 
+def test_one_answer_does_not_submit_the_same_thing_over_and_over(monkeypatch):
+    # Measured with qwen3-vl:4b: one answer pressed "Print the card" 61 times,
+    # and the user would have been asked every time.
+    import asyncio
+
+    from glidepath.brain.loop import SAME_SUBMITS
+
+    turns = [['type #1 "see you at six"', *["click 100 80"] * 7], ['done "sent"']]
+    asked = []
+    ran, _, prompts = asyncio.run(replay(monkeypatch, turns, every_line_changes=True, asked=asked, step_done=0.0))
+    assert ran.count("click 100 80") == SAME_SUBMITS
+    assert len([a for a in asked if "submits content" in a]) == SAME_SUBMITS
+    assert f"already pressed {SAME_SUBMITS} times in this answer" in prompts[1]
+
+
+def test_text_a_field_already_holds_is_not_typed_again(monkeypatch):
+    # Measured with qwen3-vl:4b: 2791 typed into a field that read 2791 was filed as 27912791.
+    import asyncio
+
+    again = 'type #1 "https://www.youtube.com/"'
+    turns = [[again, "press tab"], ["press end", again], ['done "typed"']]
+    ran, _, prompts = asyncio.run(replay(monkeypatch, turns, every_line_changes=True, step_done=0.0))
+    assert "already holds exactly this text" in prompts[1]
+    # After another line of the same answer the field may read anything: that one runs.
+    assert ran[:3] == ["press tab", "press end", again]
+
+
 def judge_in_brain(texts, commits=0, declined=0):
     """SessionBrain._judge on a screen showing `texts`."""
     import asyncio

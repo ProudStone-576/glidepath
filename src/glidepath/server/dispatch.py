@@ -16,10 +16,19 @@ from ..act.quartz import DryRunBackend
 from ..act.events import HeldState
 from ..act.executor import Executor, ExecResult
 from ..brain import outcomes
-from ..brain.loop import STOPPED_BEFORE_SEND, TEXT_ROLES, Brain
+from ..brain.loop import STOPPED_BEFORE_SEND, TEXT_ROLES, Brain, _called
 from ..clock import ActionTiming
 from ..config import _is_loopback
-from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
+from ..commands import (
+    COORD_VERBS,
+    ELEMENT_REF_VERBS,
+    GUIDE_VERBS,
+    MUTATING,
+    Command,
+    command_element,
+    describe_command,
+    parse_line,
+)
 from ..elements import _clean_text
 from ..instant import is_browser
 from ..open_links import SCHEME
@@ -147,6 +156,7 @@ class WireGate(SafetyGate):
         self.held = session.held
         self.line = session.typed_line
         self.pending = session.pending_content
+        self.pending.new_task()
 
     def window(self) -> str | None:
         """Where input goes: the target app in Private mode, else the
@@ -767,6 +777,27 @@ class SessionBrain(Brain):
         self._finish_timing(timing)
         return True
 
+    def skips_retype(self, cmd, timing, assessment) -> bool:
+        """Text for a field that already reads exactly that: typing adds to
+        what is there (measured with qwen3-vl:4b: 2791 became 27912791, and
+        that was filed). Only as an answer's first action: a line before it
+        may have emptied the field since the planner's look."""
+        el = command_element(cmd) if cmd.verb == "el_type" else None
+        if el is None or self._turn_actions or el.get("value") != cmd.args["text"]:
+            return False
+        self._not_run(cmd)
+        if assessment is not None:
+            assessment.cancel()
+        timing.dispatched_t = self.clock.now()
+        timing.extra["verdict"] = "deny"
+        timing.extra["soft"] = True  # not a refusal: the run goes on
+        why = "the field already holds exactly this text; go on with the next step"
+        self.confirmed.append(f"{cmd.as_written} (not run: {why})")
+        self.feedback.append(f"{_called(cmd)} not run: {why}")
+        self._log("retype_skipped")
+        self._finish_timing(timing)
+        return True
+
     def skips_unchosen_window(self, cmd, timing, assessment) -> bool:
         """A window this task did not bring up came to the front. The client
         refuses the line under way, but the next answer is planned on a
@@ -891,6 +922,8 @@ class SessionBrain(Brain):
             return  # no command id, the run goes on
         if self.skips_unchosen_window(cmd, timing, assessment):
             return  # no command id, the run goes on
+        if self.skips_retype(cmd, timing, assessment):
+            return  # no command id, the run goes on
         if cmd.verb == "hold":
             s.mouse_let_go = False
         if not s.local:
@@ -988,7 +1021,7 @@ class SessionBrain(Brain):
             self._budget.clear()
             if self.gate.last_commit is cmd:
                 self._commits += 1
-            self._tried = (self._tried + [cmd.as_written])[-TRIED_KEPT:]
+            self._tried = (self._tried + [_called(cmd)])[-TRIED_KEPT:]
             if cmd.verb == "open" and (note := link_landed_elsewhere(getattr(self.executor, "opened_by", []))):
                 self.feedback.append(note)
             if cmd.verb in ("type", "el_type"):

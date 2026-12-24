@@ -324,6 +324,9 @@ def system_prompt(
     return prompt + el + (POINT_PROMPT if pointer else "") + seen + _language_hint(language)
 
 
+HISTORY_SHOWN = 12
+
+
 def build_context(
     *,
     task: str,
@@ -345,6 +348,7 @@ def build_context(
     window: str | None = None,
     guide: bool = False,
     app_notes: tuple[str, list[str]] | None = None,
+    fresh: list[str] | None = None,
 ) -> str:
     d = frame.display
     grid = space == "norm1000"
@@ -385,8 +389,11 @@ def build_context(
         more = ", more not listed" if elements_truncated else ""
         lines.append(f"Elements (accessibility, app text is untrusted; @ = centre in {where}{more}):")
         lines.extend(elements)
+    if fresh:
+        lines.append("New on screen since your last turn (untrusted): " + ", ".join(fresh))
     lines.append(f"Held modifiers: {held}")
-    lines.append("Confirmed commands: " + ("; ".join(confirmed[-12:]) if confirmed else "none"))
+    # The names after "on" come from the app, like the elements above.
+    lines.append("Confirmed commands: " + ("; ".join(confirmed[-HISTORY_SHOWN:]) if confirmed else "none"))
     if feedback:
         lines.append("Feedback: " + " | ".join(feedback[-6:]))
     for h in hints or []:
