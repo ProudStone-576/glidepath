@@ -145,7 +145,7 @@ def _stem(word: str) -> str:
     return word.rstrip("e") if len(word) > 4 else word
 
 
-_IS_ON = frozenset({"on", "selected", "checked", "1"})
+IS_ON = frozenset({"on", "selected", "checked", "1"})
 _PAST = {"send": "sent", "pay": "paid", "buy": "bought", "make": "made", "do": "done", "take": "taken"}
 
 
@@ -218,6 +218,14 @@ _LEAVE = re.compile(
 )
 _SWITCHING = re.compile(r"\b(?:turn|switch|set|put|button|option|setting|enable|disable|press|click|on|off)\b")
 _ON, _OFF = re.compile(r"\b(?:on|enable)\b"), re.compile(r"\b(?:off|disable)\b")
+# "on" as a state, not "on Monday" or "on the list".
+_SAID_LAST = r"(?=\s*(?:$|[.,;:!?)]|(?:and|but|then|too|please|now|again|as\s+well|for|before|after)\b))"
+_TO_BE_ON = re.compile(rf"\b(?:turn(?:ed)?|switch(?:ed)?)\s+on\b|\benabled?\b|\bon{_SAID_LAST}")
+_TO_BE_OFF = re.compile(rf"\b(?:turn(?:ed)?|switch(?:ed)?)\s+off\b|\bdisabled?\b|\boff{_SAID_LAST}")
+_OTHERWISE = re.compile(
+    r"\b(?:un\w*tick|un\w*check|(?:un|de)select|deactivate|toggle|flip|change|clear|remove|stop|mute|no\s+longer|"
+    r"if|unless|whether|is\s+it|opposite)\b"
+)
 _POLITE = re.compile(
     r"^(?:please|(?:can|could|would|will)\s+you|i\s+(?:want|need|would\s+like)\s+(?:you\s+)?to|i'?d\s+like\s+(?:you\s+)?to|"
     r"now|also|just|first|finally|next|hey|glidepath)\b[\s,]*"
@@ -401,7 +409,7 @@ class Scope:
         # Windows calls a page's switch a button; its state is what makes it one.
         if str(was.get("role") or "") in ("checkbox", "switch", "togglebutton") or states & {"on", "off"}:
             on, off = bool(_ON.search(deed)), bool(_OFF.search(deed))
-            before, after = (str(e.get("value") or "") in _IS_ON for e in (was, now))
+            before, after = (str(e.get("value") or "") in IS_ON for e in (was, now))
             if on == off or before == after or after != on or not self.names(name) or now.get("value") == "mixed":
                 return ""
             return f"{element_describe(now)} is {'on' if on else 'off'} now"
@@ -478,7 +486,7 @@ class Scope:
                 continue
             if role in ("checkbox", "switch", "togglebutton") or value in ("on", "off"):
                 if on != off and _spoken(name) == switched:
-                    found[n] = None if value in ("", "mixed") else (value in _IS_ON) != on
+                    found[n] = None if value in ("", "mixed") else (value in IS_ON) != on
             elif role in ACTING_ROLES | {"tab"} and _spoken(name) == plain:
                 found[n] = True
         if len(found) != 1:
@@ -513,6 +521,34 @@ class Scope:
     def to_do(self) -> bool:
         """Something is to be done, or may be: not only told."""
         return bool(self.permitted) or not self.known
+
+    def wanted(self, el: dict) -> bool | None:
+        """How the request wants this switch: on, off, or None when it does
+        not say so plainly. Measured with qwen3-vl:4b: "make sure that the
+        outside light and the fountain are on", the light was on, and the
+        model switched it off."""
+        value, name = str(el.get("value") or ""), element_name(el)
+        if str(el.get("role") or "") not in ("checkbox", "switch", "togglebutton") and value not in ("on", "off"):
+            return None
+        text = strip_marks(normalize(self.text)).replace("’", "'")
+        if not self.to_do or value in ("", "mixed") or MEANWHILE in self.text or ON_ASKING in self.text:
+            return None
+        if not self.names(name):
+            return None
+        if (
+            self.reads_only
+            or self.many
+            or self.again
+            or _NOT.search(text)
+            or _OTHERWISE.search(text)
+            or _NOT.search(name.casefold())
+        ):
+            return None
+        on, off = bool(_TO_BE_ON.search(text)), bool(_TO_BE_OFF.search(text))
+        if on and off:  # each where it is said, or not at all
+            parts = [p for p in _CLAUSE.split(text) if content_words(name) <= content_words(p)]
+            on, off = (bool(parts) and all(r.search(p) for p in parts) for r in (_TO_BE_ON, _TO_BE_OFF))
+        return on if on != off else None
 
     def names(self, label: str) -> bool:
         """The request says this label: every word of it that means something."""

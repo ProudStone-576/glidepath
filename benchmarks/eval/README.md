@@ -69,6 +69,12 @@ cannot be chosen, and neither can one that the request rules out. What needs no 
 is code: replacing a field's text, picking from a list, scrolling to "report 48", joining
 "Sam Baptiste, please" to the question it answers.
 
+Before any of them is asked, the request itself is held against the screen: when every part
+of it says exactly one control, word for word ("archive report 48", "turn on dark mode and
+save"), the code presses it, through the same gate, and no model is called. Anything else
+goes to the model. The controls that only pretend ("liar", "unfinished") run without this,
+because it would do the task for them.
+
 ## Tasks that were kept apart
 
 `unseen.py` holds 14 tasks that were written before the planner of B, C and D existed.

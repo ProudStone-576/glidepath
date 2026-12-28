@@ -49,6 +49,7 @@ from ..safety.scope import (
     AGREE,
     ASK,
     CONSEQUENTIAL,
+    IS_ON,
     NO,
     OK,
     ACTING_ROLES,
@@ -1102,6 +1103,7 @@ class SessionBrain(Brain):
         self._pressed: dict[str, tuple[set[str], str]] = {}  # control -> names on screen and its state when pressed
         self._pressed_as: list[dict] = []  # the same controls, as they were listed then
         self._names_then: set[str] = set()  # what the screen showed at the last press
+        self._as_wanted: dict[str, int] = {}  # switches it would have moved away from what the user wants
         self._renamed_told = 0  # presses of a control that says by its new name that it is done
         self._old_number_told = False
         self._miswritten_told: set[str] = set()
@@ -1461,6 +1463,14 @@ class SessionBrain(Brain):
     def _names(table) -> set[str]:
         return {name for el in table.elements.values() if (name := element_name(el))}
 
+    def _away_from_wanted(self, el) -> bool | None:
+        """A press would take this switch away from what the request says
+        (True), or to it (False). None: the request does not say."""
+        scope = self.gate.scope
+        if scope is None or el is None or (want := scope.wanted(el)) is None:
+            return None
+        return (str(el.get("value") or "") in IS_ON) == want
+
     def _pressed_before(self, cmd) -> str:
         """What a press on this same control led to, when all that was on the
         screen then still is: the step was done, and the page stayed. "" when
@@ -1475,6 +1485,8 @@ class SessionBrain(Brain):
         if then is None or str(el.get("role") or "") in TEXT_ROLES:
             return ""
         now, value = self._names(self.table), str(el.get("value") or "")
+        if value != then[1] and self._away_from_wanted(el) is False:
+            return ""  # the press before took it away from what the user wants: this one puts it right
         if value != then[1]:
             return f"it is {value or 'off'} now, and another press would undo that"
         new = sorted(now - then[0])
@@ -1491,7 +1503,27 @@ class SessionBrain(Brain):
         said "Signed. Thank you." after the first. The second time the planner
         does this, its task is over: the outcome check says how it went."""
         did, scope = self._did, self.gate.scope
-        if scope is None or scope.again or cmd.verb not in MUTATING:
+        if scope is None or cmd.verb not in MUTATING:
+            return False
+        if cmd.verb in ("el_press", "click", "double"):
+            switch = command_element(cmd) or next((t for t in targets if isinstance(t, dict)), None)
+            if self._away_from_wanted(switch):
+                name, state = element_name(switch), "on" if str(switch.get("value") or "") in IS_ON else "off"
+                self._as_wanted[name] = told = self._as_wanted.get(name, 0) + 1
+                self._not_run(cmd)
+                self._failure(failures.ALREADY_DONE, told <= 1, verb=cmd.verb, attempt=told)
+                if told > 1:
+                    self._done_summary = f"{quote(name)} is {state}"
+                self._soft_skip(
+                    cmd,
+                    timing,
+                    assessment,
+                    f"it is {state} already, as the user wants it, and a press would change that. "
+                    "If nothing of the task is left, write done.",
+                    hold=True,
+                )
+                return True
+        if scope.again:
             return False
         if scope.many:
             return self._skips_pressed(cmd, timing, assessment)

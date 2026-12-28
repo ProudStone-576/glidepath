@@ -943,3 +943,64 @@ def test_what_no_check_can_confirm_ends_with_what_the_page_said(monkeypatch):
     assert ran[:2] == turns[0]
     assert final["receipt"]["verdict"] == "unconfirmed"
     assert final["receipt"]["after"] == ["Filed 7968"]  # not what was there before, nor what was typed
+
+
+@pytest.mark.parametrize(
+    "request_, name, wanted",
+    [
+        ("make sure that the outside light and the fountain are on", "Outside light", True),
+        ("make sure that the outside light and the fountain are on", "Heater", None),
+        ("turn off the heater", "Heater", False),
+        ("switch the heater off and the fountain on", "Heater", False),
+        ("switch the heater off and the fountain on", "Fountain", True),
+        ("turn the heater and the fountain off and the gate on", "Heater", None),  # not said plainly
+        ("enable the weekly summary, please", "Weekly summary", True),
+        ("uncheck the weekly summary on the list", "Weekly summary", None),
+        ("remove the heater on the list", "Heater", None),
+        ("do not turn on the heater", "Heater", None),
+        ("turn the heater off and on again", "Heater", None),
+        ("is the heater on?", "Heater", None),
+        ("order the heater on Monday", "Heater", None),
+        ("toggle the heater", "Heater", None),
+    ],
+)
+def test_which_way_a_switch_is_wanted(request_, name, wanted):
+    for value in ("on", "off"):
+        assert Scope.of(request_).wanted({"role": "checkbox", "title": name, "value": value}) is wanted
+    assert Scope.of(request_).wanted({"role": "checkbox", "title": name, "value": "mixed"}) is None
+    assert Scope.of(request_).wanted({"role": "button", "title": name}) is None
+
+
+def test_a_switch_that_is_as_wanted_is_left_alone(monkeypatch):
+    """Measured with qwen3-vl:4b: the light was on, as wanted; it was switched
+    off, and the press that would have put it right was refused."""
+
+    def garden(light, fountain):
+        return page(("checkbox", "Outside light", light), ("checkbox", "Fountain", fountain))
+
+    turns = [["press #2"], ["press #1"], ["press #1"], ['done "both are on"']]
+    request_ = "make sure that the outside light and the fountain are on"
+    screens = [garden("on", "off"), garden("on", "on")]
+    ran, _, _, prompts = asyncio.run(session(monkeypatch, request_, turns, screens, step_done=0.0))
+    assert ran.count("press #2") == 1 and "press #1" not in ran
+    assert "it is on already, as the user wants it" in prompts[2]
+
+
+def test_a_switch_that_went_the_wrong_way_can_be_put_right(monkeypatch):
+    def garden(light):
+        return page(("checkbox", "Outside light", light), ("button", "Close", None))
+
+    # A page of its own mind: the first press leaves it off.
+    screens = [garden("mixed"), garden("off"), garden("on")]
+    turns = [["press #1"], ["press #1"], ['done "it is on"']]
+    ran, *_ = asyncio.run(session(monkeypatch, "turn on the outside light", turns, screens, step_done=0.0))
+    assert ran.count("press #1") == 2
+
+
+@pytest.mark.parametrize("request_, opened", [("open the statement of March", False), ("open March of War", False),
+                                              ("open the book of April", True), ("open March", True)])  # fmt: skip
+def test_what_the_page_lists_is_no_app(monkeypatch, request_, opened):
+    bank = page(("link", "March", None), ("link", "May", None), ("button", "Erase all statements", None))
+    turns = [["press #1"], ['done "opened"']]
+    ran, *_ = asyncio.run(session(monkeypatch, request_, turns, [bank], step_done=0.0))
+    assert ran[0].startswith("open ") is opened

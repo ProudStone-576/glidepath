@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import math
 import struct
 import sys
@@ -28,7 +29,7 @@ from ..config import split_spec
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
 from ..capture.ring import FrameRing
 from ..clock import SessionClock
-from ..commands import MAX_TYPE_CHARS, quote
+from ..commands import MAX_TYPE_CHARS, element_name, quote
 from ..decide import Question, get_decider
 from ..providers import get_provider
 from ..redact import error_text, redact
@@ -36,7 +37,7 @@ from ..safety.acting import AgentActing, LockUnavailable
 from ..safety import egress
 from ..safety.consequence import PendingContent
 from ..safety.gate import TypedLine
-from ..safety.scope import MEANWHILE, ON_ASKING, answers
+from ..safety.scope import ACTING_ROLES, MEANWHILE, ON_ASKING, answers, content_words
 from ..tasks import TaskStore, demonstrations
 from ..tasks.routines import Recording
 from ..elements import ElementStore
@@ -1247,7 +1248,7 @@ class Session:
             intent = instant.match(
                 text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app
             )
-            if intent is not None:
+            if intent is not None and not (intent.kind == "open" and self.on_the_screen(intent.text)):
                 return self.start_instant(text, intent, mode, decider, user=user)
         self.require_key(provider or self.cfg.provider)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
@@ -1537,6 +1538,19 @@ class Session:
         self.current = None
         await self.publish_tasks(t.id)
         await self.label("Listening")
+
+    def on_the_screen(self, name: str) -> bool:
+        """ "open the statement of March", and there is a link "March": that is
+        no app to start. Only a name of that form; "open Chrome" stays an app
+        whatever the page says."""
+        table = self.elements.latest if self.elements is not None else None
+        if table is None or ":" in name or not re.search(r"\s(?:of|from|for|by|with|about|in|on)\s", name, re.I):
+            return False
+        words = content_words(name)
+        return any(
+            e.get("role") in ACTING_ROLES | {"tab"} and (own := content_words(element_name(e))) and own <= words
+            for e in table.elements.values()
+        )
 
     async def _planner_after_instant(self, t, note, user, reason):
         try:
