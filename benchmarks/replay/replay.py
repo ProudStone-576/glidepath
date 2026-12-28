@@ -530,6 +530,7 @@ async def _play(case: dict, ask: str) -> list[dict]:
         cfg = load_config(plain, overrides)
         cfg.drive_allowed, cfg.data_dir = True, scratch
         cfg.browser_checks = False  # what a page said of itself is not in the log
+        cfg.direct_steps = False  # the recorded decisions are what is replayed
         cfg.max_seconds = TASK_SECONDS
         hub = Hub(cfg)
         async with serve(hub.websocket, "127.0.0.1", 0, max_size=8 << 20, origins=[None]) as server:

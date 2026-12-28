@@ -131,7 +131,7 @@ async def gliding_session(monkeypatch, request, names, after, before=None):
     monkeypatch.setattr("glidepath.server.session.get_provider", lambda *_: Planner())
     monkeypatch.setenv("GLIDEPATH_FAKE_ANSWERS", json.dumps({"risk": 0.1, "step_done": 0.0}))
     async with client(decider="fake") as (ws, s):
-        s.cfg.planner = "lines"
+        s.cfg.planner, s.cfg.direct_steps = "lines", False  # the planner writes the press
 
         async def show(els, dy):
             nonlocal seq

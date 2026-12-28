@@ -439,7 +439,7 @@ class Brain:
         self._acted_on: dict[int, str] = {}  # entry of `confirmed` -> the control its number stood for
         self._run_together = ""  # a field where two texts became one word: 49 for "make that 9"
         self._looked_at: set[str] = set()  # what was on the screen while looking for something further down
-        self._only_looked = False  # this turn only looked further down, and no model was asked
+        self._without_model = False  # no model was asked in this turn
         self._looked_back = 0  # times it looked further up for what had gone past
         self._seen_back: set[str] = set()  # and what was on the screen then
         self._did_something = False  # a step ran that can change something: not a look, a wait or a word
@@ -813,6 +813,11 @@ class Brain:
         if self._hit(x, y) is not button:
             return None
         return f"click {x} {y}"
+
+    def _direct(self, table) -> list[str]:
+        """Lines for a request that needs no planner: the screen has exactly
+        the controls it says. None here."""
+        return []
 
     def _look_down(self, table, history: list[str]) -> list[str]:
         """Lines that look further down a list for the one the request names
@@ -1842,6 +1847,7 @@ class Brain:
         if replan and not self.cfg.guide:
             replan_task = asyncio.create_task(self._replan_watch(request_t))
         action = self._button_action(turn)
+        direct = self._direct(table) if action is None and table is not None else []
         if action is not None:
             # The table is already in frame pixels. Keep the normal parser and risk gate.
             parser.space = PIXELS
@@ -1851,9 +1857,18 @@ class Brain:
 
             self._log("local_button", action=action)
             stream = direct_press()
+        elif direct:
+            parser.space = PIXELS
+            self._without_model = True
+
+            async def as_said():
+                yield "\n".join(direct) + "\n"
+
+            self._log("local_direct", lines=direct)
+            stream = as_said()
         elif stepwise and search:
             parser.space = PIXELS
-            self._only_looked = True
+            self._without_model = True
 
             async def look_down():
                 yield "\n".join(search) + "\n"
@@ -1893,7 +1908,7 @@ class Brain:
 
         def handle(parsed: list, now: float, ls: float | None) -> None:
             nonlocal n_cmds, done_queued, adrift, aimed, aims, runaway
-            pt = getattr(provider, "timing", None) if action is None and not self._only_looked else None
+            pt = getattr(provider, "timing", None) if action is None and not self._without_model else None
             headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
             for p in parsed:
                 if runaway is not None:
@@ -2025,7 +2040,7 @@ class Brain:
                     await aclose()
                 except Exception as exc:
                     self._log("stream_close_failed", error=type(exc).__name__)
-        pt = getattr(provider, "timing", None) if action is None and not self._only_looked else None
+        pt = getattr(provider, "timing", None) if action is None and not self._without_model else None
         ttft = None
         if pt is not None and pt.first_token_at is not None:
             ttft = (pt.first_token_at - pt.request_start) * 1000
@@ -2517,7 +2532,7 @@ class Brain:
                 # judges it; the planner's commands wait for the answer.
                 self._hold = asyncio.Event()
                 early = asyncio.create_task(self._early_done())
-            self._turn_mutated = self._only_looked = False
+            self._turn_mutated = self._without_model = False
             self._inspected = self._showed = self._refused_turn = False
             self._turn_strokes = self._stroke_points = 0
             self._stroke_capped = False
@@ -2566,7 +2581,7 @@ class Brain:
                     result.failed_model = str(getattr(self._took_over or self.provider, "name", "") or "the model")[:80]
                 break
             result.commands += n
-            if self._only_looked:
+            if self._without_model:
                 turn -= 1  # the turns are the model's; this one ends when the screen brings nothing new
             if self.killswitch.stopped:  # also when a line stopped it after the stream ended
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"

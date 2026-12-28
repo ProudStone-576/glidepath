@@ -428,6 +428,7 @@ def test_stale_element_result_replans_on_a_newer_frame(monkeypatch, first, hint)
 
     async def run():
         async with client(decider="fake") as (ws, s):
+            s.cfg.direct_steps = False  # this is about what the planner writes
             await send(ws, "ax.elements", **payload(FIELD, SEARCH))
             await asyncio.sleep(0.05)
             await send(ws, "input.text.append", text="press search")
@@ -490,6 +491,7 @@ def test_the_planner_reads_what_it_pressed_and_what_came_of_it(monkeypatch):
 
     async def run():
         async with client(decider="fake") as (ws, s):
+            s.cfg.direct_steps = False  # this is about what the planner writes
             await send(ws, "ax.elements", **payload(*page))
             await asyncio.sleep(0.05)
             s.cfg.app_response_timeout_s = 0.05

@@ -135,10 +135,13 @@ async def session(
     way="lines",
     models=None,
     plan='{"subgoals": []}',
+    direct=False,
 ):
     """Run `request` with a planner that writes `turns`. `screens[i]`: what the
     screen shows once i lines ran. `while_asked`: what it shows after the first
-    question, before the yes. Returns (lines run, questions, final update, prompts, log)."""
+    question, before the yes. `direct`: what the request says word for word is
+    pressed without the planner; off here, as most tests are about what it
+    writes. Returns (lines run, questions, final update, prompts, log)."""
     from test_server import frame
 
     prompts, ran, asked, seq = [], [], [], 17
@@ -163,7 +166,7 @@ async def session(
     monkeypatch.setenv("GLIDEPATH_FAKE_ANSWERS", json.dumps({"risk": 0.1, "step_done": step_done}))
 
     async with client(decider="fake") as (ws, s):
-        s.cfg.planner = way
+        s.cfg.planner, s.cfg.direct_steps = way, direct
         if models:
             s.cfg.provider, s.cfg.stronger_provider = [*models, ""][:2]
 
@@ -785,3 +788,99 @@ def test_no_proof_while_something_speaks_against_it(monkeypatch, beside, after):
         session(monkeypatch, "archive report 50", [["press #1"], ['done "archived"']], screens, step_done=0.0)
     )
     assert len(prompts) > 1 and final.get("receipt", {}).get("verdict") != "verified"
+
+
+def test_what_the_request_says_word_for_word_needs_no_model(monkeypatch):
+    before = page(("button", "Archive report 5", None), ("button", "Archive report 50", None))
+    after = page(("button", "Archive report 5", None), ("button", "Archived", None))
+    ran, asked, final, prompts = asyncio.run(
+        session(monkeypatch, "please archive report 50", [["press #1"]], [before, after], step_done=0.0, direct=True)
+    )
+    assert ran == ["press #2"] and not prompts and not asked
+    assert final["receipt"]["verdict"] == "verified"  # "Archived": the control itself says it
+
+
+def test_every_part_of_it_in_order_and_the_gate_still_asks(monkeypatch):
+    def prefs(quiet, dark, *more):
+        return page(("switch", "Quiet hours", quiet), ("switch", "Dark mode", dark), ("button", "Save", None), *more)
+
+    screens = [prefs("on", "off"), prefs("on", "on"), prefs("off", "on"), prefs("off", "on", ("text", "Saved", None))]
+    said = "turn on dark mode and turn off quiet hours, then save"
+    ran, _, final, prompts = asyncio.run(session(monkeypatch, said, [["press #1"]], screens, direct=True))
+    assert ran[:3] == ["press #2", "press #1", "press #3"] and not prompts and final["state"] == "done"
+    # Word for word is no yes to what cannot be undone.
+    screens = [page(("button", "Delete account", None)), page(("text", "Gone", None))]
+    ran, asked, *_ = asyncio.run(
+        session(
+            monkeypatch,
+            "delete my account",
+            [['done "x"']],
+            screens,
+            step_done=0.0,
+            direct=True,
+            answer=lambda q: False,
+        )
+    )
+    assert len(asked) == 1 and not ran
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        page(("button", "Archive", None), ("button", "Cancel", None)),  # it asks
+        page(("button", "Archive report 5", None), ("text", "Could not archive it", None)),  # it failed
+        page(("button", "Archive report 5", None)),  # nothing came of it
+    ],
+)
+def test_what_came_of_it_is_for_the_planner_when_it_is_not_plain(monkeypatch, after):
+    before = page(("button", "Archive report 5", None))
+    ran, _, _, prompts = asyncio.run(
+        session(monkeypatch, "archive report 5", [['done "x"']], [before, after], step_done=0.0, direct=True)
+    )
+    assert ran[0] == "press #1" and prompts
+
+
+REQUESTS = page(
+    *(
+        ("button", name, None)
+        for name in ("Archive report 4", "Archive report 48", "Save", "Save and close", "Next", "Next")
+    ),
+    ("switch", "Dark mode", "off"),
+    ("switch", "Quiet hours", "on"),
+    ("button", "Wi-Fi", "off"),  # Windows calls a page's switch a button
+    ("link", "Billing", None),
+    ("field", "Name", ""),
+    ("button", "Don't archive report 7", None),
+)
+
+
+@pytest.mark.parametrize(
+    "request_, pressed",
+    [
+        ("archive report 48", ["Archive report 48"]),
+        ("could you please archive report 4?", ["Archive report 4"]),
+        ("turn dark mode on", ["Dark mode"]),
+        ("turn on wi-fi in the settings", ["Wi-Fi"]),
+        ("turn on dark mode, turn off quiet hours and save it", ["Dark mode", "Quiet hours", "Save"]),
+        ("save and close", ["Save and close"]),
+        ("click on the Billing link", ["Billing"]),
+        # Not a word more, not a word less, and only one of them:
+        ("press next", []),
+        ("archive report 49", []),
+        ("archive report 48 for Sam", []),
+        ("archive report 48, but only if it is old", []),
+        ("don't archive report 48", []),
+        ("archive report 7", []),
+        ("turn off dark mode", []),  # it is off
+        ("turn on dark mode in the mail", []),  # another place
+        ("turn on everything", []),
+        ("press save twice", []),
+        ("what does report 48 say?", []),
+        ("type Sam into the name field", []),
+        ("archive report 4" + MEANWHILE + "archive report 48", []),
+    ],
+)
+def test_only_what_is_said_exactly_is_pressed_without_a_look(request_, pressed):
+    screen = dict(enumerate(REQUESTS, 1))
+    found = Scope.of(request_).direct(screen, "Settings - Edge")
+    assert [screen[n]["title"] for n in found] == pressed

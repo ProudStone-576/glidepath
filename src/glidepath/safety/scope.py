@@ -167,6 +167,11 @@ def content_words(text: str) -> set[str]:
     return {_stem(w) for w in _words(text) if w not in _STOP and (len(w) > 2 or w.isdigit())}
 
 
+def _spoken(text: str) -> list[str]:
+    """The words of it in order, without the small ones around a name."""
+    return [_stem(w) for w in _words(text) if w not in _SMALL]
+
+
 _DEEDS = frozenset(_stem(v) for v in VERBS)
 _FILE_END = re.compile(r"\.[a-z0-9]{2,4}$", re.I)
 
@@ -208,6 +213,13 @@ _LEAVE = re.compile(
 )
 _SWITCHING = re.compile(r"\b(?:turn|switch|set|put|button|option|setting|enable|disable|press|click|on|off)\b")
 _ON, _OFF = re.compile(r"\b(?:on|enable)\b"), re.compile(r"\b(?:off|disable)\b")
+_POLITE = re.compile(
+    r"^(?:please|(?:can|could|would|will)\s+you|i\s+(?:want|need|would\s+like)\s+(?:you\s+)?to|i'?d\s+like\s+(?:you\s+)?to|"
+    r"now|also|just|first|finally|next|hey|glidepath)\b[\s,]*"
+)
+_PRESS_IT = re.compile(r"^(?:press|click|tap|hit|push)\s+(?:on\s+)?(?P<name>\S.*?)(?:\s+(?:button|link|icon|tab))?$")
+_THERE = re.compile(r"\s+(?:in|on|at)\s+(?:the|my|this)\s+(?P<where>[\w' -]+)$")
+_SMALL = frozenset("the a an my your this that it please".split())
 # The way out of an offer, beside the button that takes it.
 _DECLINES = re.compile(
     r"^(?:no\b|not\s+(?:now|today|interested|yet)|(?:maybe\s+|ask\s+me\s+)?later\b|skip\b|decline|dismiss|reject|refuse|deny|"
@@ -391,6 +403,69 @@ class Scope:
         if self.names(name) and says_done(name, element_name(now), finished=True):
             return f"{element_describe(was)} now says “{element_name(now)}”"
         return ""
+
+    def direct(self, elements: dict[int, dict], window: str = "") -> list[int]:
+        """The controls to press, in order, when every part of the request
+        says exactly one control on the screen, word for word, and nothing
+        else: "archive report 48", "turn on dark mode and save". [] when any
+        part does not: then a planner has to look."""
+        if MEANWHILE in self.text or ON_ASKING in self.text:
+            return []
+        if not self.known or not self.permitted or self.many or self.reads_only:
+            return []
+        text = strip_marks(normalize(self.text)).replace("’", "'")
+        if _NOT.search(text):
+            return []
+        whole = self._said_by(text.strip(" .!"), elements, window)
+        if whole:
+            return [whole]
+        found = []
+        for clause in _CLAUSE.split(text):
+            clause = clause.strip()
+            while (m := _POLITE.match(clause)) and m.end():
+                clause = clause[m.end() :].strip()
+            if not clause or _LEAVE.match(clause):
+                continue
+            n = self._said_by(clause, elements, window)
+            if n is None or n in found:
+                return []
+            if n:
+                found.append(n)
+        return found
+
+    def _said_by(self, clause: str, elements: dict[int, dict], window: str) -> int | None:
+        """The one control this part of the request says. 0: a switch that is
+        as wanted already. None: none, or more than one."""
+        while (m := _POLITE.match(clause)) and m.end():
+            clause = clause[m.end() :].strip()
+        if (m := _THERE.search(clause)) and content_words(m["where"]) <= content_words(window) | {"screen", "app"}:
+            clause = clause[: m.start()]
+        on, off = bool(_ON.search(clause)), bool(_OFF.search(clause))
+        plain, switched = _spoken(clause), _spoken(_SWITCHING.sub(" ", clause))
+        if m := _PRESS_IT.match(clause):
+            plain = _spoken(m["name"])
+        found = {}
+        for n, el in elements.items():
+            name, role, value = element_name(el), str(el.get("role") or ""), str(el.get("value") or "")
+            if not name or _NOT.search(strip_marks(normalize(name))):
+                continue
+            if role in ("checkbox", "switch", "togglebutton") or value in ("on", "off"):
+                if on != off and _spoken(name) == switched:
+                    found[n] = None if value in ("", "mixed") else (value in _IS_ON) != on
+            elif role in ACTING_ROLES | {"tab"} and _spoken(name) == plain:
+                found[n] = True
+        if len(found) != 1:
+            return None
+        ((n, press),) = found.items()
+        dialogs = {d for e in elements.values() if (d := element_dialog(e))}
+        if (
+            press is None
+            or not elements[n].get("enabled", True)
+            or dialogs
+            and element_dialog(elements[n]) not in dialogs
+        ):
+            return None
+        return n if press else 0
 
     @property
     def one_control(self) -> str:

@@ -1104,6 +1104,8 @@ class SessionBrain(Brain):
         self._renamed_told = 0  # presses of a control that says by its new name that it is done
         self._old_number_told = False
         self._miswritten_told: set[str] = set()
+        # The controls the request says word for word, once pressed, and what was on the screen then.
+        self._said_presses: tuple[list[dict], list[dict]] | None = None
         self._left_out_told: set[bool] = set()
         self._asked_press: tuple[str, set[str]] | None = None  # the control the user named, and what was shown then
         self._others_told: set[str] = set()  # controls that were another one than the user named
@@ -2066,7 +2068,7 @@ class SessionBrain(Brain):
             self._log("subgoal_met", turn=turn, goals=[g.goal for g in met])
             self._grow(TURNS_PER_SUBGOAL * len(met))
             return
-        if not self._turn_actions or self._only_looked:
+        if not self._turn_actions or self._without_model:
             return
         self._quiet += 1
         nxt = o.next_goal()
@@ -2202,6 +2204,48 @@ class SessionBrain(Brain):
                 self.feedback.append(f"You wrote done, but {v.detail}. Finish that part, or say what went wrong.")
             return 0.0
         return await self._unchecked(summary, v.detail)
+
+    def _direct(self, table) -> list[str]:
+        """ "Archive report 48", and there is one button of that name: a model
+        adds 20 s on a small computer and a chance to be wrong, and nothing
+        else. The gate judges the presses like any other. They end the task
+        when the screen reacted and asks for nothing more; whatever else
+        came is for the planner. Whether it is confirmed is for `_verify_done`."""
+        scope = self.gate.scope
+        if (
+            scope is None
+            or self.cfg.dry_run
+            or self.cfg.guide
+            or self._planned_held
+            or not getattr(self.gate.s.cfg, "direct_steps", False)
+        ):
+            return []
+        now = {n: el for n, el in table.elements.items()}
+        if self._said_presses is None:
+            if self._did_something or self._typed_in_task or table.truncated:
+                return []
+            found = scope.direct(now, table.window or "")
+            if not found or set(found) & self.gate.barred(table):
+                return []
+            self._said_presses = [now[n] for n in found], list(now.values())
+            return [f"press #{n}" for n in found]
+        pressed, before = self._said_presses
+        if not pressed:
+            return []
+        self._said_presses = [], []  # one look at what came of it
+        if any(not c.endswith("(ok)") for c in self.confirmed[-len(pressed) :]):
+            return []
+        was = {(field_key(e), str(e.get("value") or "")) for e in before}
+        news = [e for e in now.values() if (field_key(e), str(e.get("value") or "")) not in was]
+        if not news and len(now) == len(before):
+            return []  # nothing came of it that the list could show
+        for e in news:
+            mine = next((p for p in pressed if p.get("role") == e.get("role") and same_place(p, e)), None)
+            if mine is None and str(e.get("role") or "") in ACTING_ROLES | SETTING_ROLES | TEXT_ROLES:
+                return []  # it asks for something, or another page came
+            if WENT_WRONG.search(element_name(e)):
+                return []
+        return [f"done {quote(' '.join(self.task.split())[:80])}"]
 
     async def _glided_out(self, turn: int) -> None:
         at = getattr(self.executor, "scrolled_at", 0.0)
