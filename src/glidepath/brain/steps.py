@@ -60,8 +60,14 @@ done - nothing is missing.
 SOMETIMES = {
     "add": 'add - put "text" on a new line at the end of field "n". What is there stays.\n',
     "rename": 'rename - give the file "n" the name "text".\n',
+    "folder": 'folder - make a new folder here called "text".\n',
+    "move": 'move - put the file "n" into the folder "to".\n',
     "type": 'type - write "text" where the cursor is.\n',
 }
+NEW_FOLDER = re.compile(r"(?i)\b(folders?|director(?:y|ies)|ordner|verzeichnis\w*)\b")
+MOVES = re.compile(r"(?i)\b(mov\w*|put|place|sort|drag|into|verschieb\w*|leg\w*|einsortier\w*)\b")
+CALLED = re.compile(r"(?i)\b(?:folder|ordner)\s+(?:here\s+)?(?:called\s+|named\s+|namens\s+)?[\"“']?(?P<name>[\w-]+)")
+FOLDER = re.compile(r"(?i)folder|ordner|dossier|carpeta|cartella")  # what Explorer calls its type
 
 FIELDS = {"field", "textarea", "searchfield", "textfield"}
 LISTS = {"combobox", "popup"}
@@ -89,6 +95,8 @@ MEANT = re.compile(
     r"(?:note|file|document|sheet|list|folder|window|page|notiz|datei|dokument|ordner|fenster)\s+"
     r"(?:called\s+|named\s+|namens\s+)?[\"“']?(?P<name>\w[\w.-]*)[\"”']?(?=\s*(?:$|[,.;:!?]|(?:and|then|so|und|dann)\b))"
 )
+# "open the file birch"
+OPENS = r"(?i)\b(?:open|öffne)\s+(?:(?:the|my|this|die|den|das)\s+)?(?:(?:file|folder|note|document|datei|ordner|notiz)\s+)?{}\b"
 ENDS = {"button", "link", "menuitem", "tab", "row", "cell"}  # after pressing one, the screen is another
 
 
@@ -185,7 +193,10 @@ def describe(n: int, e: dict, barred=frozenset()) -> str:
         return f'"{name}"'
     if n in barred:
         return f"{element_role(e)} {name} (not what the user asked for)"
-    line = f"[{n}] {element_role(e)} {name}" if name else f"[{n}] {element_role(e)}"
+    kind = element_role(e)
+    if e.get("file"):
+        kind = "folder" if FOLDER.search(str(value or "")) else "file"
+    line = f"[{n}] {kind} {name}" if name else f"[{n}] {kind}"
     if role in STATES:
         off, on = STATES[role]
         return f"{line}: {on if value in ('on', 'selected', 'checked', '1') else off}"
@@ -207,6 +218,40 @@ def screen(table, barred=frozenset(), task: str = "") -> str:
         else:
             out.append((row, line))
     return "\n".join(line for _, line in out) or "(nothing to read)"
+
+
+def _files(table, task: str) -> tuple[list[int], list[int]]:
+    """The files and folders in view that can be put somewhere, and the
+    folders they can go into, when the request is about that."""
+    rows = [(n, e) for n, e in shown(table, task) if e.get("file") and e.get("enabled", True)]
+    into = [n for n, e in rows if FOLDER.search(str(e.get("value") or ""))]
+    return ([n for n, _ in rows], into) if into and len(rows) > 1 and MOVES.search(task) else ([], [])
+
+
+def _makes_folders(table, task: str) -> bool:
+    """The request speaks of a folder, and the one it names is not there yet.
+    Measured with qwen3-vl:4b: "Folder Grove already exists", and it made it again."""
+    there = {element_name(e).casefold() for _, e in shown(table, task) if e.get("file")}
+    named = {m["name"].casefold() for m in CALLED.finditer(task)}
+    return bool(NEW_FOLDER.search(task)) and bool(there) and not (named and named <= there)
+
+
+def _said_to_move(table, task: str) -> dict[int, int]:
+    """The files the request says to put into a folder, both by name and both
+    in view: file -> folder. Measured with qwen3-vl:4b: "put ember into the
+    folder Grove", and it pressed ember, which only marks it."""
+    files, into = _files(table, task)
+    name = {n: re.escape(element_name(table.elements[n])) for n in files}
+    to = [
+        n
+        for n in into
+        if re.search(rf"(?i)\b(?:into|in|to|under)\s+(?:the\s+|my\s+)?(?:folder\s+)?{name[n]}(?!\w)", task)
+        or re.search(rf"(?i)\bfolder\s+(?:here\s+)?(?:called\s+|named\s+)?{name[n]}(?!\w).*\binto\s+it\b", task)
+    ]
+    if len(to) != 1:
+        return {}
+    said = r"(?i)\b(?:mov\w*|put|place|drag)\s+(?:the\s+|my\s+)?(?:file\s+|folder\s+)?{}(?!\w)"
+    return {n: to[0] for n in files if n != to[0] and re.search(said.format(name[n]), task)}
 
 
 def schema(
@@ -240,6 +285,11 @@ def schema(
 
     text = {"type": "string", "maxLength": 600}
     steps = [step(do, n={"enum": ns}, text=text) for do, ns in kinds.items() if ns and do != "press"]
+    if _makes_folders(table, task):
+        steps.append(step("folder", text=text))
+    files, into = ([n for n in ns if n not in barred] for ns in _files(table, task))
+    if files and into:
+        steps.append(step("move", n={"enum": files}, to={"enum": into}))
     now = [n for n in kinds["press"] if n not in later]
     press = [step("press", n={"enum": ns}) for ns in (kinds["press"], now) if ns]
     steps += press[:1]
@@ -270,6 +320,8 @@ def messages(
     has = {
         "add": any(multiline(e) and e.get("value") for e in els),
         "rename": any(e.get("file") for e in els),
+        "folder": _makes_folders(table, task),
+        "move": bool(_files(table, task)[1]),
         "type": bool(cursor),
     }
     system = SYSTEM.format(
@@ -318,7 +370,17 @@ def read(answer: str) -> dict | None:
     return None
 
 
-LAST = {"open", "rename", "scroll", "wait", "tell", "ask", "done"}  # the screen is looked at again after these
+LAST = {
+    "open",
+    "rename",
+    "folder",
+    "move",
+    "scroll",
+    "wait",
+    "tell",
+    "ask",
+    "done",
+}  # the screen is looked at again after these
 
 
 def _so_far(answer: str) -> dict | None:
@@ -395,8 +457,23 @@ def _rename(e: dict, text: str, modifier: str) -> list[str]:
     return [f"click {x} {y}", begin, *every, f"type {quote(text)}", "press enter"]
 
 
-def scroll(width: int, height: int, up: bool = False) -> list[str]:
-    return [f"scroll {width // 2} {height // 2} 0 {-500 if up else 500}", "wait 300"]
+def put_into(what: tuple[int, int], folder: tuple[int, int], modifier: str) -> list[str]:
+    """A file moved with the keyboard, and the folder open afterwards, where it can be seen."""
+    cut, paste = ("x", "v") if modifier == "ctrl" else ("c", "option+v")
+    return [
+        "click {} {}".format(*what),
+        f"press {modifier}+{cut}",
+        "double {} {}".format(*folder),
+        "wait 500",
+        f"press {modifier}+{paste}",
+    ]
+
+
+SCROLL_PX = 500  # less than a screen, so that nothing is passed over
+
+
+def scroll(width: int, height: int, up: bool = False, by: int = SCROLL_PX) -> list[str]:
+    return [f"scroll {width // 2} {height // 2} 0 {-by if up else by}", "wait 300"]
 
 
 def lines(
@@ -426,12 +503,16 @@ def lines(
     model gives up on what it cannot see, what lies over it is put away."""
     out: list[str] = []
     left: list[str] = []
+    moves = _said_to_move(table, task)
     for s in answer["steps"][:MAX_STEPS]:
         if not isinstance(s, dict):
             continue
         do, n, text = s.get("do"), s.get("n"), str(s.get("text") or "")
+        if do == "press" and n in moves:
+            s = dict(s, do="move", to=moves[n])
+            do = "move"
         e = table.elements.get(n) if isinstance(n, int) else None
-        if do in ("write", "add", "rename", "pick", "press") and e is None:
+        if do in ("write", "add", "rename", "move", "pick", "press") and e is None:
             left.append(f"There is no control {n} on the screen.")
             continue
         if do in ("write", "add", "pick") and text.lstrip().startswith(":") and ":" not in task:
@@ -446,6 +527,21 @@ def lines(
                 out += _rename(file, " ".join(text.split()), modifier)
                 break
             left.append(f"{element_name(e)} is no file.")
+        elif do == "folder" and text:
+            name = " ".join(text.split())
+            if any(e.get("file") and element_name(e).casefold() == name.casefold() for _, e in shown(table, task)):
+                left.append(f'"{_cut(name)}" is there already.')
+                continue
+            out += [f"press {modifier}+shift+n", "wait 400", f"type {quote(name)}", "press enter"]
+            break
+        elif do == "move":
+            rows = dict(shown(table, task))
+            what, into = rows.get(n, {}).get("file"), rows.get(s.get("to"), {}).get("file")
+            if not what or not into or what == into:
+                left.append("A file goes into a folder that is on the screen.")
+                continue
+            out += put_into(what, into, modifier)
+            break
         elif do == "type" and text:
             out.append(f"type {quote(' '.join(text.split()))}")
         elif do == "pick" and text:
@@ -454,6 +550,10 @@ def lines(
                 continue
             out += [f"press #{n}", f"type {quote(text)}", "press enter"]
         elif do == "press":
+            file = dict(shown(table, task)).get(n, {}).get("file") if e.get("role") == "row" else None
+            if file and re.search(OPENS.format(re.escape(element_name(e))), task):
+                out.append("double {} {}".format(*file))  # a press marks a file, as a click does
+                break
             if out and out[-1] == f"press #{n}":
                 continue  # measured with qwen3-vl:4b on Windows: one view button, five times over
             out.append(f"press #{n}")
@@ -468,7 +568,8 @@ def lines(
             named = [n for n, e in shown(table, task) if element_name(e).strip().casefold() == text.strip().casefold()]
             if len(named) == 1 and named[0] not in barred and table.elements[named[0]].get("role") in ENDS:
                 # Measured with qwen3-vl:4b: open "Market", which is a link on the page.
-                out.append(f"press #{named[0]}")
+                file = dict(shown(table, task))[named[0]].get("file")
+                out.append("double {} {}".format(*file) if file else f"press #{named[0]}")
             else:
                 # Measured with qwen3-vl:4b: "my open note birch", and it opened "OneNote".
                 meant = MEANT.search(task) if text.strip().casefold() not in task.casefold() else None

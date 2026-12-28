@@ -6,7 +6,7 @@
 use glidepath_client_core::backend::AxAction;
 use glidepath_client_core::privacy::{AxNode, TargetBinding};
 use glidepath_client_core::protocol::AxElement;
-use glidepath_client_core::session::TYPED_INTO;
+use glidepath_client_core::session::{NO_PRESS, TYPED_INTO};
 
 /// UIA_*ControlTypeId values.
 pub mod control {
@@ -151,10 +151,12 @@ pub fn reads_value(control_type: i32, is_password: bool, under_password: bool) -
 }
 
 /// A field value as the table holds it: at most MAX_VALUE_CHARS characters,
-/// the last of them "…" when there is more.
+/// the last of them "…" when there is more. Lines end with a line feed: an
+/// edit box says CR LF, a rich text editor a bare CR.
 pub fn clip_value(v: &str) -> String {
+    let v = v.replace("\r\n", "\n").replace('\r', "\n");
     match v.char_indices().nth(MAX_VALUE_CHARS) {
-        None => v.to_string(),
+        None => v,
         Some(_) => v.chars().take(MAX_VALUE_CHARS - 1).chain(['…']).collect(),
     }
 }
@@ -357,6 +359,14 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
     let field = matches!(role(e.control_type), "field" | "combobox" | "document");
     Ok(match action {
         AxAction::Focus => UiaAct::Focus,
+        // A file in Explorer: a click selects it, and Invoke is the double click. Measured in
+        // benchmarks/eval: "delete the invoice", and pressing the invoice opened it in Notepad.
+        AxAction::Press if p.invoke && p.selection_item && matches!(role(e.control_type), "row" | "cell") => {
+            if !background {
+                return Err(NO_PRESS.into()); // the session clicks it
+            }
+            UiaAct::Select
+        }
         AxAction::Press if p.invoke => UiaAct::Invoke,
         AxAction::Press if p.toggle => UiaAct::Toggle,
         AxAction::Press if p.selection_item => UiaAct::Select,
@@ -365,7 +375,7 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
         AxAction::Press if field => UiaAct::Focus,
         // Only when no modern pattern is there: one action, chosen here, never a try-and-fall-through.
         AxAction::Press if p.default_action => UiaAct::DefaultAction,
-        AxAction::Press => return Err("bad_command: element has no press action".into()),
+        AxAction::Press => return Err(NO_PRESS.into()),
         AxAction::Insert(_) if e.editor => return Err(TYPED_INTO.into()),
         AxAction::Insert(text) if p.value => {
             let current = current.ok_or("bad_command: could not read the current field value")?;
@@ -398,6 +408,31 @@ mod tests {
         assert_eq!(document_editable(false, Some(true)), Some(false));
         assert_eq!(document_editable(false, Some(false)), Some(true));
         assert_eq!(document_editable(false, None), None); // unknown: as before
+    }
+
+    #[test]
+    fn a_file_is_clicked_not_opened() {
+        let row = |control_type, selection_item| UiaElement {
+            control_type,
+            name: "invoice june".into(),
+            is_enabled: true,
+            process_id: 7,
+            patterns: Patterns {
+                invoke: true,
+                selection_item,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        for kind in [control::LIST_ITEM, control::TREE_ITEM, control::DATA_ITEM] {
+            let file = row(kind, true);
+            assert_eq!(plan_act(&file, &AxAction::Press, None, false), Err(NO_PRESS.into()));
+            assert_eq!(plan_act(&file, &AxAction::Press, None, true), Ok(UiaAct::Select));
+            let entry = row(kind, false);
+            assert_eq!(plan_act(&entry, &AxAction::Press, None, false), Ok(UiaAct::Invoke));
+        }
+        let button = row(control::BUTTON, true);
+        assert_eq!(plan_act(&button, &AxAction::Press, None, false), Ok(UiaAct::Invoke));
     }
 
     #[test]
@@ -683,6 +718,7 @@ mod tests {
         assert_eq!(clip_value(&"x".repeat(MAX_VALUE_CHARS)), "x".repeat(MAX_VALUE_CHARS));
         let cut = clip_value(&"x".repeat(5000));
         assert!(cut.ends_with("x…") && cut.chars().count() == MAX_VALUE_CHARS);
+        assert_eq!(clip_value("one\r\ntwo\rthree\n"), "one\ntwo\nthree\n");
         assert!(
             !property::CACHED.contains(&30045),
             "the value is never in the cache request"

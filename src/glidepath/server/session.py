@@ -879,6 +879,10 @@ class Session:
                     if r["cmd_id"] == getattr(self, "cmd_id", None):
                         if isinstance(seen := r.get("observed"), dict) and isinstance(seen.get("front"), str):
                             self.state["front"] = seen["front"]  # the window an `open` brought up
+                            # The client's next state comes after the next picture. Until then the
+                            # window from before counted, and the lines of the next answer were held to it.
+                            if not self.fronts or self.fronts[-1][1] != seen["front"]:
+                                self.fronts.append((time.monotonic(), seen["front"]))
                         self.resolve(r["cmd_id"], r)
             case "confirm.reply":
                 if d["confirm_id"] != getattr(self, "cmd_id", None):

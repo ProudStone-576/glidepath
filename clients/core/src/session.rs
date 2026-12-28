@@ -209,7 +209,7 @@ pub const TYPED_INTO: &str = "bad_command: this text is typed, not set";
 const KEEP_TABLES: usize = 8;
 /// What has the focus and takes no text (`Expect::text`).
 const NO_TEXT_ROLES: [&str; 7] = ["row", "button", "link", "tab", "menuitem", "checkbox", "radio"];
-const TEXT_FOCUS_WAIT: Duration = Duration::from_millis(300);
+const TEXT_FOCUS_WAIT: Duration = Duration::from_millis(800);
 
 pub struct Client<T: Transport> {
     pub cfg: ClientConfig,

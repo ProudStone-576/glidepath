@@ -516,13 +516,13 @@ def test_what_the_page_glided_past_is_looked_for_further_up(monkeypatch):
     ran, _, _, prompts = asyncio.run(
         session(monkeypatch, "archive report 48", [press, ENOUGH], screens, way="steps", step_done=0.0)
     )
-    assert ran[:5] == ["scroll 64 48 0 500", "wait 300", "scroll 64 48 0 -500", "wait 300", "press #2"]
+    assert ran[:5] == ["scroll 64 48 0 500", "wait 300", "scroll 64 48 0 -250", "wait 300", "press #2"]
     assert "Archive report 48" in prompts[0]  # the model is asked once it is there
     assert steps.PAGE_END not in prompts[0]
     # It is not there at all: up a few times at most, and never round in circles.
     screens = [reports(50, 51, 52)] * 2 + [reports(49, 50, 51)]
     ran, *_ = asyncio.run(session(monkeypatch, "archive report 48", [ENOUGH], screens, way="steps", step_done=0.0))
-    assert ran.count("scroll 64 48 0 -500") <= 4 and "scroll 64 48 0 500" not in ran
+    assert ran.count("scroll 64 48 0 -250") <= 4 and "scroll 64 48 0 500" not in ran
 
 
 @pytest.mark.parametrize(
@@ -655,7 +655,7 @@ def test_a_file_is_one_row_and_its_columns_are_no_fields():
         dict(role="field", title="Street", value="Elm 4", x=220, y=402, w=200, h=20),
     )
     assert steps.screen(t).splitlines() == [
-        "[1] row birch: Text Document, 1 KB",
+        "[1] file birch: Text Document, 1 KB",
         "[5] row Address",
         '[6] field Street: "Elm 4"',
     ]
@@ -794,3 +794,114 @@ def test_the_same_press_twice_in_one_answer_is_one_press():
     todo = dict(left="", steps=[dict(do="press", n=1)] * 5)
     out, _ = steps.lines(todo, screen, 800, 600, task="show the details")
     assert out == ["press #1"]
+
+
+@pytest.mark.parametrize(
+    "task, step, want",
+    [
+        ("open the file birch", dict(do="open", text="birch"), ["double 320 311"]),
+        ("open the file birch", dict(do="press", n=1), ["double 320 311"]),
+        ("delete the file birch", dict(do="press", n=1), ["press #1"]),  # a press marks it, as a click does
+        ("rename birch, then open the folder oak", dict(do="press", n=1), ["press #1"]),
+    ],
+)
+def test_a_file_is_opened_only_when_that_is_meant(task, step, want):
+    # Measured with qwen3-vl:4b on Windows: "delete the invoice", and pressing it opened it in Notepad.
+    out, _ = steps.lines({"steps": [step]}, FILES, 1280, 800, task=task)
+    assert out == want
+
+
+@pytest.mark.parametrize("stretch", [1.0, 2.4, 3.0])  # how much further a page goes than it was told
+@pytest.mark.parametrize("wanted", [1, 7, 33, 48, 60])
+def test_a_long_list_is_searched_until_the_one_named_is_there(stretch, wanted):
+    # Measured on Windows: 1 to 17, 18 to 34, 37 to 51, 52 to 60, and back and forth for "report 48".
+    from types import SimpleNamespace
+
+    from glidepath.brain.loop import Brain
+    from glidepath.safety.scope import Scope
+
+    tall, each, top, history = 768, 45, 0, []
+    brain = object.__new__(Brain)
+    brain.gate, brain.cfg = SimpleNamespace(scope=Scope.of(f"archive report {wanted}")), SimpleNamespace(dry_run=False)
+    brain._looked_at, brain._looked_back, brain._seen_back = set(), 0, set()
+    brain._looking_up, brain._look_by, brain.print = False, steps.SCROLL_PX, lambda *_: None
+    for _ in range(20):
+        els = [
+            dict(n=i, role="button", title=f"Archive report {i}", x=10, y=each * i - top, w=90, h=20)
+            for i in range(1, 61)
+            if 0 <= each * i - top < tall - 20
+        ]
+        table = parse_table(dict(table="t1", frame_seq=1, frame=[1024, tall], elements=els))
+        if any(e["title"] == f"Archive report {wanted}" for e in els):
+            return
+        lines = brain._look_down(table, history)
+        assert lines, (top, [e["title"] for e in els])
+        history += lines
+        top = int(min(max(top + stretch * int(lines[0].split()[-1]), 0), each * 61 - tall))
+    raise AssertionError(history)
+
+
+FOLDERS = table(
+    dict(role="row", title="amber", x=200, y=300, w=600, h=22),
+    dict(role="field", title="Name", value="amber", x=220, y=302, w=200, h=18),
+    dict(role="field", title="Type", value="Text Document", x=540, y=302, w=60, h=18),
+    dict(role="row", title="Cedar", x=200, y=330, w=600, h=22),
+    dict(role="field", title="Name", value="Cedar", x=220, y=332, w=200, h=18),
+    dict(role="field", title="Type", value="File folder", x=540, y=332, w=60, h=18),
+)
+TIDY = "make a folder called Cedar here and move the file amber into it"
+
+
+def kinds(t, task):
+    items = steps.schema(t, task=task)["properties"]["steps"]["items"]["anyOf"]
+    return {k["properties"]["do"]["const"]: k["properties"] for k in items}
+
+
+def test_a_folder_is_made_and_a_file_goes_into_it_in_one_step_each():
+    """Measured with qwen3-vl:4b on Windows: nine loose presses, and both files were renamed to Cedar."""
+    make = {"steps": [dict(do="folder", text="Cedar"), dict(do="press", n=1)]}
+    assert steps.lines(make, FILES, 1024, 768, task=TIDY)[0] == [
+        "press ctrl+shift+n",
+        "wait 400",
+        'type "Cedar"',
+        "press enter",
+    ]
+    out, left = steps.lines(make, FOLDERS, 1024, 768, task=TIDY)
+    assert out[:2] == ["click 320 311", "press ctrl+x"] and "is there already" in left[0]
+    move = {"steps": [dict(do="move", n=1, to=4), dict(do="done")]}
+    assert steps.lines(move, FOLDERS, 1024, 768, task=TIDY)[0] == [
+        "click 320 311",
+        "press ctrl+x",
+        "double 320 341",
+        "wait 500",
+        "press ctrl+v",
+    ]
+    assert steps.lines({"steps": [dict(do="move", n=4, to=4)]}, FOLDERS, 1024, 768, task=TIDY)[0] == []
+    # Offered where it is asked for and possible, and nowhere else.
+    assert kinds(FOLDERS, TIDY)["move"]["to"] == {"enum": [4]}
+    assert "folder" in kinds(FILES, TIDY) and "move" not in kinds(FILES, TIDY)
+    assert not {"folder", "move"} & set(kinds(FOLDERS, "delete the file amber"))
+    system = steps.messages(TIDY, FOLDERS)[0].content
+    assert "move - " in system and "move - " not in steps.messages("delete the file amber", FOLDERS)[0].content
+
+
+@pytest.mark.parametrize(
+    "task, moved",
+    [
+        ("put amber into the folder Cedar", True),
+        (TIDY, True),
+        ("move the file amber to Cedar", True),
+        ("delete the file amber and move the notes into Cedar", False),  # pressed to delete it
+        ("delete the file amber", False),
+        ("move everything into Cedar", False),  # which ones, the model says
+    ],
+)
+def test_a_press_on_the_file_that_is_to_be_moved_moves_it(task, moved):
+    # Measured with qwen3-vl:4b: "put ember into the folder Grove", and it pressed ember, which only marks it.
+    out, _ = steps.lines({"steps": [dict(do="press", n=1)]}, FOLDERS, 1024, 768, task=task)
+    assert (out[-1] == "press ctrl+v") is moved and (out == ["press #1"]) is not moved
+
+
+def test_a_folder_that_is_there_is_not_made_again():
+    assert "folder" not in kinds(FOLDERS, TIDY) and "folder" in kinds(FOLDERS, "make a folder called Oak here")
+    assert "folder" in kinds(FOLDERS, "make folders for Cedar and Oak")

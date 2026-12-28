@@ -7,6 +7,8 @@ must not cover a Return in a chat app (the WhatsApp incident, 18 Dec 2026)."""
 
 import asyncio
 import json
+import time
+from types import SimpleNamespace as Of
 
 import pytest
 
@@ -15,7 +17,9 @@ from test_background_recovery import planner
 from test_elements import payload
 from test_server import ack, client, frame, send
 
+from glidepath.commands import parse_line
 from glidepath.providers.fake import FakeProvider
+from glidepath.server.dispatch import SessionBrain
 
 
 def run(monkeypatch, tasks, front="Notepad"):
@@ -226,8 +230,9 @@ def test_the_first_line_goes_only_to_the_window_the_planner_was_shown(monkeypatc
         assert "another window came to the front" in prompts[1]
 
 
-def in_two_notes(monkeypatch, request, turns, titles, program="Notepad"):
+def in_two_notes(monkeypatch, request, turns, titles, program="Notepad", says_back=True):
     """`titles[i]`: the note in front once i lines ran; `open "heron"` brings heron back.
+    `says_back`: the client's state says that heron is in front again (it comes after the picture).
     Returns the lines run, each with the note it ran in, and the questions."""
     as_brain_host(monkeypatch, "windows")
     ran, asked, seq, turns = [], [], 40, list(turns)
@@ -248,7 +253,9 @@ def in_two_notes(monkeypatch, request, turns, titles, program="Notepad"):
             async def show(name):
                 nonlocal seq
                 seq += 1
-                await send(ws, "client.state", held=[], pointer={"x": 0, "y": 0}, front=name)
+                seen = dict(held=[], pointer={"x": 0, "y": 0}, front=name, frontmost_app="Notepad")
+                if says_back or not ran or name != "heron":
+                    await send(ws, "client.state", **seen)
                 await ws.send(frame(seq=seq, color="black" if seq % 2 else "white"))
                 await send(ws, "media.frame.meta", seq=seq, display=7)
                 note = dict(n=1, role="field", title="Text Editor", value="To do:", x=10, y=10, w=80, h=70)
@@ -266,6 +273,12 @@ def in_two_notes(monkeypatch, request, turns, titles, program="Notepad"):
                     kind, data = event["type"], event["data"]
                     if kind == "computer.commands":
                         for c in data["cmds"]:
+                            if c.get("expect", {}).get("front", front) != front:
+                                why = "context_changed: another window is in front"
+                                row = dict(cmd_id=c["cmd_id"], at=1, ok=False, error=why)
+                                await send(ws, "computer.command.results", results=[row])
+                                await show(front)
+                                continue
                             ran.append((c["line"], front))
                             back = c["line"].startswith('open "heron')
                             front = "heron" if back and len(ran) > 1 else (titles[len(ran) :] or [front])[0]
@@ -292,6 +305,39 @@ def test_nothing_is_written_in_another_note_than_the_one_the_user_named(monkeypa
     ran, _ = in_two_notes(monkeypatch, request, turns, ["heron", "birch"])
     assert ran[1] == ('open "heron"', "birch"), ran  # by itself, before anything else
     assert [line for line, _ in ran[2:]] == [*write, 'done "saved"'] and {note for _, note in ran[2:]} == {"heron"}, ran
+
+
+def test_the_note_brought_back_is_the_one_in_front_before_the_client_says_so(monkeypatch):
+    """Measured on Windows: the client reports the window in front just after the
+    picture. The lines of the next answer were held to the other note, refused,
+    and `open` was "open already", ten turns long."""
+    write = ["press ctrl+end", 'type "milk"', "press ctrl+s"]
+    turns = [['open "heron"', "press ctrl+end"], write, ['open "heron"', *write], ['done "saved"']]
+    request = "in the note heron, add the line milk, and save it"
+    ran, _ = in_two_notes(monkeypatch, request, turns, ["heron", "heron", "birch"], says_back=False)
+    assert ran[2:] == [('open "heron"', "birch"), *((line, "heron") for line in (*write, 'done "saved"'))], ran
+
+
+def test_a_note_the_planner_brought_back_itself_is_not_left_again(monkeypatch):
+    write = ['open "heron"', "press ctrl+end", 'type "milk"', "press ctrl+s"]
+    turns = [['open "heron"', "press ctrl+end"], write, ['done "saved"']]
+    request = "in the note heron, add the line milk, and save it"
+    ran, _ = in_two_notes(monkeypatch, request, turns, ["heron", "heron", "birch"], says_back=False)
+    assert ran[2:] == [(write[0], "birch"), *((line, "heron") for line in (*write[1:], 'done "saved"'))], ran
+
+
+@pytest.mark.parametrize("front, lost", [("w1", None), ("w2", "w0")])
+def test_open_for_what_is_in_front_says_which_window_is_meant(front, lost):
+    """A window that was lost and never comes back must not hold up the keys for the one the planner names."""
+    skipped = []
+    brain = Of(_opened_in_task={"heron"}, _left_the_front=lambda name: False, _lost_front="w0")
+    brain.clock = Of(now=time.monotonic)
+    brain.executor = Of(opened_front={"heron": "w1"}, s=Of(state={"front": front}))
+    brain.confirmed, brain.feedback, brain._log = [], [], lambda *a, **k: None
+    brain._finish_timing = skipped.append
+    cmd, timing = parse_line('open "heron"'), Of(extra={}, dispatched_t=0.0)
+    assert SessionBrain.skips_reopen(brain, cmd, timing, None) and skipped == [timing]
+    assert brain._lost_front == lost
 
 
 def test_a_line_for_the_field_says_that_a_text_field_has_to_have_the_focus(monkeypatch):

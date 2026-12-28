@@ -103,7 +103,7 @@ STOPPED_BEFORE_SEND = "stopped_before_send"
 TARGET_NOT_IN_FRONT = "target app is not in front; nothing was typed"
 # After an approved click while a refocus is due: how long to wait for the
 # app it brings forward to read back as frontmost (_retarget).
-LOOKS_BACK = 4  # times a task scrolls back up for a numbered control that went past
+LOOKS_BACK = 8  # times a task scrolls to and fro for a numbered control that went past
 EMPTY_WAIT_S = 3.0  # how long a turn waits for a window that lists no control yet
 READING_WAIT_S = 5.0  # ... for the list of an app that just came to the front
 RETARGET_WAIT_S = 0.5
@@ -443,6 +443,7 @@ class Brain:
         self._without_model = False  # no model was asked in this turn
         self._looked_back = 0  # times it looked further up for what had gone past
         self._seen_back: set[str] = set()  # and what was on the screen then
+        self._looking_up, self._look_by = False, steps.SCROLL_PX
         self._did_something = False  # a step ran that can change something: not a look, a wait or a word
         self._page_end = False  # the last scroll down brought nothing new
         self._more_below = False  # the last look down still brought something new
@@ -838,13 +839,17 @@ class Brain:
         self._more_below = new
         gone = scope.not_here(names)
         listed = sorted(table.elements.values(), key=lambda el: el["y"])
-        if gone and scope.gone_past(element_name(el) for el in listed):
+        past = bool(gone) and scope.gone_past(element_name(el) for el in listed)
+        if past or gone and self._looked_back:
             # Measured on Windows: the page glided past "report 48" while it was looked for further down.
+            # Each time it turns round it goes half as far, or it would pass over it again.
             if self._looked_back == LOOKS_BACK or names == self._seen_back:
                 return []
-            self._looked_back, self._seen_back = self._looked_back + 1, names
-            self.print(f"looking further up for {gone}")
-            return steps.scroll(table.width, table.height, up=True)
+            turned = past != self._looking_up
+            self._looked_back, self._seen_back, self._looking_up = self._looked_back + 1, names, past
+            self._look_by = max(self._look_by // 2, 100) if turned else self._look_by
+            self.print(f"looking further {'up' if past else 'down'} for {gone}")
+            return steps.scroll(table.width, table.height, up=past, by=self._look_by)
         if not new or not gone:
             return []
         self.print(f"looking further down for {gone}")

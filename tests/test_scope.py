@@ -1034,3 +1034,11 @@ def test_what_the_page_lists_is_no_app(monkeypatch, request_, opened):
     turns = [["press #1"], ['done "opened"']]
     ran, *_ = asyncio.run(session(monkeypatch, request_, turns, [bank], step_done=0.0))
     assert ran[0].startswith("open ") is opened
+
+
+def test_a_file_is_cut_only_when_something_is_to_be_moved():
+    cut = Command("press", {"keys": ["cmd", "x"]}, "press ctrl+x")
+    file, field = (dict(role=role, title="amber") for role in ("row", "field"))
+    assert Scope.of("move the file amber into Cedar").rule(cut, [file]).action == OK
+    assert Scope.of("delete the file amber").rule(cut, [file]).action == NO
+    assert Scope.of("write hello in the guest book").rule(cut, [field]).action == OK

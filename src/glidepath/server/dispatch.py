@@ -17,6 +17,7 @@ from ..act.quartz import DryRunBackend
 from ..act.events import HeldState
 from ..act.executor import Executor, ExecResult
 from ..brain import outcomes, steps
+from ..brain.filework import FileWork
 from ..brain.loop import EMPTIES, STOPPED_BEFORE_SEND, TEXT_ROLES, Brain, _called
 from ..clock import ActionTiming
 from ..config import _is_loopback
@@ -622,9 +623,9 @@ class WireSink(Executor):
     def _note_written(self, cmd, ok: bool) -> None:
         """What each field should say after this line, for `miswritten`."""
         el = command_element(cmd)
-        if cmd.verb != "press" or not (CARET_KEYS.match(cmd.raw) and self.for_text):
-            renames = cmd.verb == "press" and cmd.raw.strip().casefold() == "press f2"
-            self.for_text = renames or cmd.verb == "el_press" and el is not None and el.get("role") in WRITTEN_IN
+        if cmd.verb != "wait" and not (cmd.verb == "press" and CARET_KEYS.match(cmd.raw) and self.for_text):
+            names = cmd.verb == "press" and bool(NAME_BOX.match(cmd.raw))
+            self.for_text = names or cmd.verb == "el_press" and el is not None and el.get("role") in WRITTEN_IN
         if cmd.verb in ("el_press", "el_type"):
             marked = cmd.verb == "el_type" and self.emptied
             self.field, self.emptied = (el if el and el.get("role") in TEXT_ROLES else None), marked
@@ -1041,6 +1042,7 @@ SWITCHES = {"option+tab", "option+shift+tab", "shift+option+tab", "command+tab",
 
 # Text fields proper: in a list of choices the focus goes to the choice.
 WRITTEN_IN = TEXT_ROLES - {"combobox", "AXComboBox"}
+NAME_BOX = re.compile(r"press (?:f2|(?:ctrl|control|cmd|command)\+shift\+n)$", re.I)  # a file's, a new folder's
 CARET_KEYS = re.compile(r"press (?:(?:ctrl|control|cmd|command)\+(?:a|end|home|down|up)|end|home)$", re.I)
 
 
@@ -1055,6 +1057,7 @@ def goes_to_focus(cmd) -> bool:
 
 # Refused because of the focus: that window may have gone with it.
 FOCUS_CHANGED = "the focused element changed"
+ONLY_LOOKED = re.compile(r"(?:open|scroll|wait|say)\b")
 BRING_BACK = 2  # how often the named document is put in front again before the user is asked
 OUTSIDE_STEPS = 1  # steps the user did not ask for, refused and gone on from; the next one ends the task
 MAX_ALREADY_DONE = 3  # presses of what has been done already, before the task ends whatever the check says
@@ -1116,6 +1119,7 @@ class SessionBrain(Brain):
         # ("" when not known); None: it is where the planner put it.
         self._lost_front: str | None = None
         self._turn_front: str | None = None  # the window this turn was planned on
+        self._files: FileWork | None = None  # file work the request says exactly
         self._own_document: tuple[str, str] | None = None  # the note the user named: its window's title and token
         self._brought_back = 0  # how often it was put in front again
         self._outside = 0  # steps refused because the user did not ask for them
@@ -1142,6 +1146,9 @@ class SessionBrain(Brain):
             return False
         if self._left_the_front(cmd.args["text"]):
             return False
+        window = getattr(self.executor, "opened_front", {}).get(cmd.args["text"].strip().casefold())
+        if window and window == self.executor.s.state.get("front"):
+            self._lost_front = None  # the planner says which window it means, and that one is in front
         if assessment is not None:
             assessment.cancel()
         timing.dispatched_t = self.clock.now()
@@ -1223,6 +1230,8 @@ class SessionBrain(Brain):
             self._own_document = (title, front)
             return False
         if self._own_document is None or self._own_document[1] == front or cmd.verb == "open" or self._releasing:
+            return False
+        if self._front_kept == self._own_document[1]:  # the line before brought it up: the picture is older
             return False
         program = [t.rsplit(" - ", 1)[1:] for t in (title, self._own_document[0])]
         if not program[0] or program[0] != program[1]:
@@ -2344,6 +2353,8 @@ class SessionBrain(Brain):
             or not getattr(self.gate.s.cfg, "direct_steps", False)
         ):
             return []
+        if (lines := self._file_work(table, scope)) is not None:
+            return lines
         now = {n: el for n, el in table.elements.items()}
         if self._said_presses is None:
             if self._did_something or self._typed_in_task or table.truncated:
@@ -2370,6 +2381,21 @@ class SessionBrain(Brain):
             if WENT_WRONG.search(element_name(e)):
                 return []
         return [f"done {quote(' '.join(self.task.split())[:80])}"]
+
+    def _file_work(self, table, scope) -> list[str] | None:
+        """The next lines of file work the request says exactly (brain/filework.py),
+        [] when a look at what came of them is for the planner. None: it is none."""
+        if self._files is None:
+            self._files = FileWork(scope.text if scope.to_do and not scope.reads_only else "")
+        elif self._files.request != scope.text and self._files.request:
+            self._files.change(scope.text)
+        if not self._files.parts or not self._files.begun and not all(ONLY_LOOKED.match(c) for c in self.confirmed):
+            return None  # what a planner began, it finishes
+        if self._files.sent and self.confirmed and not self.confirmed[-1].endswith("(ok)"):
+            self._files.give_up()  # refused, or cut short
+            return None
+        modifier = "cmd" if self.gate.platform == "macos" else "ctrl"
+        return self._files.next(table, modifier) or None
 
     async def _glided_out(self, turn: int) -> None:
         at = getattr(self.executor, "scrolled_at", 0.0)

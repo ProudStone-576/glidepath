@@ -13,7 +13,7 @@
 //! acts through UI Automation patterns on the bound target instead.
 
 use glidepath_client_core::lines::Button;
-use glidepath_client_core::plan::{Held, PlannedEvent};
+use glidepath_client_core::plan::{Held, PlannedEvent, SCROLL_PX_PER_LINE};
 
 pub const KEYEVENTF_EXTENDEDKEY: u32 = 0x0001;
 pub const KEYEVENTF_KEYUP: u32 = 0x0002;
@@ -26,6 +26,20 @@ pub const MOUSEEVENTF_HWHEEL: u32 = 0x1000;
 pub const MOUSEEVENTF_VIRTUALDESK: u32 = 0x4000;
 pub const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
 pub const WHEEL_DELTA: i64 = 120;
+/// How far one notch of the wheel moves a page at Windows' own setting of
+/// three lines, in pixels.
+const NOTCH_PX: f64 = 100.0;
+
+/// The wheel delta for `lines` of a plan (SCROLL_PX_PER_LINE pixels each), in
+/// whole notches, as a mouse sends them; at least one. None: beyond what one
+/// event carries. A notch per line went two and a half times too far: measured
+/// in benchmarks/eval on Windows, `scroll 0 500` passed over a third of a list
+/// unseen, and the entry looked for was never on the screen.
+pub fn wheel_delta(lines: i64) -> Option<i64> {
+    let notches = (lines as f64 * SCROLL_PX_PER_LINE / NOTCH_PX).round();
+    let notches = if notches == 0.0 { lines.signum() } else { notches as i64 };
+    notches.checked_mul(WHEEL_DELTA).filter(|d| i16::try_from(*d).is_ok())
+}
 
 /// Left and right Shift, Ctrl, Alt and Windows keys: input must not start
 /// while the user holds one, or plain input would become a different
@@ -631,20 +645,15 @@ pub fn records_with(
             }),
             PlannedEvent::Scroll { dx, dy } => {
                 // Positive wheel deltas scroll up or right; the value is a signed 16-bit count.
-                // Checked: a huge or i64::MIN distance must be refused, not overflow.
-                let reach = dx
-                    .checked_abs()
-                    .zip(dy.checked_abs())
-                    .and_then(|(a, b)| a.max(b).checked_mul(WHEEL_DELTA));
-                if !matches!(reach, Some(r) if r <= 32767) {
+                let (Some(down), Some(across)) = (wheel_delta(*dy), wheel_delta(dx.saturating_neg())) else {
                     return Err("scroll distance exceeds the Windows wheel range".into());
-                }
-                for (flags, lines) in [(MOUSEEVENTF_WHEEL, *dy), (MOUSEEVENTF_HWHEEL, -*dx)] {
-                    if lines != 0 {
+                };
+                for (flags, delta) in [(MOUSEEVENTF_WHEEL, down), (MOUSEEVENTF_HWHEEL, across)] {
+                    if delta != 0 {
                         out.push(Record::Mouse {
                             dx: 0,
                             dy: 0,
-                            data: (lines * WHEEL_DELTA) as i32,
+                            data: delta as i32,
                             flags,
                         });
                     }
@@ -794,7 +803,8 @@ mod tests {
         );
         let r = records(&ev(PlannedEvent::Unicode { text: "é😀".into() }), screen).unwrap();
         assert_eq!(r.len(), 6, "one BMP unit plus a surrogate pair, down and up each");
-        let r = records(&ev(PlannedEvent::Scroll { dx: 1, dy: -2 }), screen).unwrap();
+        // 40 pixels to the left and 200 down: one notch and two.
+        let r = records(&ev(PlannedEvent::Scroll { dx: 1, dy: -5 }), screen).unwrap();
         assert_eq!(
             r,
             vec![
@@ -812,7 +822,7 @@ mod tests {
                 },
             ]
         );
-        assert!(records(&ev(PlannedEvent::Scroll { dx: 0, dy: 300 }), screen).is_err());
+        assert!(records(&ev(PlannedEvent::Scroll { dx: 0, dy: 700 }), screen).is_err());
         for (dx, dy) in [(i64::MAX, 0), (0, i64::MIN), (i64::MIN, i64::MIN), (i64::MAX / 100, 1)] {
             assert!(
                 records(&ev(PlannedEvent::Scroll { dx, dy }), screen).is_err(),
@@ -820,12 +830,33 @@ mod tests {
             );
         }
         assert_eq!(
-            records(&ev(PlannedEvent::Scroll { dx: 0, dy: 273 }), screen)
+            records(&ev(PlannedEvent::Scroll { dx: 0, dy: 682 }), screen)
                 .unwrap()
                 .len(),
             1
         );
         assert!(records(&ev(PlannedEvent::KeyDown { key: ";".into() }), screen).is_err());
+    }
+
+    #[test]
+    fn a_scroll_goes_about_as_far_as_the_line_says() {
+        use glidepath_client_core::plan::scroll_lines;
+        for (pixels, notches) in [
+            (500, -5),
+            (-500, 5),
+            (360, -4),
+            (250, -2),
+            (120, -1),
+            (40, -1),
+            (1, -1),
+            (0, 0),
+        ] {
+            assert_eq!(
+                wheel_delta(scroll_lines(pixels)),
+                Some(notches * WHEEL_DELTA),
+                "{pixels} pixels"
+            );
+        }
     }
 
     #[test]

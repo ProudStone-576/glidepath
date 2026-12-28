@@ -805,6 +805,8 @@ def effect_of(
         keys = set(cmd.args.get("keys") or [cmd.args.get("key")]) | set(held)
         if keys & ERASES:
             return (DELETE if role in LISTED_ROLES or keys & {"cmd", "shift"} else EDIT), el
+        if role in LISTED_ROLES and "x" in keys and keys <= {"x", "cmd", "control"} and len(keys) > 1:
+            return MOVE, el  # a file that is cut goes where it is pasted
         if "mouse" in keys and cmd.verb == "hold":
             return (MOVE if role in LISTED_ROLES else ACTIVATE), el
         if not keys & {"return", "enter", "space"}:
