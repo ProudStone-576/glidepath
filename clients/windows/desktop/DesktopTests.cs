@@ -291,6 +291,12 @@ sealed partial class Desktop {
                 { "unknown vendor has no key", back.Key("gemini") == "" },
                 { "vendor parsing", Settings.Vendor("ollama:qwen3-vl:8b") == "ollama" && Settings.Vendor("nothing") == "" },
                 { "receipt lines", ReceiptCheck() },
+                { "the local model suits the PC", LocalModel.For(16UL << 30) == LocalModel.Best && LocalModel.For(8UL << 30) == LocalModel.Small &&
+                    Choices.Any(c => c.Spec == LocalModel.ForThisPc()) },
+                { "a missing local model is noticed", LocalModel.Has("{\"models\":[{\"name\":\"qwen3-vl:4b-instruct\"}]}", "qwen3-vl:4b-instruct") &&
+                    !LocalModel.Has("{\"models\":[{\"name\":\"qwen3-vl:4b\"}]}", "qwen3-vl:4b-instruct") && !LocalModel.Has("{}", "qwen3-vl:4b-instruct") },
+                { "how far a download is", LocalModel.Far("{\"status\":\"pulling\",\"total\":3300000000,\"completed\":1650000000}").StartsWith("50% of 3") &&
+                    LocalModel.Far("{\"status\":\"pulling manifest\"}") == null },
                 { "retired model moves on", Settings.Current("gemini:gemini-2.5-flash") == "gemini:gemini-3.5-flash-lite" &&
                     Settings.Current("ollama:qwen3-vl:2b") == "ollama:qwen3-vl:2b-instruct" &&
                     Settings.Current("openai:gpt-6-luna") == "openai:gpt-6-luna" },

@@ -38,8 +38,9 @@ sealed partial class Desktop {
         new ModelChoice { Name = "OpenAI", Spec = "openai:gpt-6-luna", About = "Needs an OpenAI key." },
         new ModelChoice { Name = "Google Gemini", Spec = "gemini:gemini-3.5-flash-lite", About = "Needs a Google AI Studio key (it has a free tier)." },
         new ModelChoice { Name = "OpenRouter (many AIs, one key)", Spec = "openrouter:anthropic/claude-haiku-5.5", About = "One key for models from many companies." },
-        new ModelChoice { Name = "Local · Qwen3 VL 2B", Spec = "ollama:qwen3-vl:2b-instruct", About = "Runs on this PC through Ollama. Free and small: often fails at tasks of several steps." },
-        new ModelChoice { Name = "Local · Qwen3 VL 8B", Spec = "ollama:qwen3-vl:8b-instruct", About = "Requires the larger 8B model in Ollama." },
+        new ModelChoice { Name = "Local · Qwen3 VL 4B", Spec = LocalModel.Best, About = "Free, and runs on this PC through Ollama. The most reliable of the small ones. Best with 12 GB of memory or more." },
+        new ModelChoice { Name = "Local · Qwen3 VL 2B", Spec = LocalModel.Small, About = "Free, for a PC with little memory. Often fails at tasks of several steps." },
+        new ModelChoice { Name = "Local · Qwen3 VL 8B", Spec = LocalModel.Large, About = "Free, through Ollama. Slow without a good graphics card." },
         new ModelChoice { Name = "Other model (advanced)", Spec = Custom, About = "Type any vendor:model, for example anthropic:claude-opus-5-5." },
     };
     static readonly Dictionary<string,string> KeyPages = new Dictionary<string,string> {
@@ -135,11 +136,8 @@ sealed partial class Desktop {
         Click("Options", () => Toggle("Settings"));
         Click("History", () => Toggle("Recent"));
         Click("Run", async () => await Run());
-        Click("UseLocal", () => {
-            Provider.SelectedItem = Choices.First(c => c.Spec == "ollama:qwen3-vl:2b-instruct");
-            Get<Border>("Settings").Visibility = Visibility.Collapsed;
-            Prompt.Focus();
-        });
+        Click("UseLocal", async () => await UseLocal());
+        panel.Activated += async delegate { if (local != LocalModel.State.Ready) await CheckLocal(); };
         Click("Stop", StopActive);
         Click("Mic", Dictate);
         Click("Live", async () => await Run(true));
@@ -209,7 +207,7 @@ sealed partial class Desktop {
                 Append("Still waiting for the first action. Stop cancels this request.");
             }
         };
-        warmup.Tick += delegate { warmup.Stop(); Prewarm(); };
+        warmup.Tick += async delegate { warmup.Stop(); Prewarm(); await CheckLocal(); };
         panel.Closed += delegate {
             EndLocalVoice();
             pause.Stop();
@@ -284,6 +282,7 @@ sealed partial class Desktop {
         KeyBox.Password = settings.Key(Settings.Vendor(Model));
         loading = wasLoading;
         if (!loading && Model.Contains(":")) { settings.Model = Model; Save(); }
+        local = LocalModel.State.Unknown;
         UpdateModel();
         warmup.Stop();
         warmup.Start();
@@ -309,7 +308,7 @@ sealed partial class Desktop {
     void UpdateModel() {
         bool demo = Model == "fake:demo";
         Target.Visibility = demo ? Visibility.Collapsed : Visibility.Visible;
-        Get<Button>("UseLocal").Visibility = demo || Model == "ollama:qwen3-vl:8b-instruct" ? Visibility.Visible : Visibility.Collapsed;
+        UpdateLocal();
         KeyBox.IsEnabled = !demo;
         Get<Button>("ForgetKey").IsEnabled = !demo && settings.Keys.ContainsKey(Settings.Vendor(Model));
         Label("Model", FriendlyName(Model));
@@ -317,8 +316,11 @@ sealed partial class Desktop {
         UpdateLive();
         UpdateTeach();
         if (active == null) {
-            Label("TaskName", demo ? "Try the demo" : "Ready");
+            Label("TaskName", demo ? "Try the demo" : OnOllama && local == LocalModel.State.NoOllama ? "Ollama is not running" :
+                OnOllama && local == LocalModel.State.Missing ? "One download to go" : "Ready");
             Log.Text = demo ? "Type anything, or pick an example above, and press Run. The demo shows a practice plan; nothing is clicked or sent." :
+                OnOllama && local == LocalModel.State.NoOllama ? "The local AI runs in Ollama, a free program. Install it or start it, then come back to this window." :
+                OnOllama && local == LocalModel.State.Missing ? "Ollama does not have this model yet. Download it once with the button above; then it runs on this PC, without an account." :
                 "Type what you want and press Run. Glidepath asks before it looks at your screen.";
         }
     }
@@ -431,8 +433,8 @@ sealed partial class Desktop {
             try {
                 var desktop = new Desktop(settingsPath);
                 if (test) return desktop.RunTest(app, recognition, chromeTest, voiceTest);
-                if (args.Contains("--local") && desktop.Model == "ollama:qwen3-vl:8b-instruct")
-                    desktop.Provider.SelectedItem = Choices.First(c => c.Spec == "ollama:qwen3-vl:2b-instruct");
+                if (args.Contains("--local") && desktop.Model == LocalModel.Large)
+                    desktop.Provider.SelectedItem = Choices.First(c => c.Spec == LocalModel.ForThisPc());
                 desktop.AttachTray();
                 ThreadPool.RegisterWaitForSingleObject(showRequest, delegate {
                     app.Dispatcher.BeginInvoke(new Action(desktop.Show));

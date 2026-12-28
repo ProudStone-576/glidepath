@@ -456,6 +456,11 @@ def cases(log: Path, only: set[int] | None = None, together: int = 1) -> tuple[l
                 "name": f"{model}/{i}",
                 **({"planner": how[1] if how else "steps"} if by_steps(context) else {}),
                 **({"stronger": True} if by_steps(context) and "----" in model else {}),
+                **(
+                    {"direct": True}
+                    if any(r["type"] == "local_direct" for t in all_tasks[i : i + together] for r in t)
+                    else {}
+                ),
                 "recorded_from": model,
                 "recorded_at": str(_result(log).get("commit", "unknown"))[:7],
                 "grid": "0-1000 grid" in context,

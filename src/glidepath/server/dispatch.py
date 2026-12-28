@@ -549,13 +549,13 @@ class WireSink(Executor):
         if self.stopping():
             # A stop or interrupt landed while the label went out: post nothing.
             return ExecResult(cmd, error=STOPPED_BEFORE_SEND)
-        s.sent_cmd_id = s.cmd_id
+        s.sent_cmd_id, sent = s.cmd_id, time.monotonic()
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
         if reply and reply.get("error") == "stale_target" and cmd.verb == "el_press":
             again = self._through_the_menu if self.menus else self._where_it_is_now
             reply = await again(cmd, item) or reply
         if cmd.verb == "scroll" and reply and reply.get("ok") is True:
-            self.scrolled_at = time.monotonic()
+            self.scrolled_at = sent  # the list may come before the acknowledgement
         if cmd.verb in MUTATING:
             s.touched_at = time.monotonic()
             self._note_menu(cmd, bool(reply) and reply.get("ok") is True)

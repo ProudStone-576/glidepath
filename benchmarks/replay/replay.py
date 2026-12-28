@@ -477,9 +477,10 @@ def _watched(current: dict, scratch: Path):
         s: Script = current["script"]
         if kind == "turn" and "planner" in s.case:
             s.advance()
-        elif kind == "local_search" and not s.beyond and "answer" in s.turn:
-            s.diverge(s.turn["reply"].strip(), "from a model", "looks further down without one")
-        elif kind == "local_search":
+        elif kind in ("local_search", "local_direct") and not s.beyond and "answer" in s.turn:
+            now = "looks further down without one" if kind == "local_search" else "is pressed without one"
+            s.diverge(s.turn["reply"].strip(), "from a model", now)
+        elif kind in ("local_search", "local_direct"):
             s.replies += 1  # the plan is due after so many replies, whoever wrote them
             s.plan_due.set()
         elif kind == "run_done":
@@ -530,7 +531,7 @@ async def _play(case: dict, ask: str) -> list[dict]:
         cfg = load_config(plain, overrides)
         cfg.drive_allowed, cfg.data_dir = True, scratch
         cfg.browser_checks = False  # what a page said of itself is not in the log
-        cfg.direct_steps = False  # the recorded decisions are what is replayed
+        cfg.direct_steps = case.get("direct", False)  # else a decision recorded before there were any is replayed
         cfg.max_seconds = TASK_SECONDS
         hub = Hub(cfg)
         async with serve(hub.websocket, "127.0.0.1", 0, max_size=8 << 20, origins=[None]) as server:

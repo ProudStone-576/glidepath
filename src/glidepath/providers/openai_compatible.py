@@ -130,7 +130,7 @@ class OpenAICompatibleProvider:
         if thought and cut and self.timing.first_token_at is None:
             raise ProviderError(
                 f"{self.name} used its whole reply ({max_tokens} tokens) for thinking and wrote no command. "
-                "Choose a model that answers directly, for example ollama:qwen3-vl:2b-instruct."
+                "Choose a model that answers directly, for example ollama:qwen3-vl:4b-instruct."
             )
 
 

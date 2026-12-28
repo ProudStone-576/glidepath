@@ -34,11 +34,11 @@ Preview and Teach me never click or type. One app requires an open target and ca
 
 ## Drive and voice
 
-Select a real provider. For local planning, install Ollama and run `ollama pull qwen3-vl:2b-instruct`, then select Local · Qwen3 VL 2B. The model is separate from the ZIP. In Take over with Whole screen, try `open chrome`. Simple launches of Chrome, Edge, Firefox, Calculator, Notepad, Paint and Explorer go straight to Windows without asking the planner. This path accepts no arguments.
+Select a real provider. For local planning, press “Use local Qwen3 VL 4B” (2B on a PC with less than 10 GB of memory). When Ollama is not running or does not have the model, the same button opens Ollama's download page or downloads the model, 3.3 GB. The model is separate from the ZIP. In Take over with Whole screen, try `open chrome`. Simple launches of Chrome, Edge, Firefox, Calculator, Notepad, Paint and Explorer go straight to Windows without asking the planner. This path accepts no arguments.
 
 In Take over with Whole screen, “Turn on dark mode in Windows” and “Switch Windows to light mode” check both Windows and app preferences locally. If needed Glidepath updates both preferences for the current Windows user and reads them back. Applications with their own theme settings may look different.
 
-For a private task, pick a visible app and leave its window unobstructed. Take over asks permission before a desktop control session. A compact panel keeps Stop visible. With Ollama or ChatGPT, a standalone request like “click the Search button” can use an unambiguous control in the selected window directly through the regular safety checks. One app uses accessibility. Take over clicks its center. Check the action log and green ring for feedback.
+For a private task, pick a visible app and leave its window unobstructed. Take over asks permission before a desktop control session. A compact panel keeps Stop visible. A request that says word for word what the controls are called, such as “archive report 48” or “turn on dark mode and save”, is done directly, without a model, through the regular safety checks. When a part of it matches no control, or more than one, the model decides. One app uses accessibility. Take over clicks its center. Check the action log and green ring for feedback.
 
 The companion follows target coordinates, changes state, reacts to the microphone and shows replies. The overlay is click-through and excluded from capture on supported systems.
 
