@@ -17,7 +17,7 @@ from ..act.quartz import DryRunBackend
 from ..act.events import HeldState
 from ..act.executor import Executor, ExecResult
 from ..brain import outcomes
-from ..brain.loop import STOPPED_BEFORE_SEND, TEXT_ROLES, Brain, _called
+from ..brain.loop import EMPTIES, STOPPED_BEFORE_SEND, TEXT_ROLES, Brain, _called
 from ..clock import ActionTiming
 from ..config import _is_loopback
 from ..commands import (
@@ -185,6 +185,7 @@ class WireGate(SafetyGate):
         # What the user asked for, in their own words (safety/scope.py). None:
         # a line the user gave themselves, or a routine they saved.
         self.scope: Scope | None = None
+        self.miswritten = ""  # a field that does not say what was written in it
         self.weighty: tuple | None = None  # the last consequential line let through, and its control
         self.context = ""  # the latest assessment's context: the task, for the focus re-check
         cfg = session.cfg
@@ -280,6 +281,10 @@ class WireGate(SafetyGate):
                 return Verdict("deny", r.reason, v.risk, v.decision_ms, v.backend, targets=v.targets)
             if r.action == ASK and v.action == "allow" and self.confirmations:
                 v = Verdict("confirm", r.reason, v.risk, v.decision_ms, v.backend, targets=v.targets, commit=v.commit)
+        if self.miswritten and v.action == "allow" and self.confirmations:
+            v = Verdict(
+                "confirm", self.miswritten, v.risk, v.decision_ms, v.backend, targets=v.targets, commit=v.commit
+            )
         if self.stranger is not None and v.action == "allow" and self.confirmations:
             return Verdict("confirm", STRANGER, v.risk, v.decision_ms, v.backend, targets=v.targets, commit=v.commit)
         return v
@@ -321,6 +326,8 @@ class WireGate(SafetyGate):
             why = outside.reason.removesuffix(target).rstrip(": ") if target else outside.reason
             why = f"{why} it" if why.endswith("mention") else why
             what += f". {why[0].upper()}{why[1:]}"
+        if self.miswritten:
+            what += f". {self.miswritten}"
         if self.held:
             what += " (held: " + ", ".join(sorted(self.held)) + ")"
         changed = ""
@@ -442,6 +449,22 @@ class MissingKey(ValueError):
 SCRIPTED_VENDORS = {"fake"}
 
 
+def field_key(el: dict) -> tuple:
+    return str(el.get("role") or ""), tuple(element_names(el))
+
+
+def runs_together(text: str, says: str) -> bool:
+    """`says` is `text` with something else stuck to it: "35" for "5", "Sam
+    BoEmeka" for "Emeka". Not what a field adds by itself: "$5", "05", "5 kg",
+    or the rest of a word it completes."""
+    text, says = text.strip(), says.strip()
+    if not text or text == says or len(says) > 60:
+        return False
+    if text.isdecimal() and says.isdecimal():
+        return int(text) != int(says) and (says.endswith(text) or says.startswith(text))
+    return says.endswith(text) and text[0].isalnum() and says[: -len(text)][-1:].isalnum()
+
+
 def scripted(spec: str | None) -> bool:
     """True for providers that replay a fixed script instead of looking at the screen."""
     return (spec or "").partition(":")[0].strip().lower() in SCRIPTED_VENDORS
@@ -465,6 +488,10 @@ class WireSink(Executor):
         self.opened_front: dict[str, str] = {}  # name opened: its window's token
         self.scrolled_at = 0.0  # when the last scroll ran (monotonic)
         self.weighty = None  # () -> the last consequential line the gate let through, and its control
+        self.wrote: dict[tuple, tuple[str, set[str]]] = {}  # a field: what was written last, what it may say now
+        self.field: dict | None = None  # the field the caret was put in
+        self.emptied = False  # and what stands in it is marked, or gone
+        self.unread = False  # nothing was read back since the last text was written
         self.menus: list[dict] = []  # the menu items pressed last that opened a menu, outermost first
 
     async def execute(self, cmd, frame):
@@ -530,7 +557,9 @@ class WireSink(Executor):
         if cmd.verb == "scroll" and reply and reply.get("ok") is True:
             self.scrolled_at = time.monotonic()
         if cmd.verb in MUTATING:
+            s.touched_at = time.monotonic()
             self._note_menu(cmd, bool(reply) and reply.get("ok") is True)
+            self._note_written(cmd, bool(reply) and reply.get("ok") is True)
         if not reply or reply.get("ok") is not True:
             return ExecResult(cmd, error=(reply or {}).get("error") or "no acknowledgement")
         if cmd.verb in MUTATING:
@@ -580,6 +609,45 @@ class WireSink(Executor):
             return
         inside = next((i for i, m in enumerate(self.menus) if same_control(m, el)), len(self.menus))
         self.menus = [*self.menus[:inside], el]
+
+    def _note_written(self, cmd, ok: bool) -> None:
+        """What each field should say after this line, for `miswritten`."""
+        el = command_element(cmd)
+        if cmd.verb in ("el_press", "el_type"):
+            marked = cmd.verb == "el_type" and self.emptied
+            self.field, self.emptied = (el if el and el.get("role") in TEXT_ROLES else None), marked
+        elif cmd.verb == "press" and EMPTIES.match(cmd.raw):
+            self.emptied = True
+            return
+        elif cmd.verb != "type":
+            self.field = None
+        if cmd.verb not in ("el_type", "type") or self.field is None:
+            return
+        key, text = field_key(self.field), str(cmd.args.get("text") or "")
+        had = {""} if self.emptied else {str(self.field.get("value") or "")} | self.wrote.get(key, ("", set()))[1]
+        self.emptied, self.unread = False, True
+        self.wrote[key] = (text, {h + text for h in had}) if ok else ("", had | {h + text for h in had})
+
+    async def miswritten(self) -> str:
+        """A field that runs what was written into something else, read from
+        the screen before a button sends it: "35" where 5 was written. ""
+        when every field is as written, or cannot be read."""
+        elements = self.s.elements
+        end, self.unread = time.monotonic() + (READ_BACK_S if self.unread else 0), False  # waited for once
+        while self.wrote and elements is not None and elements.latest is not None:
+            fields = {}
+            for e in elements.latest.elements.values():
+                if e.get("role") in TEXT_ROLES:
+                    fields.setdefault(field_key(e), []).append(str(e.get("value") or ""))
+            there = [(k, *self.wrote[k], v[0]) for k, v in fields.items() if k in self.wrote and len(v) == 1]
+            for key, text, may, says in there:
+                if says not in may and runs_together(text, says):
+                    return f"{quote(key[1][0] if key[1] else key[0])} says {quote(says)}, and not {quote(text)}"
+            left = end - time.monotonic()
+            if left <= 0 or all(text in says for _, text, _, says in there):
+                break
+            await elements.news(left)
+        return ""
 
     async def _through_the_menu(self, cmd, item: dict) -> dict | None:
         """The item was in a menu that is closed now: Glidepath's own question
@@ -913,6 +981,7 @@ KEEPS_IT = re.compile(r"^\W*(?:save|apply|update|confirm|submit|ok|done|set)\b",
 WENT_WRONG = re.compile(
     r"\b(?:error|fail\w*|could\s?n[o']?t|can\s?not|can't|unable|denied|wrong|problem|try\s+again)\b", re.I
 )
+READ_BACK_S = 0.5  # how long a list that shows what was just written may take
 # Measured on a loaded Windows machine: a page in Edge glided on for 0.9 s after the wheel, and the
 # control that was read on the way had gone past when it was pressed.
 STILL_S, STILL_AT_MOST_S = 0.35, 2.0
@@ -1034,6 +1103,7 @@ class SessionBrain(Brain):
         self._names_then: set[str] = set()  # what the screen showed at the last press
         self._renamed_told = 0  # presses of a control that says by its new name that it is done
         self._old_number_told = False
+        self._miswritten_told: set[str] = set()
         self._left_out_told: set[bool] = set()
         self._asked_press: tuple[str, set[str]] | None = None  # the control the user named, and what was shown then
         self._others_told: set[str] = set()  # controls that were another one than the user named
@@ -1170,6 +1240,15 @@ class SessionBrain(Brain):
                 cmd, timing, assessment, f"{why}. Empty the field (press it, press ctrl+a) and write it again"
             )
             return True
+        self.gate.miswritten = await self._not_as_written(cmd)
+        if (why := self.gate.miswritten) and why not in self._miswritten_told:
+            self._miswritten_told.add(why)  # told once; pressed again as it is, the user is asked
+            self._not_run(cmd)
+            self._failure(failures.RUN_TOGETHER, True, verb=cmd.verb)
+            self._soft_skip(
+                cmd, timing, assessment, f"{why}. Empty the field (press it, press ctrl+a) and write it again"
+            )
+            return True
         if not self._old_number_told and self._presses_a_button(cmd) and (why := self._old_number()):
             self._old_number_told = True
             self._not_run(cmd)
@@ -1279,6 +1358,12 @@ class SessionBrain(Brain):
         if cmd.verb == "press":
             return bool({"return", "enter"} & set(cmd.args.get("keys") or ()))
         return cmd.verb in ("click", "el_press") and (el is None or str(el.get("role") or "") in ACTING_ROLES)
+
+    async def _not_as_written(self, cmd) -> str:
+        read_back = getattr(self.executor, "miswritten", None)
+        if read_back is None or not self._presses_a_button(cmd):
+            return ""
+        return await read_back()
 
     def _old_number(self) -> str:
         """Measured with qwen3-vl:4b and :8b: told "make that 9" while it
@@ -2118,8 +2203,12 @@ class SessionBrain(Brain):
             return 0.0
         return await self._unchecked(summary, v.detail)
 
-    async def _glided_out(self) -> None:
+    async def _glided_out(self, turn: int) -> None:
         at = getattr(self.executor, "scrolled_at", 0.0)
+        if turn == 1:
+            # Measured with qwen3-vl:4b: told "make that 5" while the 3 was on its way, it
+            # was shown an empty field, wrote its 5 after the 3 and reserved 35.
+            at = max(at, getattr(self.gate.s, "touched_at", 0.0))
         if at and self.elements is not None and self.elements.latest is not None:
             await self.elements.still(at, STILL_S, STILL_AT_MOST_S)
 
@@ -2185,6 +2274,8 @@ class SessionBrain(Brain):
                 if v.kind == "verified":
                     self.last_check = (v.kind, v.detail)  # the receipt says so (receipt.py)
                 return 1.0 if v.kind == "verified" else 0.0
+        if self.confirmed and self.confirmed[-1].endswith("(not run)"):
+            return 0.0  # the last step was refused just now: the planner hears why, and nobody's guess ends it here
         return await super()._early_done()
 
     async def raw(self, lines, *, typing_needs_a_field: bool = False):

@@ -359,6 +359,7 @@ class Session:
         # (t, verb, line) per acknowledged mutating command, newest ACTION_TIMES_KEPT
         # only: the lines hold typed text, and benches read just their own run.
         self.acted: deque[tuple] = deque(maxlen=ACTION_TIMES_KEPT)
+        self.touched_at = 0.0  # when the last line that changes something was sent (monotonic)
         # Per acknowledged mutating command, session-clock marks for benches:
         # frame_t (the frame it was planned on reached the brain), decided_t
         # (the brain had the command), posted_t (the client posted the input,

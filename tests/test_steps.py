@@ -11,6 +11,7 @@ from glidepath.brain import steps
 from glidepath.elements import parse_table
 from glidepath.providers.fake import FakeProvider
 from glidepath.safety.scope import MEANWHILE
+from glidepath.server import dispatch
 
 EDGE = [
     dict(role="button", title="Close tab", x=270, y=18, w=24, h=24),
@@ -521,3 +522,42 @@ def test_what_the_page_glided_past_is_looked_for_further_up(monkeypatch):
     screens = [reports(50, 51, 52)] * 2 + [reports(49, 50, 51)]
     ran, *_ = asyncio.run(session(monkeypatch, "archive report 48", [ENOUGH], screens, way="steps", step_done=0.0))
     assert ran.count("scroll 64 48 0 -500") <= 4 and "scroll 64 48 0 500" not in ran
+
+
+@pytest.mark.parametrize(
+    "text, says, stuck",
+    [
+        ("5", "35", True),
+        ("5", "53", True),
+        ("Emeka", "Sam BoEmeka", True),
+        ("5", "05", False),
+        ("5", "$5", False),
+        ("5", "5 kg", False),
+        ("Zur", "Zurich", False),
+        ("Emeka", "Sam Emeka", False),
+        ("5", "", False),
+    ],
+)
+def test_what_is_stuck_to_the_written_text_is_told_from_what_a_field_adds(text, says, stuck):
+    assert dispatch.runs_together(text, says) is stuck
+
+
+def test_a_field_that_does_not_say_what_was_written_is_not_sent(monkeypatch):
+    # Measured with qwen3-vl:4b: the user said "make that 5" while the 3 was on its way. The list
+    # still showed an empty field, the 5 went after the 3, and 35 were reserved.
+    empty = page(("field", "How many", ""), ("button", "Reserve", None))
+    both = page(("field", "How many", "35"), ("button", "Reserve", None))
+    right = page(("field", "How many", "5"), ("button", "Reserve", None))
+    fill = answer(dict(do="write", n=1, text="5"), dict(do="press", n=2))
+    ran, asked, _, prompts = asyncio.run(
+        session(monkeypatch, "reserve 5 of them", [fill, fill, ENOUGH], [empty, both, both, both, right], way="steps")
+    )
+    assert ran[0] == 'type #1 "5"' and ran[1:5] == ["press #1", "press cmd+a", 'type "5"', "press #2"]
+    assert 'says "35", and not "5"' in prompts[1]
+    # Pressed again as it is: the user hears of it and decides.
+    ran, asked, *_ = asyncio.run(
+        session(
+            monkeypatch, "reserve 5 of them", [fill, answer(dict(do="press", n=2)), ENOUGH], [empty, both], way="steps"
+        )
+    )
+    assert any('says "35", and not "5"' in str(q) for q in asked)

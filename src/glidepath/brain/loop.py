@@ -1694,13 +1694,13 @@ class Brain:
             timing.app_response_t = f.t
             timing.extra["app_frame_seq"] = f.seq
 
-    async def _glided_out(self) -> None:
+    async def _glided_out(self, turn: int) -> None:
         """Before a turn: what a scroll set in motion has come to rest."""
 
     # ------------------------------------------------------------------- turn
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
-        await self._glided_out()
+        await self._glided_out(turn)
         frames = self.ring.latest(self.cfg.frames_per_turn)
         frame = frames[-1]
         self.draw_budget.new_turn()
