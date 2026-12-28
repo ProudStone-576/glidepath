@@ -286,7 +286,9 @@ def run_plan(plan: Plan, host: Host, scene: Scene, log: Log, usher: Usher, secon
         "stop_ms": None if stopped_ms is None else round(stopped_ms),
         "correction_ms": changed and changed.get("stop_ms"),
         "steps_after_correction": stale if corrected else None,
-        "model_calls": kinds.count("turn") - kinds.count("local_search") - kinds.count("local_button") + len(plans),
+        "model_calls": kinds.count("turn")
+        - sum(kinds.count(k) for k in ("local_search", "local_button", "local_direct"))
+        + len(plans),
         "turns": len(turns),
         "input_tokens": total("input_tokens"),
         "output_tokens": total("output_tokens"),
@@ -361,6 +363,8 @@ def one_model(a, spec: str, env: dict, tasks: list[Eval], out: Path, control: st
         "GLIDEPATH_MAX_SECONDS": str(a.task_seconds),
         "GLIDEPATH_PLANNER": "lines" if control else a.planner,  # the script of a control is command lines
         "GLIDEPATH_STRONGER_PROVIDER": a.stronger,
+        # Two controls prove that a script which does nothing passes nothing: Glidepath must not do it for them.
+        "GLIDEPATH_DIRECT_STEPS": "0" if control in ("liar", "unfinished") else env.get("GLIDEPATH_DIRECT_STEPS", "1"),
     }
     brain = Brain(stand_in.url if control else a.ollama, scratch, "ollama:stand-in" if control else spec, env)
     log = Log(brain.runs)

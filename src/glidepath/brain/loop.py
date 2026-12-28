@@ -2251,6 +2251,10 @@ class Brain:
         when each frame was captured, that frame counts (ring.shows_after)."""
         no_change = False
         self._settled_cmd = self._last_mutating_cmd or self._settled_cmd
+        if self._without_model and self.elements is not None and (last := self._last_mutating_cmd) is not None:
+            if last.verb == "scroll":  # its own search: `_glided_out` waits for the list it is after
+                self._last_mutating_cmd = None
+                return False
         if not self.cfg.dry_run and self._last_dispatch_t is not None:
             wait = self.cfg.app_response_timeout_s
             if self._last_was_quiet:

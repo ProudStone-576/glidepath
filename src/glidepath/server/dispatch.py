@@ -2157,7 +2157,7 @@ class SessionBrain(Brain):
         return 1.0
 
     async def _verify_done(self, summary):
-        if (seen := self._shown_done()) and not self._app_check():
+        if (seen := self._shown_done() or self._said_done()) and not self._app_check():
             return self._confirmed(seen)
         await self._await_plan()
         o = self.outcomes
@@ -2254,6 +2254,11 @@ class SessionBrain(Brain):
             # was shown an empty field, wrote its 5 after the 3 and reserved 35.
             at = max(at, getattr(self.gate.s, "touched_at", 0.0))
         if at and self.elements is not None and self.elements.latest is not None:
+            end = at + STILL_AT_MOST_S
+            while at == getattr(self.executor, "scrolled_at", 0.0) and self.elements.changed_at < at:
+                if (left := end - time.monotonic()) <= 0:
+                    break  # the end of the page: nothing moved
+                await self.elements.news(left)
             await self.elements.still(at, STILL_S, STILL_AT_MOST_S)
 
     def _early_head_start(self):
@@ -2288,6 +2293,31 @@ class SessionBrain(Brain):
                     return "" if any(WENT_WRONG.search(n) for n in self._names(table) - self._names_then) else seen
         return ""
 
+    def _said_done(self) -> str:
+        """The same for a form: what the page says since the button that sent
+        it was pressed. Measured with qwen3-vl:4b: half its calls were only
+        to say that it is done, and nothing confirmed it."""
+        scope, table = self.gate.scope, self.elements.latest if self.elements is not None else None
+        if scope is None or table is None or not self._pressed_as or self.cfg.dry_run or self.gate.miswritten:
+            return ""
+        was = self._pressed_as[-1]
+        if (
+            element_dialog(was)
+            or getattr(self.gate, "declined", 0)
+            or sum(same_control(was, p) for p in self._pressed_as) > 1
+        ):
+            return ""
+        news = [e for e in table.elements.values() if (n := element_name(e)) and n not in self._names_then]
+        if any(WENT_WRONG.search(element_name(e)) or element_dialog(e) for e in news):
+            return ""
+        chosen = [
+            f"{element_name(e)} {e.get('value') or ''}" for e in table.elements.values() if e.get("role") in CHOICES
+        ]
+        entered = [*self._typed_in_task, *(element_name(p) for p in self._pressed_as), *chosen, table.window or ""]
+        plain = [element_name(e) for e in news if e.get("role") not in ACTING_ROLES | SETTING_ROLES | TEXT_ROLES]
+        text = scope.said_done(element_name(was), plain, entered)
+        return f"“{text}” came on the screen after {element_describe(was)} was pressed" if text else ""
+
     def _nothing_done(self) -> bool:
         """The user wants something done, and no step so far could have done
         it. What the screen shows was there before, or came into view.
@@ -2299,7 +2329,7 @@ class SessionBrain(Brain):
     async def _early_done(self):
         if self._nothing_done():
             return 0.0
-        if (seen := self._shown_done()) and not self._app_check():
+        if (seen := self._shown_done() or self._said_done()) and not self._app_check():
             return self._confirmed(seen, early=True)
         if self._plan_first and self._outcome_task is not None:
             # The next turn's call waits behind this one anyway, and may turn out not to be needed.

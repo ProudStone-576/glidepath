@@ -172,6 +172,11 @@ def _spoken(text: str) -> list[str]:
     return [_stem(w) for w in _words(text) if w not in _SMALL]
 
 
+def _same_word(a: str, b: str) -> bool:
+    """Two stems of one word: "compass" of "compasses", and "compas" of "compass"."""
+    return a == b or min(len(a), len(b)) > 3 and abs(len(a) - len(b)) == 1 and (a.startswith(b) or b.startswith(a))
+
+
 _DEEDS = frozenset(_stem(v) for v in VERBS)
 _FILE_END = re.compile(r"\.[a-z0-9]{2,4}$", re.I)
 
@@ -402,6 +407,28 @@ class Scope:
             return f"{element_describe(now)} is {'on' if on else 'off'} now"
         if self.names(name) and says_done(name, element_name(now), finished=True):
             return f"{element_describe(was)} now says “{element_name(now)}”"
+        return ""
+
+    def said_done(self, button: str, news: Iterable[str], entered: Iterable[str]) -> str:
+        """The new text on the screen that says the one thing asked for is
+        done: "Reserved 5" after "Reserve" was pressed, when all the request
+        says was entered, chosen or pressed (`entered`). "" when none does."""
+        deed, entered = self.one_deed, list(entered)
+        verb = (re.findall(r"[a-z]+", button.casefold()) or [""])[0]
+        if not deed or not self.known or not self.permitted or self.again or self.reads_only or _NOT.search(deed):
+            return ""
+        if verb not in VERBS or _stem(verb) not in self.words:
+            return ""
+        put = set().union(*(content_words(t) for t in [button, *entered]))
+        if any(not any(_same_word(w, p) for p in put) for w in content_words(deed)):
+            return ""
+        numbers = {n for t in [deed, *entered] for n in re.findall(r"\d+", t)}
+        for text in news:
+            own = any(text.strip().casefold() in t.casefold() for t in entered)
+            if len(text) > 90 or own or _NOT.search(text.casefold()) or set(re.findall(r"\d+", text)) - numbers:
+                continue
+            if says_done(button, text, finished=True):
+                return text
         return ""
 
     def direct(self, elements: dict[int, dict], window: str = "") -> list[int]:

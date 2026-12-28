@@ -884,3 +884,46 @@ def test_only_what_is_said_exactly_is_pressed_without_a_look(request_, pressed):
     screen = dict(enumerate(REQUESTS, 1))
     found = Scope.of(request_).direct(screen, "Settings - Edge")
     assert [screen[n]["title"] for n in found] == pressed
+
+
+@pytest.mark.parametrize(
+    "request_, button, news, entered, says",
+    [
+        ("reserve 5 compasses for Emeka", "Reserve", ["Reserved 5"], ["compass", "5", "Emeka"], "Reserved 5"),
+        ("please send hello to Sam", "Send", ["Message sent"], ["hello", "Sam"], "Message sent"),
+        ("save the note", "Save", ["Saved just now"], ["note"], "Saved just now"),
+        # Something of the request was not entered, or the text says something else.
+        ("reserve 5 compasses for Emeka", "Reserve", ["Reserved 5"], ["compass", "5"], ""),
+        ("reserve 5 compasses for Emeka", "Reserve", ["Reserved 35"], ["compass", "5", "Emeka"], ""),
+        ("reserve 5 compasses for Emeka", "Reserve", ["Not reserved"], ["compass", "5", "Emeka"], ""),
+        ("reserve 5 compasses for Emeka", "Reserve", ["Reserving"], ["compass", "5", "Emeka"], ""),
+        ("reserve 5 compasses for Emeka", "Next", ["Reserved 5"], ["compass", "5", "Emeka"], ""),
+        (
+            "send I have sent it to Sam",
+            "Send",
+            ["I have sent it"],
+            ["I have sent it", "Sam"],
+            "",
+        ),  # the user's own words
+        ("reserve 5 compasses for Emeka and tell Sam", "Reserve", ["Reserved 5"], ["compass", "5", "Emeka"], ""),
+        ("reserve 5 compasses for Emeka twice", "Reserve", ["Reserved 5"], ["compass", "5", "Emeka", "twice"], ""),
+    ],
+)
+def test_a_page_that_says_it_did_what_was_asked_and_entered(request_, button, news, entered, says):
+    assert Scope.of(request_).said_done(button, news, entered) == says
+
+
+@pytest.mark.parametrize("then, verdict", [("Reserved 5", "verified"), ("Could not be reserved", "unconfirmed")])
+def test_a_sent_form_is_done_when_the_page_says_so(monkeypatch, then, verdict):
+    def form(n, *more):
+        return page(("field", "How many", n), ("button", "Reserve", None), *more)
+
+    screens = [form(""), form("5"), form("5", ("text", then, None))]
+    turns = [['type #1 "5"', "press #2"], ['done "reserved"']]
+    ran, _, final, prompts = asyncio.run(session(monkeypatch, "reserve 5", turns, screens, step_done=0.0))
+    assert ran[:2] == turns[0]
+    if verdict == "verified":
+        assert len(prompts) == 1 and final["receipt"]["verdict"] == "verified"
+        assert "Reserved 5" in final["receipt"]["evidence"]
+    else:
+        assert len(prompts) > 1 and final["receipt"]["verdict"] != "verified"
