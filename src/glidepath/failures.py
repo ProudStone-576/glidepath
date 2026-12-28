@@ -31,6 +31,8 @@ OUTSIDE_REQUEST = "outside_request"  # a step the user did not ask for (safety/s
 LABEL_AS_TEXT = "label_as_text"  # wrote "Branch Name" in the field Branch Name
 RUN_TOGETHER = "run_together"  # wrote 9 after the 4 that stood there, and went on with 49
 OLD_VALUE = "old_value"  # the field still has what the user changed since
+OTHER_DOCUMENT = "other_document"  # another note of the same program came to the front
+WRITES_OVER = "writes_over"  # one more line was asked for, and it would replace the whole note
 LEFT_OUT = "left_out"  # a name of the request is in no field and no choice
 WRONG_ONE = "wrong_one"  # report 47, and the user asked for report 48
 NO_STEP = "no_step"  # an answer without a step that could run (brain/steps.py)
@@ -65,6 +67,8 @@ CAUSES = {
     WHICH_ONE: REFUSED,
     NO_STEP: REASONING,
     WRONG_ONE: REASONING,
+    WRITES_OVER: REASONING,
+    OTHER_DOCUMENT: FOCUS,
     LEFT_OUT: REASONING,
     OLD_VALUE: REASONING,
     RUN_TOGETHER: REASONING,

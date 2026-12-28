@@ -12,6 +12,7 @@ import pytest
 
 from brain_host import as_brain_host
 from test_background_recovery import planner
+from test_elements import payload
 from test_server import ack, client, frame, send
 
 from glidepath.providers.fake import FakeProvider
@@ -223,6 +224,101 @@ def test_the_first_line_goes_only_to_the_window_the_planner_was_shown(monkeypatc
     assert sent[0]["expect"]["front"] == "w1"
     if line == "press left":
         assert "another window came to the front" in prompts[1]
+
+
+def in_two_notes(monkeypatch, request, turns, titles, program="Notepad"):
+    """`titles[i]`: the note in front once i lines ran; `open "heron"` brings heron back.
+    Returns the lines run, each with the note it ran in, and the questions."""
+    as_brain_host(monkeypatch, "windows")
+    ran, asked, seq, turns = [], [], 40, list(turns)
+
+    class Planner(FakeProvider):
+        async def stream(self, messages, *a, **kw):
+            if not messages[-1].content.startswith("You plan how to check"):
+                for line in turns.pop(0) if turns else ['done "ok"']:
+                    yield line + "\n"
+
+    monkeypatch.setattr("glidepath.server.session.get_provider", lambda *_: Planner())
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")  # a task's start checks that one is set
+
+    async def go():
+        async with client("drive", platform="windows", drive_consent=True, capabilities=["ax.elements"]) as (ws, s):
+            s.cfg.provider, s.cfg.direct_steps = "openrouter:test/planner", False
+
+            async def show(name):
+                nonlocal seq
+                seq += 1
+                await send(ws, "client.state", held=[], pointer={"x": 0, "y": 0}, front=name)
+                await ws.send(frame(seq=seq, color="black" if seq % 2 else "white"))
+                await send(ws, "media.frame.meta", seq=seq, display=7)
+                note = dict(n=1, role="field", title="Text Editor", value="To do:", x=10, y=10, w=80, h=70)
+                await send(
+                    ws, "ax.elements", **payload(note, seq=seq, table=f"t{seq}"), window=f"{name}.txt - {program}"
+                )
+
+            front = titles[0]
+            await show(front)
+            await asyncio.sleep(0.05)
+            await send(ws, "input.text.append", text=request)
+            async with asyncio.timeout(20):
+                while True:
+                    event = json.loads(await ws.recv())
+                    kind, data = event["type"], event["data"]
+                    if kind == "computer.commands":
+                        for c in data["cmds"]:
+                            ran.append((c["line"], front))
+                            back = c["line"].startswith('open "heron')
+                            front = "heron" if back and len(ran) > 1 else (titles[len(ran) :] or [front])[0]
+                            seen = dict(opened_app="Notepad", ready=True, front="heron") if back else {}
+                            row = dict(cmd_id=c["cmd_id"], at=1, ok=True, error="", observed=seen)
+                            await send(ws, "computer.command.results", results=[row])
+                            await show(front)
+                    elif kind == "confirm.request":
+                        asked.append(data["summary"])
+                        await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=True)
+                    elif kind == "task.updated" and data.get("state") in ("done", "stopped", "failed"):
+                        return
+
+    asyncio.run(go())
+    return ran, asked
+
+
+def test_nothing_is_written_in_another_note_than_the_one_the_user_named(monkeypatch):
+    """Measured with qwen3-vl:4b on Windows: the user looked at another note
+    between two answers; the lines went into that one, and were saved there."""
+    write = ["press #1", "press ctrl+end", 'type "milk"', "press ctrl+s"]
+    turns = [['open "heron.txt"'], write, write, ['done "saved"']]
+    request = "in the note heron, add the line milk, and save it"
+    ran, _ = in_two_notes(monkeypatch, request, turns, ["heron", "birch"])
+    assert ran[1] == ('open "heron"', "birch"), ran  # by itself, before anything else
+    assert [line for line, _ in ran[2:]] == [*write, 'done "saved"'] and {note for _, note in ran[2:]} == {"heron"}, ran
+
+
+def test_a_line_for_the_field_says_that_a_text_field_has_to_have_the_focus(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    turns = [["press #1", "press ctrl+a", 'type "ember"', "press f2", 'type "oak"', "press left", 'type "x"']]
+    planner(monkeypatch, [*turns, ['done "ok"']], [])
+    sent = []
+
+    async def go():
+        async with client("drive", platform="windows", drive_consent=True, capabilities=["ax.elements"]) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "client.state", held=[], pointer={"x": 0, "y": 0}, front="w1")
+            await send(ws, "ax.elements", **payload(dict(n=1, role="field", title="Name", x=10, y=10, w=80, h=20)))
+            await asyncio.sleep(0.05)
+            await send(ws, "input.text.append", text="write the names ember and oak")
+            async with asyncio.timeout(10):
+                while len(sent) < len(turns[0]):
+                    event = json.loads(await ws.recv())
+                    if event["type"] == "confirm.request":
+                        await send(ws, "confirm.reply", confirm_id=event["data"]["confirm_id"], approved=True)
+                    if event["type"] == "computer.commands":
+                        for c in event["data"]["cmds"]:
+                            sent.append((c["line"].split()[0], c.get("expect", {}).get("text")))
+                            await ack(ws, c)
+
+    asyncio.run(go())
+    assert [text for _, text in sent] == [None, True, True, None, True, None, None], sent
 
 
 def test_a_commit_asks_every_time_in_the_same_window(monkeypatch):

@@ -340,6 +340,10 @@ pub struct AxElements {
     pub truncated: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unchanged: Option<bool>,
+    /// Another app came to the front and its elements are still being read:
+    /// the table sent last does not hold for what the screen shows now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reading: Option<bool>,
     /// The title of the window the elements are in, when it is in front.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window: Option<String>,
@@ -413,7 +417,8 @@ pub struct WireCommand {
     pub expect: Option<Expect>,
 }
 
-/// The context a user's approval holds for (safety/authority.py).
+/// The context a line is meant for, a user's approval above all
+/// (safety/authority.py).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 pub struct Expect {
     /// `client.state.front` when the user said yes.
@@ -423,6 +428,10 @@ pub struct Expect {
     /// typing only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focus: Option<ExpectFocus>,
+    /// Keys meant for the text field pressed just before: refused while
+    /// something that takes no text keeps the focus.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

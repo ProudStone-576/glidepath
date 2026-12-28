@@ -434,6 +434,7 @@
         "elements": {"type": "array", "maxItems": 150, "items": {"$ref": "#/$defs/AXElement"}},
         "truncated": {"type": "boolean"},
         "unchanged": {"type": "boolean"},
+        "reading": {"type": "boolean", "description": "Without elements: another app came to the front and its elements are still being read. `table` is the last one sent, and it does not hold for what the screen shows now."},
         "window": {"type": "string", "description": "The title of the window the elements are in, when it is the one in front: two windows of one app differ only in it."}
       },
       "examples": [{"table": "t1", "frame_seq": 17, "frame": [1280, 800], "elements": [{"n": 1, "role": "button", "title": "Search", "x": 700, "y": 130, "w": 68, "h": 28}], "window": "notes.txt - Notepad"}]
@@ -487,9 +488,10 @@
                     "properties": {"table": {"type": "string"}, "n": {"type": "integer", "minimum": 1}}},
         "ax_only": {"description": "Only with an element line that took the safety gate's fast path: act through AX only. If the element refuses AX focus, refuse the line with `ax_focus_failed` instead of clicking or typing at its centre; the brain checks it the normal way and sends it again without this flag.",
                     "type": "boolean"},
-        "expect": {"description": "Only on a line the user approved: the context the approval holds for. The client refuses the line with `context_changed` and posts nothing if the window in front is not `front` (client.state.front) or the focused element is not `focus` when the line would run.",
+        "expect": {"description": "The context a line is meant for. The client refuses the line with `context_changed` and posts nothing if the window in front is not `front` (client.state.front), the focused element is not `focus` (the one the user approved the line under), or, with `text` (keys meant for the text field pressed just before), something that takes no text keeps the focus: a row, a button, a link, a tab, a menu item, a checkbox or a radio button.",
                    "type": "object", "additionalProperties": false,
                    "properties": {"front": {"type": "string"},
+                                  "text": {"const": true},
                                   "focus": {"type": "object", "required": ["role", "title"], "additionalProperties": false,
                                             "properties": {"role": {"type": "string"}, "title": {"type": "string"}}}}},
         "image": {"description": "Only with a `copy X Y W H` line: that region of frame `frame_seq`, cut by the brain, for the client to put on the clipboard.",

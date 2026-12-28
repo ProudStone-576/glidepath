@@ -701,3 +701,44 @@ def test_a_window_that_lists_nothing_yet_is_waited_for():
         assert loop.time() - t0 < 1
 
     asyncio.run(run())
+
+
+def test_a_list_of_the_window_before_is_not_used(monkeypatch):
+    """Another app is in front and still being read: a turn waits for its list."""
+
+    async def main():
+        store = ElementStore()
+        store.receive(payload(SEARCH, seq=17))
+        assert await store.read_out(1)
+        store.receive(dict(table="t1", frame_seq=18, frame=[W, H], reading=True))
+        assert not await store.read_out(0.02)  # it did not come
+        t0 = asyncio.get_running_loop().time()
+        assert not await store.read_out(0.02) and asyncio.get_running_loop().time() - t0 < 0.02  # waited for once
+        asyncio.get_running_loop().call_later(0.03, store.receive, payload(SEND, table="t2", seq=18))
+        assert await store.read_out(2) and store.latest.table == "t2"
+        store.receive(dict(table="t2", frame_seq=19, frame=[W, H], reading=True))
+        store.receive(dict(table="t2", frame_seq=20, frame=[W, H], unchanged=True))  # the user went back
+        assert await store.read_out(0) and store.latest.frame_seq == 20
+
+    asyncio.run(main())
+
+
+def test_the_lines_of_a_note_are_kept_apart():
+    """Run together, whoever changes one word of a note makes one line of it."""
+    long = "x" * 5000
+    els = [
+        dict(
+            n=1,
+            role="field",
+            title="Text\r\nEditor",
+            value="the hammock\r\n goes  to\tEmeka\u200b\r\n",
+            x=1,
+            y=1,
+            w=9,
+            h=9,
+        ),
+        dict(n=2, role="field", title="Long", value=long, x=1, y=20, w=9, h=9),
+    ]
+    got = parse_table(dict(table="t", frame_seq=1, frame=[W, H], elements=els)).elements
+    assert got[1]["title"] == "Text Editor" and got[1]["value"] == "the hammock\ngoes to Emeka"
+    assert got[2]["value"] == "x" * 1000

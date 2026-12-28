@@ -6,6 +6,7 @@
 use glidepath_client_core::backend::AxAction;
 use glidepath_client_core::privacy::{AxNode, TargetBinding};
 use glidepath_client_core::protocol::AxElement;
+use glidepath_client_core::session::TYPED_INTO;
 
 /// UIA_*ControlTypeId values.
 pub mod control {
@@ -139,8 +140,9 @@ pub fn menu_value(control_type: i32, expand: Option<i32>, in_page: bool) -> Opti
 pub const OPENS_MENU: &str = "opens a menu";
 pub const MENU_IS_OPEN: &str = "its menu is open";
 
-/// Longest field value put in an element table.
-pub const MAX_VALUE_CHARS: usize = 200;
+/// Longest field value put in an element table. A note is read by it, and
+/// what the brain did not see of one is not typed over.
+pub const MAX_VALUE_CHARS: usize = 1000;
 
 /// Is the value of this element read for the table? Text fields and combo
 /// boxes only, never a password field, never anything under one.
@@ -148,9 +150,13 @@ pub fn reads_value(control_type: i32, is_password: bool, under_password: bool) -
     !is_password && !under_password && matches!(control_type, control::EDIT | control::COMBO_BOX)
 }
 
-/// A field value as the table holds it: at most MAX_VALUE_CHARS characters.
+/// A field value as the table holds it: at most MAX_VALUE_CHARS characters,
+/// the last of them "…" when there is more.
 pub fn clip_value(v: &str) -> String {
-    v.chars().take(MAX_VALUE_CHARS).collect()
+    match v.char_indices().nth(MAX_VALUE_CHARS) {
+        None => v.to_string(),
+        Some(_) => v.chars().take(MAX_VALUE_CHARS - 1).chain(['…']).collect(),
+    }
 }
 
 /// The control patterns an element supports, asked at act time.
@@ -179,6 +185,9 @@ pub struct UiaElement {
     /// ValuePattern.Value, never read for password fields; the state of a
     /// checkbox, switch, radio button or tab (`state_value`).
     pub value: Option<String>,
+    /// A document one can write in, in an app that is no browser: the editor
+    /// of Notepad on Windows 11, WordPad or Word (`document_editable`).
+    pub editor: bool,
     pub is_enabled: bool,
     /// ExpandCollapsePattern's state, where it has that pattern.
     pub expand: Option<i32>,
@@ -199,7 +208,8 @@ fn non_empty(s: &str) -> Option<String> {
 /// of any other process.
 pub fn to_ax(e: &UiaElement, start_time: &dyn Fn(u32) -> Option<u64>) -> AxNode {
     AxNode {
-        role: role(e.control_type).to_string(),
+        // A text one writes in is a field to the brain, whatever its control type.
+        role: if e.editor { "field" } else { role(e.control_type) }.to_string(),
         title: non_empty(&e.name),
         label: non_empty(&e.help_text),
         placeholder: None,
@@ -356,6 +366,7 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
         // Only when no modern pattern is there: one action, chosen here, never a try-and-fall-through.
         AxAction::Press if p.default_action => UiaAct::DefaultAction,
         AxAction::Press => return Err("bad_command: element has no press action".into()),
+        AxAction::Insert(_) if e.editor => return Err(TYPED_INTO.into()),
         AxAction::Insert(text) if p.value => {
             let current = current.ok_or("bad_command: could not read the current field value")?;
             // A classic edit box shows no line break for a bare LF.
@@ -387,6 +398,31 @@ mod tests {
         assert_eq!(document_editable(false, Some(true)), Some(false));
         assert_eq!(document_editable(false, Some(false)), Some(true));
         assert_eq!(document_editable(false, None), None); // unknown: as before
+    }
+
+    #[test]
+    fn a_document_one_writes_in_is_a_field_and_is_typed_into() {
+        // Notepad on Windows 11: its editor is a Document, and the brain saw neither it nor its text.
+        let e = UiaElement {
+            control_type: control::DOCUMENT,
+            name: "Text editor".into(),
+            value: Some("birch".into()),
+            editor: true,
+            is_enabled: true,
+            process_id: 7,
+            patterns: Patterns {
+                value: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let node = to_ax(&e, &|_| Some(1));
+        assert_eq!((node.role.as_str(), node.value.as_deref()), ("field", Some("birch")));
+        assert_eq!(plan_act(&e, &AxAction::Press, None, false).unwrap(), UiaAct::Focus);
+        let typed = plan_act(&e, &AxAction::Insert("x".into()), Some("birch"), false);
+        assert_eq!(typed, Err(TYPED_INTO.into()));
+        let page = UiaElement { editor: false, ..e };
+        assert_eq!(to_ax(&page, &|_| Some(1)).role, "document");
     }
 
     #[test]
@@ -644,7 +680,9 @@ mod tests {
         assert!(!reads_value(control::EDIT, false, true), "under a password field");
         assert!(!reads_value(control::BUTTON, false, false));
         assert!(!reads_value(control::DOCUMENT, false, false), "documents can be huge");
-        assert_eq!(clip_value(&"x".repeat(500)).len(), MAX_VALUE_CHARS);
+        assert_eq!(clip_value(&"x".repeat(MAX_VALUE_CHARS)), "x".repeat(MAX_VALUE_CHARS));
+        let cut = clip_value(&"x".repeat(5000));
+        assert!(cut.ends_with("x…") && cut.chars().count() == MAX_VALUE_CHARS);
         assert!(
             !property::CACHED.contains(&30045),
             "the value is never in the cache request"

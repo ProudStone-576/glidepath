@@ -1353,3 +1353,52 @@ fn a_link_opens_in_the_browser_in_front() {
         }
     }
 }
+
+/// Notepad on Windows 11, WordPad and Word report their editor as a
+/// "document". The brain saw neither it nor its text, so it could not read a
+/// note, and could not tell writing one more line from writing over it.
+#[test]
+fn a_rich_text_editor_is_a_field_with_its_text() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    let script = "Add-Type -AssemblyName System.Windows.Forms; \
+        $f = New-Object Windows.Forms.Form; $f.Text = 'Glidepath rich text'; $f.Width = 700; $f.Height = 500; \
+        $t = New-Object Windows.Forms.RichTextBox; $t.Dock = 'Fill'; \
+        $t.Text = \"the hammock goes to Emeka`nthe lamp goes to Noor\"; \
+        $f.Controls.Add($t); $f.TopMost = $true; [void]$f.ShowDialog()";
+    let child = Command::new("powershell.exe")
+        .args(["-NoProfile", "-STA", "-Command", script])
+        .stdin(Stdio::null())
+        .spawn()
+        .expect("start PowerShell");
+    let pid = child.id();
+    let _window = Proc(child);
+    let mut ax = win::ax::WinAx::new(false).unwrap();
+    let (region, frame) = ([0.0, 0.0, 1920.0, 1080.0], [1920, 1080]);
+    let end = Instant::now() + Duration::from_secs(40);
+    let (target, editor) = loop {
+        assert!(Instant::now() < end, "no editor with text was listed");
+        std::thread::sleep(Duration::from_millis(300));
+        let Some(start_time) = win::probe::start_time(pid) else {
+            continue;
+        };
+        let target = TargetBinding { pid, start_time };
+        let Ok(tree) = ax.tree(target, region, frame) else {
+            continue;
+        };
+        let (table, _) = privacy::element_table(&tree, target, frame);
+        let shows = |e: &AxElement| e.value.as_deref().is_some_and(|v| v.contains("Emeka"));
+        if let Some(e) = table.into_iter().find(shows) {
+            break (target, e);
+        }
+    };
+    println!("{editor:?}");
+    assert_eq!(editor.role, "field");
+    let lines: Vec<&str> = editor.value.as_deref().unwrap().lines().collect();
+    assert_eq!(lines, ["the hammock goes to Emeka", "the lamp goes to Noor"]);
+    let set = ax.act(target, &editor, &AxAction::Insert("x".into()));
+    assert_eq!(set, Err(glidepath_client_core::session::TYPED_INTO.into()));
+    assert_eq!(ax.act(target, &editor, &AxAction::Press), Ok("ax-focus"));
+}

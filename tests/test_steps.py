@@ -3,6 +3,7 @@ answer, and the exact commands its answer becomes."""
 
 import asyncio
 import json
+import re
 
 import pytest
 from test_scope import page, session
@@ -552,7 +553,8 @@ def test_a_field_that_does_not_say_what_was_written_is_not_sent(monkeypatch):
     ran, asked, _, prompts = asyncio.run(
         session(monkeypatch, "reserve 5 of them", [fill, fill, ENOUGH], [empty, both, both, both, right], way="steps")
     )
-    assert ran[0] == 'type #1 "5"' and ran[1:5] == ["press #1", "press cmd+a", 'type "5"', "press #2"]
+    again = [line.replace("ctrl+", "cmd+") for line in ran[1:5]]  # ctrl where the test runs on Windows
+    assert ran[0] == 'type #1 "5"' and again == ["press #1", "press cmd+a", 'type "5"', "press #2"]
     assert 'says "35", and not "5"' in prompts[1]
     # Pressed again as it is: the user hears of it and decides.
     ran, asked, *_ = asyncio.run(
@@ -561,3 +563,234 @@ def test_a_field_that_does_not_say_what_was_written_is_not_sent(monkeypatch):
         )
     )
     assert any('says "35", and not "5"' in str(q) for q in asked)
+
+
+NOTE = [
+    dict(role="button", title="Minimize", x=700, y=200, w=40, h=30),
+    dict(role="button", title="Maximize", x=740, y=200, w=40, h=30),
+    dict(role="button", title="Close", x=780, y=200, w=40, h=30),
+    dict(role="menuitem", title="System", value="opens a menu", x=100, y=206, w=20, h=20),
+    dict(role="menuitem", title="File", value="opens a menu", x=100, y=232, w=40, h=20),
+    dict(role="field", title="Text Editor", value="the hammock\r\ngoes to Emeka\r\n", x=100, y=260, w=700, h=300),
+    dict(role="button", title="Line up", enabled=False, x=790, y=260, w=17, h=17),
+]
+FILE, EDITOR = 5, 6
+
+
+def put(do, text, task, *els, modifier="ctrl"):
+    note = table(*(els or NOTE))
+    n = next(n for n, e in note.elements.items() if e["role"] == "field")
+    return steps.lines({"steps": [dict(do=do, n=n, text=text)]}, note, 1024, 768, task=task, modifier=modifier)
+
+
+def test_a_window_anywhere_on_the_screen_is_shown_without_its_own_buttons():
+    """Measured with qwen3-vl:4b on Windows: it pressed Minimize to save a note."""
+    note = table(*NOTE)
+    assert steps.screen(note).splitlines() == [
+        "[5] menuitem File: opens a menu",
+        '[6] field Text Editor: "the hammock\\ngoes to Emeka"',
+    ]
+    assert allowed(note)["press"] == [FILE] and allowed(note)["add"] == [EDITOR]
+    assert "[1] button Minimize" in steps.screen(note, task="minimize the window")
+    # A Close that is no title bar's: a dialog's own.
+    box = table(*NOTE, dict(role="button", title="Close", x=400, y=500, w=80, h=30))
+    assert "[8] button Close" in steps.screen(box) and "[3]" not in steps.screen(box)
+
+
+def test_one_more_line_leaves_the_note_as_it_is():
+    end = ["press #6", "press ctrl+end", "press enter", 'type "the ladder goes to Noor"']
+    new, task = "the ladder goes to Noor", "add a last line to this note that says the ladder goes to Noor"
+    assert put("add", new, task)[0] == end
+    assert put("write", new, task)[0] == end  # it said write, and the user said add
+    # The whole note once more, with the line after it: only the line is typed.
+    assert put("write", f"the hammock\\ngoes to Emeka\\n{new}", task)[0] == end
+    assert put("add", new, task, modifier="cmd")[0][1] == "press cmd+down"
+    out, left = put("add", "goes to Emeka", task)
+    assert out == [] and left == ['Text Editor ends with "goes to Emeka" already.']
+
+
+def test_a_note_is_written_anew_when_that_is_what_the_user_wants():
+    task = "change hammock to lamp in this note"
+    assert put("write", "the lamp\\ngoes to Emeka", task)[0] == [
+        "press #6",
+        "press ctrl+a",
+        'type "the lamp\\ngoes to Emeka"',
+    ]
+    # Only its beginning came: what was not seen is not typed over unless the user said to change it.
+    long = dict(NOTE[5], value="x" * 150 + "…")
+    assert put("write", "hello", "write hello in this note", long)[0] == []
+    assert put("write", "hello", "replace the note with hello", long)[0]
+
+
+def test_a_line_break_is_no_enter_in_a_field_of_one_line():
+    field = dict(role="field", title="Name", x=90, y=300, w=200, h=20)
+    assert put("write", "Noor\\nAdebayo", "write Noor Adebayo", field)[0] == ['type #1 "Noor Adebayo"']
+
+
+def test_a_row_of_a_table_is_one_line():
+    """Measured with qwen3-vl:4b on Windows: it pressed the cell with the number, which does nothing."""
+    row = lambda y, *els: [dict(role="cell", x=90, y=y, w=400, h=20)] + [dict(e, y=y, h=20) for e in els]  # noqa: E731
+    cell = lambda t, x: dict(role="cell", title=t, x=x, w=100)  # noqa: E731
+    t = table(
+        *row(200, cell("Branch", 90), cell("Bicycles", 200)),
+        *row(230, cell("Bridge", 90), dict(role="link", title="Bridge", x=92, w=50), cell("46", 200)),
+        *row(260, cell("Total", 90), cell("46", 200)),
+    )
+    assert steps.screen(t).splitlines() == [
+        "[2] cell Branch | [3] cell Bicycles",
+        '[6] link Bridge | "46"',
+        "[9] cell Total | [10] cell 46",
+    ]
+    assert allowed(t)["press"] == [2, 3, 6, 9, 10]
+
+
+def test_a_file_is_one_row_and_its_columns_are_no_fields():
+    t = table(
+        dict(role="row", title="birch", x=200, y=300, w=600, h=22),
+        dict(role="field", title="Name", value="birch", x=220, y=302, w=200, h=18),
+        dict(role="field", title="Type", value="Text Document", x=430, y=302, w=100, h=18),
+        dict(role="field", title="Size", value="1 KB", x=540, y=302, w=60, h=18),
+        # Not a list of files: a field in a list is one to write in.
+        dict(role="row", title="Address", x=200, y=400, w=600, h=24),
+        dict(role="field", title="Street", value="Elm 4", x=220, y=402, w=200, h=20),
+    )
+    assert steps.screen(t).splitlines() == [
+        "[1] row birch: Text Document, 1 KB",
+        "[5] row Address",
+        '[6] field Street: "Elm 4"',
+    ]
+
+
+FILES = table(
+    dict(role="row", title="birch", x=200, y=300, w=600, h=22),
+    dict(role="field", title="Name", value="birch", x=220, y=302, w=200, h=18),
+    dict(role="field", title="Size", value="1 KB", x=540, y=302, w=60, h=18),
+    dict(role="row", title="notes.txt", x=200, y=330, w=600, h=22),
+    dict(role="field", title="Name", value="notes.txt", x=220, y=332, w=200, h=18),
+    dict(role="row", title="This PC", x=20, y=330, w=100, h=22),
+)
+
+
+@pytest.mark.parametrize(
+    "n, new, typed, y",
+    [
+        (1, "amber", "amber", 311),
+        (1, "amber.txt", "amber", 311),
+        (4, "list.txt", "list", 341),
+        (4, "a.md", "a.md", 341),
+    ],
+)
+def test_a_file_gets_its_new_name_in_one_step(n, new, typed, y):
+    """Measured with qwen3-vl:4b: it pressed the file, then ctrl+a, backspace and single letters."""
+    todo = {"steps": [dict(do="rename", n=n, text=new), dict(do="press", n=1)]}
+    every = ["press ctrl+a"] if "." in typed else []  # Explorer marks the name without its ending
+    want = [f"click 320 {y}", "press f2", *every, f'type "{typed}"', "press enter"]
+    assert steps.lines(todo, FILES, 1024, 768)[0] == want
+    assert allowed(FILES)["rename"] == [1, 4] and "rename" not in allowed(T)
+    assert steps.lines({"steps": [dict(do="rename", n=6, text="x")]}, FILES, 1024, 768)[0] == []
+    system = steps.messages("rename birch to amber", FILES)[0].content
+    assert "rename - " in system and "rename - " not in steps.messages("x", T)[0].content
+
+
+def test_a_name_that_is_being_written_can_be_written():
+    """A new folder's name is in no list: only the cursor is known to be there."""
+    kinds = steps.schema(FILES, cursor='field "New folder"')["properties"]["steps"]["items"]["anyOf"]
+    assert "type" in {k["properties"]["do"]["const"] for k in kinds} and "type" not in allowed(FILES)
+    system, user = steps.messages("call it Grove", FILES, cursor='field "New folder"')
+    assert "type - " in system.content and 'The cursor is in field "New folder".' in user.content
+    out, _ = steps.lines({"steps": [dict(do="type", text="Grove"), dict(do="key", text="enter")]}, FILES, 1024, 768)
+    assert out == ['type "Grove"', "press enter"]
+
+
+@pytest.mark.parametrize(
+    "request_, name, opens",
+    [
+        ("write the total at the end of my open note birch and save the note", "OneNote", "birch"),
+        ("put it in the file plan.txt", "Word", "plan.txt"),
+        ("open the calculator, then the note birch", "calculator", "calculator"),  # it is what the user said
+        ("write a note that says hello", "Notepad", "Notepad"),
+        ("write in the note buy milk", "Notepad", "Notepad"),
+    ],
+)
+def test_what_the_user_named_is_opened_and_not_what_the_model_makes_of_it(request_, name, opens):
+    out, _ = steps.lines({"steps": [dict(do="open", text=name)]}, T, 1024, 768, task=request_)
+    assert out == [f'open "{opens}"']
+
+
+@pytest.mark.parametrize(
+    "first, second, read",
+    [
+        (dict(do="open", text="birch"), dict(do="key", text="enter"), ['open "birch"']),
+        (dict(do="press", n=GO), dict(do="key", text="enter"), [f"press #{GO}"]),
+        (dict(do="press", n=OFFERS), dict(do="press", n=GO), [f"press #{OFFERS}", f"press #{GO}"]),  # a box is no end
+    ],
+)
+def test_the_model_is_not_waited_for_once_the_rest_would_not_run(first, second, read):
+    """Measured with qwen3-vl:4b: "open", and then five times "enter"."""
+    given, out = [], []
+
+    class Slow(FakeProvider):
+        async def stream(self, messages, **kw):
+            whole = json.dumps({"left": "x {y}", "steps": [first, second, dict(do="wait"), dict(do="wait")]}, indent=1)
+            for c in re.findall(r"\W+|\w+", whole):  # as a model's tokens: "}," and what follows in one
+                given.append(c)
+                yield c
+
+    async def main():
+        how = dict(log=lambda **f: None, tell=lambda *_: None)
+        async for line in steps.stream(Slow(), steps.messages("x", T), T, 1024, 768, **how):
+            out.append(line.strip())
+
+    asyncio.run(main())
+    assert out == read and "wait" not in "".join(given)
+
+
+OFFER = page(
+    ("text", "Shall we write to you every day?", None),
+    ("button", "Join the club", None),
+    ("button", "Not today", None),
+)
+
+
+@pytest.mark.parametrize("word", ["ask", "tell", "done"])
+def test_an_offer_over_the_page_is_turned_down_before_giving_up(monkeypatch, word):
+    """Measured with qwen3-vl:4b on Windows: it saw no guest book, only the offer, and asked."""
+    book = page(("field", "Your line", None), ("button", "Write it", None))
+    turns = [answer(dict(do=word, text="There is no guest book.")), answer(dict(do="write", n=1, text="hello")), ENOUGH]
+    ran, *_ = asyncio.run(
+        session(monkeypatch, "write hello in the guest book", turns, [OFFER, book, book], way="step", step_done=0.0)
+    )
+    assert ran[:2] == ["press #3", 'type #1 "hello"']
+
+
+def test_a_question_that_belongs_to_the_task_is_not_turned_down(monkeypatch):
+    box = page(("text", "Delete birch for good?", None), ("button", "Yes", None), ("button", "No", None))
+    turns = [answer(dict(do="ask", text="Shall I delete it?"))]
+    ran, _, final, *_ = asyncio.run(session(monkeypatch, "delete birch", turns, [box, box], way="step"))
+    assert ran == ['say "Shall I delete it?"'] and final["notes"] == ["Shall I delete it?"]
+
+
+def test_no_planner_types_over_a_note_it_was_to_add_to(monkeypatch):
+    """The line planner writes the keys itself; the same rule holds there."""
+    note = [dict(n=1, role="field", title="Text Editor", value="the hammock goes to Emeka", x=10, y=10, w=80, h=70)]
+    over = ["press #1", "press ctrl+a", 'type "the ladder goes to Noor"']
+    turns = [over, over, ["done"]]
+    ran, asked, *_ = asyncio.run(
+        session(monkeypatch, "add a line to this note: the ladder goes to Noor", turns, [note], answer=lambda q: False)
+    )
+    assert not any(line.startswith("type") for line in ran)
+    assert len(asked) == 1 and "would replace all of" in asked[0]
+
+
+def test_the_same_press_twice_in_one_answer_is_one_press():
+    screen = parse_table(
+        dict(
+            table="t1",
+            frame_seq=1,
+            frame=[800, 600],
+            elements=[dict(n=1, role="radio", title="Details", x=10, y=10, w=80, h=20)],
+        )
+    )
+    todo = dict(left="", steps=[dict(do="press", n=1)] * 5)
+    out, _ = steps.lines(todo, screen, 800, 600, task="show the details")
+    assert out == ["press #1"]

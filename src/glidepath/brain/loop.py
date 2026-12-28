@@ -105,6 +105,7 @@ TARGET_NOT_IN_FRONT = "target app is not in front; nothing was typed"
 # app it brings forward to read back as frontmost (_retarget).
 LOOKS_BACK = 4  # times a task scrolls back up for a numbered control that went past
 EMPTY_WAIT_S = 3.0  # how long a turn waits for a window that lists no control yet
+READING_WAIT_S = 5.0  # ... for the list of an app that just came to the front
 RETARGET_WAIT_S = 0.5
 # Apps a pending click is never typed into, without asking (lower case):
 # password, authorization and Touch ID sheets, Gatekeeper and other system
@@ -848,6 +849,23 @@ class Brain:
             return []
         self.print(f"looking further down for {gone}")
         return steps.scroll(table.width, table.height)
+
+    def _cursor(self, table) -> str:
+        """A field with the keyboard that the list does not have: a file's or
+        a new folder's name while it is being changed."""
+        focus = self.client_focus()
+        if not focus or focus.get("role") not in TEXT_ROLES:
+            return ""
+        listed = {element_name(e) for e in table.elements.values() if e.get("role") in TEXT_ROLES}
+        return "" if element_name(focus) in listed else element_describe(focus)
+
+    def _way_out(self, table, history: list[str]) -> int | None:
+        """Nothing was done yet, and an offer lies over the page. Measured with
+        qwen3-vl:4b on Windows: it saw no guest book, only the offer, and asked."""
+        scope = getattr(self.gate, "scope", None)
+        if scope is None or not scope.to_do or self.cfg.dry_run or any(CHANGED.match(h) for h in history):
+            return None
+        return scope.way_out(table.elements)
 
     def _hit(self, x: int, y: int) -> dict | None:
         """The smallest element of this turn's table under a point, or None."""
@@ -1706,13 +1724,16 @@ class Brain:
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
         await self._glided_out(turn)
+        # Measured on Windows: File Explorer's first list takes longer than a turn waited for
+        # one, and every task there was planned from the controls of the window before.
+        listed = self.elements is not None and await self.elements.read_out(READING_WAIT_S)
         frames = self.ring.latest(self.cfg.frames_per_turn)
         frame = frames[-1]
         self.draw_budget.new_turn()
         # The element table read for this frame (the client sends it just
         # after the frame); none when the client sends no tables or its newest
         # one is for another frame size.
-        self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
+        self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if listed else None
         if self.stepwise and self.table is not None and not self.table.elements:
             # Measured on a loaded Windows machine: asked with nothing listed yet,
             # the model answers that the screen is empty and gives up.
@@ -1893,6 +1914,8 @@ class Brain:
                 to_do=getattr(getattr(self.gate, "scope", None), "to_do", False),
                 bottom=self._page_end,
                 later=later,
+                aside=self._way_out(table, parts["confirmed"]),
+                cursor=self._cursor(table),
                 log=lambda **f: self._log("step", turn=turn, model=provider.name, **f),
             )
         else:
@@ -2306,6 +2329,7 @@ class Brain:
             "notes": [*(f"The user also said: {t}" for t in also[-3:]), *feedback],
             "barred": barred,
             "platform": self.cfg.platform,
+            "cursor": self._cursor(table),
         }
         logged = steps.messages(self.task, table, **ask)[1].content
         ask["notes"] = [*said, *ask["notes"]]

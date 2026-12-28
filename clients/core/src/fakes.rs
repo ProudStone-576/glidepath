@@ -161,6 +161,10 @@ impl Accessibility for FakeAccessibility {
         if name.starts_with("Drawn") && *action == AxAction::Press {
             return Err(crate::session::NO_PRESS.into());
         }
+        // A document one writes in, such as Notepad's on Windows 11.
+        if name.starts_with("Editor") && matches!(action, AxAction::Insert(_)) {
+            return Err(crate::session::TYPED_INTO.into());
+        }
         self.acted.borrow_mut().push((name, action.clone()));
         Ok(match action {
             AxAction::Press => "ax-press",

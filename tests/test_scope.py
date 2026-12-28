@@ -411,6 +411,36 @@ def test_a_yes_does_not_count_for_what_changed_while_it_was_asked(monkeypatch):
     assert "press #2" not in ran
 
 
+def test_what_the_task_itself_wrote_is_no_reason_to_ask_again(monkeypatch):
+    # Seen on GitHub's Windows: the list the question was asked on was read just before the
+    # text arrived in the field, and the user was asked twice for one press.
+    empty = page(("field", "How many", ""), *ORDER[1:])
+    turns = [['type #1 "4"', "press #2"], ['done "ordered"']]
+    ran, asked, *_ = asyncio.run(
+        session(monkeypatch, "order 4 mugs", turns, [empty, empty, page(*ORDER)], while_asked=page(*ORDER))
+    )
+    assert len(asked) == 1 and "press #2" in ran, asked
+    other = page(("field", "How many", "40"), *ORDER[1:])
+    ran, asked, *_ = asyncio.run(
+        session(monkeypatch, "order 4 mugs", turns, [empty], answer=lambda q: "now says" not in q, while_asked=other)
+    )
+    assert len(asked) == 2 and 'now says "40"' in asked[1] and "press #2" not in ran, asked
+
+
+@pytest.mark.parametrize(
+    "request_, label, action",
+    [
+        ("the door bell should be quiet from 20:00 until 07:00", "Switch the bell off", ASK),
+        ("set the alarm to 7", "Disable the alarm", ASK),
+        ("switch the bell off", "Switch the bell off", OK),
+        ("stop the bell for tonight", "Turn the bell off", OK),
+        ("save the page offline", "Office offline", OK),
+    ],
+)
+def test_nothing_is_switched_off_that_the_user_did_not_say(request_, label, action):
+    assert Scope.of(request_).rule(press(label)).action == action
+
+
 def test_a_setting_nobody_named_is_asked_about(monkeypatch):
     switches = page(("checkbox", "Floor heating", "on"), ("checkbox", "Night light", "on"))
     turns = [["press #2"], ["press #2"], ["press #1"], ['done "off"']]

@@ -203,7 +203,13 @@ pub const UNKNOWN_AT_POINT: &str =
     "off_target_window: Windows could not say what is under that point; nothing was clicked";
 /// The accessibility backends' answer for a control with no press action.
 pub const NO_PRESS: &str = "bad_command: element has no press action";
+/// An editor whose text is typed, never set as a whole: setting it would drop
+/// its formatting and what the user can undo.
+pub const TYPED_INTO: &str = "bad_command: this text is typed, not set";
 const KEEP_TABLES: usize = 8;
+/// What has the focus and takes no text (`Expect::text`).
+const NO_TEXT_ROLES: [&str; 7] = ["row", "button", "link", "tab", "menuitem", "checkbox", "radio"];
+const TEXT_FOCUS_WAIT: Duration = Duration::from_millis(300);
 
 pub struct Client<T: Transport> {
     pub cfg: ClientConfig,
@@ -247,6 +253,8 @@ pub struct Client<T: Transport> {
     /// Recent element tables: id, the app instance they were read from, elements.
     tables: VecDeque<(String, TargetBinding, Vec<AxElement>)>,
     last_table: Option<(TargetBinding, Vec<AxElement>, [u32; 2])>,
+    /// The app the brain was told is being read (`tell_reading`), until its table goes out.
+    reading_told: Option<TargetBinding>,
     /// The window title sent with it.
     last_title: Option<String>,
     table_serial: u32,
@@ -333,6 +341,7 @@ impl<T: Transport> Client<T> {
             guard,
             tables: VecDeque::new(),
             last_table: None,
+            reading_told: None,
             last_title: None,
             table_serial: 0,
             arbiter: InputArbiter::new(),
@@ -639,19 +648,16 @@ impl<T: Transport> Client<T> {
         windows: &[privacy::WindowInfo],
     ) -> Result<(), String> {
         let bound = self.binding();
-        let table_target = bound.or_else(|| {
-            self.cfg
-                .screen_elements
-                .then(|| privacy::frontmost(windows, region, &self.cfg.skip_pids, self.b.capture.foreground()))?
-        });
-        let Some(target) = table_target else { return Ok(()) };
+        let Some(target) = self.table_target(region, windows) else {
+            return Ok(());
+        };
         if self.pending.is_none() && self.table_holds(target, &rects_of(windows, target), size, self.table_idle, None) {
             // The same picture, and nothing done since: say so at once, so
             // the brain does not wait for a table that will not come.
             return self.send_unchanged(seq, size);
         }
         if self.request_table(target, seq, region, size, windows) {
-            return Ok(()); // read in the background, sent when it is ready
+            return self.tell_reading(target, seq, size); // read in the background, sent when it is ready
         }
         match self.send_table(target, seq, region, size) {
             Ok(()) => Ok(()),
@@ -663,6 +669,41 @@ impl<T: Transport> Client<T> {
                 Ok(())
             }
         }
+    }
+
+    /// The app whose elements a frame of `region` comes with: the session's
+    /// target, else the one in front.
+    fn table_target(&self, region: [f64; 4], windows: &[privacy::WindowInfo]) -> Option<TargetBinding> {
+        self.binding().or_else(|| {
+            self.cfg
+                .screen_elements
+                .then(|| privacy::frontmost(windows, region, &self.cfg.skip_pids, self.b.capture.foreground()))?
+        })
+    }
+
+    /// The table the brain has is of another app than the one in front, whose
+    /// first read takes a while (measured: File Explorer, over 300 ms). Say so
+    /// once: the brain planned every such task from the window before.
+    fn tell_reading(&mut self, target: TargetBinding, seq: u32, size: [u32; 2]) -> Result<(), String> {
+        let other = self.last_table.as_ref().is_some_and(|(t, ..)| *t != target);
+        let (true, Some((table, _, _)), false) = (other, self.tables.back(), self.reading_told == Some(target)) else {
+            return Ok(());
+        };
+        let table = table.clone();
+        self.reading_told = Some(target);
+        self.send(
+            ev::AX_ELEMENTS,
+            &AxElements {
+                table,
+                frame_seq: seq,
+                frame: size,
+                elements: None,
+                truncated: None,
+                unchanged: None,
+                reading: Some(true),
+                window: None,
+            },
+        )
     }
 
     /// The last table was read from this app where it is now, no longer ago
@@ -732,9 +773,18 @@ impl<T: Transport> Client<T> {
             let Some(p) = self.pending.take_if(|p| p.seq == tag) else {
                 continue; // a read already given up on
             };
-            if rects_of(&self.b.capture.windows(), p.target) != p.rects {
+            let windows = self.b.capture.windows();
+            if rects_of(&windows, p.target) != p.rects {
                 self.log
                     .push(format!("element read for frame {} dropped: the windows moved", p.seq));
+                continue;
+            }
+            if self.table_target(p.region, &windows) != Some(p.target) {
+                self.log.push(format!(
+                    "element read for frame {} dropped: another app is in front",
+                    p.seq
+                ));
+                self.read_again()?;
                 continue;
             }
             match result {
@@ -806,6 +856,7 @@ impl<T: Transport> Client<T> {
             self.tables.pop_front();
         }
         self.last_table = Some((target, elements.clone(), size));
+        self.reading_told = None;
         self.last_title.clone_from(&window);
         self.send(
             ev::AX_ELEMENTS,
@@ -816,6 +867,7 @@ impl<T: Transport> Client<T> {
                 elements: Some(elements),
                 truncated: truncated.then_some(true),
                 unchanged: None,
+                reading: None,
                 window,
             },
         )
@@ -827,6 +879,7 @@ impl<T: Transport> Client<T> {
             return Ok(());
         };
         let table = table.clone();
+        self.reading_told = None;
         self.send(
             ev::AX_ELEMENTS,
             &AxElements {
@@ -836,6 +889,7 @@ impl<T: Transport> Client<T> {
                 elements: None,
                 truncated: None,
                 unchanged: Some(true),
+                reading: None,
                 window: None,
             },
         )
@@ -1354,6 +1408,9 @@ impl<T: Transport> Client<T> {
         let Some(expect) = &c.expect else {
             return Ok(());
         };
+        if expect.text == Some(true) {
+            self.focus_takes_text()?;
+        }
         let focus = expect.focus.as_ref().map(|want| match self.read_focus() {
             Some((role, title, _)) if role == want.role && title == want.title => Ok(()),
             _ => Err(format!("{CONTEXT_CHANGED}: the focused element changed")),
@@ -1368,6 +1425,24 @@ impl<T: Transport> Client<T> {
             return Err(format!("{CONTEXT_CHANGED}: another window is in front"));
         }
         focus.unwrap_or(Ok(()))
+    }
+
+    /// The field pressed just before (or the name box F2 opens) may take a
+    /// moment to get the focus. Measured in benchmarks/eval on Windows: the
+    /// name box of a file had gone, Ctrl+A marked every file in the folder
+    /// instead of its text, and Rename then renamed them all.
+    fn focus_takes_text(&mut self) -> Result<(), String> {
+        let end = Instant::now() + TEXT_FOCUS_WAIT;
+        loop {
+            match self.read_focus() {
+                Some((role, ..)) if NO_TEXT_ROLES.contains(&role.as_str()) => {}
+                _ => return Ok(()), // a field, or not known: as before
+            }
+            if Instant::now() >= end || self.halted() {
+                return Err(format!("{CONTEXT_CHANGED}: the focused element changed"));
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
     }
 
     /// Drive on the whole screen: a click, drag or scroll lands only on the
@@ -1645,6 +1720,29 @@ impl<T: Transport> Client<T> {
             Ok(via) => {
                 self.posted_input();
                 Ok(json!({ "via": via, "element": read_back }))
+            }
+            // At the end of what is there, as a field's text is added to.
+            Err(e) if self.cfg.mode == Mode::Drive && e == TYPED_INTO => {
+                let AxAction::Insert(text) = action else {
+                    return Err(e);
+                };
+                self.b.ax.act(target, &current, &AxAction::Press)?;
+                match self.b.ax.focused() {
+                    Some(f) if f.pid == target.pid && matches!(f.role.as_str(), "field" | "document") => {}
+                    _ => return Err(format!("{CONTEXT_CHANGED}: the focused element changed")),
+                }
+                let mut events = plan::plan(&lines::parse("press ctrl+end")?, &m)?;
+                events.extend(plan::plan(&Line::Type { text }, &m)?);
+                match self.b.input.post(&events, self.cfg.mode, None) {
+                    Ok(via) => {
+                        self.posted_input();
+                        Ok(json!({ "via": via, "element": read_back, "fallback": "typed" }))
+                    }
+                    Err(e) => {
+                        self.release_input();
+                        Err(e)
+                    }
+                }
             }
             // A control with no accessible press action (custom-drawn
             // buttons): in Drive, click its centre, re-read a moment ago.

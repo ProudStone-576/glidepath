@@ -186,6 +186,9 @@ def guide_brain(script, elements=None):
         async def wait_for(self, seq, w, h):
             return elements
 
+        async def read_out(self, most):
+            return True
+
     brain = Brain(
         provider=FakeProvider(script=script),
         decider=None,

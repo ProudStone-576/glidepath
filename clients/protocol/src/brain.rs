@@ -258,6 +258,10 @@ pub struct AxElements {
     pub truncated: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unchanged: Option<bool>,
+    /// Another app came to the front and its elements are still being read:
+    /// the table sent last does not hold for what the screen shows now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading: Option<bool>,
     /// The title of the window the elements are in, when it is in front.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<String>,

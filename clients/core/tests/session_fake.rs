@@ -1183,6 +1183,8 @@ fn drive_with_table(nodes: Vec<AxNode>) -> (Client<MemTransport>, Brain, FakeHan
     let (mut backends, h) = fakes::backends(None);
     let mut capture = fakes::FakeCapture::new();
     capture.drawn = h.drawn.clone();
+    capture.popups = h.popups.clone();
+    capture.foreground = h.foreground.clone();
     capture.windows = vec![WindowInfo {
         owner: APP,
         rect: [0.0, 0.0, 1280.0, 800.0],
@@ -1796,6 +1798,124 @@ fn element_tables_follow_their_frames_and_stale_reads_are_dropped() {
         "{:?}",
         c.log
     );
+}
+
+/// A document one writes in takes no value as a whole: it is focused and typed
+/// into, at its end, and only while it has the keyboard.
+#[test]
+fn a_document_is_typed_into_at_its_end() {
+    use glidepath_client_core::backend::Focused;
+    let mut editor = button("Editor", [100, 100, 600, 400], true);
+    editor.role = "field".into();
+    let (mut c, mut brain, h) = drive_with_table(vec![editor]);
+    let write = |brain: &mut Brain, c: &mut Client<MemTransport>, id: &str| {
+        let mut line = cmd(id, "type #1 \"hello\"");
+        line["element"] = json!({"table": "t1", "n": 1});
+        command(brain, c, json!([line])).remove(0)
+    };
+    let on = |pid| Focused {
+        pid,
+        role: "document".into(),
+        title: "Editor".into(),
+        editable: Some(true),
+    };
+    *h.focus.borrow_mut() = Some(on(APP.pid + 1));
+    let r = write(&mut brain, &mut c, "c1");
+    assert_eq!(r["ok"], json!(false), "{r}");
+    assert!(h.posted.borrow().is_empty(), "another app has the keyboard");
+    *h.focus.borrow_mut() = Some(on(APP.pid));
+    let r = write(&mut brain, &mut c, "c2");
+    assert_eq!(
+        (&r["ok"], &r["observed"]["fallback"]),
+        (&json!(true), &json!("typed")),
+        "{r}"
+    );
+    let posted = format!("{:?}", h.posted.borrow());
+    assert!(
+        posted.contains("hello") && posted.find("End").or(posted.find("end")) < posted.find("hello"),
+        "{posted}"
+    );
+}
+
+/// Keys meant for the field pressed just before. Measured on Windows: the
+/// name box of a file was gone, Ctrl+A marked every file, and all were renamed.
+#[test]
+fn keys_for_a_field_wait_for_it_and_never_go_to_a_list() {
+    use glidepath_client_core::backend::Focused;
+    let (mut c, mut brain, h) = drive_with_table(vec![button("Send", [600, 300, 80, 30], true)]);
+    let on = |role: &str| Focused {
+        pid: APP.pid,
+        role: role.into(),
+        title: "heron".into(),
+        editable: None,
+    };
+    let every = |brain: &mut Brain, c: &mut Client<MemTransport>, id: &str, expect: Value| {
+        let mut line = cmd(id, "press ctrl+a");
+        line["expect"] = expect;
+        command(brain, c, json!([line])).remove(0)
+    };
+    *h.focus.borrow_mut() = Some(on("row"));
+    let r = every(&mut brain, &mut c, "c1", json!({"text": true}));
+    assert_eq!(r["error"], json!("context_changed: the focused element changed"), "{r}");
+    assert!(h.posted.borrow().is_empty(), "nothing is marked in the list");
+    let r = every(&mut brain, &mut c, "c2", json!({}));
+    assert_eq!(r["ok"], json!(true), "asked for as such, it runs: {r}");
+    for (id, role) in [("c3", "field"), ("c4", "document"), ("c5", "group")] {
+        *h.focus.borrow_mut() = Some(on(role));
+        let r = every(&mut brain, &mut c, id, json!({"text": true}));
+        assert_eq!(r["ok"], json!(true), "{role}: {r}");
+    }
+}
+
+/// Another app comes to the front and takes a while to read: the brain is
+/// told once that the table it has is of the window before (measured: File
+/// Explorer, and every task there was planned from the console behind it).
+#[test]
+fn the_brain_is_told_when_its_table_is_of_the_window_before() {
+    use glidepath_client_core::privacy::WindowInfo;
+    let (mut c, mut brain, h) = drive_with_table(vec![button("Send", [600, 300, 80, 30], true)]);
+    while !brain.idle() {}
+    *h.ax_background.borrow_mut() = true;
+    let frame = |c: &mut Client<MemTransport>, brain: &mut Brain| {
+        assert!(c.capture_once().unwrap());
+        brain.expect("media");
+        brain.expect("media.frame.meta")["seq"].as_u64().unwrap()
+    };
+    let explorer = TargetBinding { pid: 77, start_time: 5 };
+    h.popups.borrow_mut().push(WindowInfo {
+        owner: explorer,
+        rect: [50.0, 50.0, 700.0, 500.0],
+        on_screen: true,
+    });
+    *h.foreground.borrow_mut() = Some(explorer);
+    let seq = frame(&mut c, &mut brain);
+    let told = brain.expect("ax.elements");
+    assert_eq!(
+        told,
+        json!({"table": "t1", "frame_seq": seq, "frame": [1280, 800], "reading": true})
+    );
+    let next = frame(&mut c, &mut brain);
+    assert!(brain.idle(), "said once");
+    assert_eq!(*h.ax_asked.borrow().last().unwrap() as u64, seq);
+
+    // The user goes back before that read is done: it is of a window behind now, and dropped.
+    *h.foreground.borrow_mut() = Some(APP);
+    h.ax_finished.borrow_mut().push(seq as u32);
+    assert!(c.pump(Duration::ZERO).unwrap().is_none());
+    assert!(
+        c.log.iter().any(|l| l.contains("another app is in front")),
+        "{:?}",
+        c.log
+    );
+    assert_eq!(
+        *h.ax_asked.borrow().last().unwrap() as u64,
+        next,
+        "the one in front is read at once"
+    );
+    h.ax_finished.borrow_mut().push(next as u32);
+    assert!(c.pump(Duration::ZERO).unwrap().is_none());
+    let back = brain.expect("ax.elements");
+    assert_eq!(back["unchanged"], json!(true), "its table holds again: {back}");
 }
 
 /// The elements are read again as soon as they may differ: with the first

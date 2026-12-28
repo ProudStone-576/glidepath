@@ -16,7 +16,7 @@ from ..app_names import opened_is_front
 from ..act.quartz import DryRunBackend
 from ..act.events import HeldState
 from ..act.executor import Executor, ExecResult
-from ..brain import outcomes
+from ..brain import outcomes, steps
 from ..brain.loop import EMPTIES, STOPPED_BEFORE_SEND, TEXT_ROLES, Brain, _called
 from ..clock import ActionTiming
 from ..config import _is_loopback
@@ -169,7 +169,8 @@ def moved_on(before: dict | None, after: dict | None) -> str:
         if not (what.startswith("menuitem ") and before["menus"] & after["menus"]):
             return f"{what} is gone"
     for name, value in after["says"].items():
-        if name in before["says"] and before["says"][name] != value:
+        # What this task just wrote there is no news: the list the question was asked on was from before it.
+        if name in before["says"] and before["says"][name] != value and value not in after["ours"].get(name, ()):
             return f"{name} now says {quote(value[:60])}" if value else f"{name} is now empty"
     if new := after["amounts"] - before["amounts"]:
         return f"it now shows {quote(sorted(new)[0][:60])}"
@@ -184,6 +185,7 @@ class WireGate(SafetyGate):
         # been given it: `SessionBrain._dispatch` names it for one line.
         self.stranger: str | None = None
         self.declined = 0  # confirmations the user said no to (brain/outcomes.py)
+        self.wrote: dict[tuple, tuple[str, set[str]]] = {}  # what this task wrote in each field (WireSink)
         # What the user asked for, in their own words (safety/scope.py). None:
         # a line the user gave themselves, or a routine they saved.
         self.scope: Scope | None = None
@@ -226,10 +228,11 @@ class WireGate(SafetyGate):
         """The line runs only in the context the user said yes in."""
         s = self.s
         front = None if s.target_app else self.window()  # Background input never goes through the front window
-        if s.expect and s.expect[0] == s.cmd_id:
-            front = s.expect[1]["front"]  # the window the planner was shown, should another one have come up since
+        meant = s.expect[1] if s.expect and s.expect[0] == s.cmd_id and s.expect[1] else {}
+        front = meant.get("front", front)  # the window the planner was shown, should another one have come up since
         focus = s.state.get("ax_focus") if reported_focus(s) is not None else None
-        s.expect = (s.cmd_id, expectation(cmd, front, focus))
+        out = expectation(cmd, front, focus)
+        s.expect = (s.cmd_id, {**(out or {}), "text": True} if meant.get("text") else out)
 
     def reported_held(self) -> set[str]:
         """Keys the client says are down (client.state `held`), named as the
@@ -368,12 +371,15 @@ class WireGate(SafetyGate):
             return None
         el = command_element(cmd) or next((t for t in verdict.targets if isinstance(t, dict)), None)
         out = {"window": table.window, "control": element_describe(el) if el else "", "says": {}, "amounts": set()}
+        out["ours"] = {}
         out["menus"] = {element_describe(e) for e in table.elements.values() if opens_menu(e)}
         there = set()
         for e in table.elements.values():
             there.add(element_describe(e))
             if str(e.get("role") or "") in TEXT_ROLES | SETTING_ROLES | {"combobox"}:
                 out["says"][element_describe(e)] = str(e.get("value") or "")
+                if key := self.wrote.get(field_key(e)):
+                    out["ours"][element_describe(e)] = key[1]
             elif AMOUNT.search(name := element_name(e)):
                 out["amounts"].add(name)
         out["there"] = there
@@ -494,6 +500,7 @@ class WireSink(Executor):
         self.field: dict | None = None  # the field the caret was put in
         self.emptied = False  # and what stands in it is marked, or gone
         self.unread = False  # nothing was read back since the last text was written
+        self.for_text = False  # the line before put the caret in a text field, or opened a file's name box
         self.menus: list[dict] = []  # the menu items pressed last that opened a menu, outermost first
 
     async def execute(self, cmd, frame):
@@ -615,6 +622,9 @@ class WireSink(Executor):
     def _note_written(self, cmd, ok: bool) -> None:
         """What each field should say after this line, for `miswritten`."""
         el = command_element(cmd)
+        if cmd.verb != "press" or not (CARET_KEYS.match(cmd.raw) and self.for_text):
+            renames = cmd.verb == "press" and cmd.raw.strip().casefold() == "press f2"
+            self.for_text = renames or cmd.verb == "el_press" and el is not None and el.get("role") in WRITTEN_IN
         if cmd.verb in ("el_press", "el_type"):
             marked = cmd.verb == "el_type" and self.emptied
             self.field, self.emptied = (el if el and el.get("role") in TEXT_ROLES else None), marked
@@ -1029,6 +1039,11 @@ CHOICES = {"radio", "checkbox", "switch", "togglebutton", "option", "listitem", 
 SWITCHES = {"option+tab", "option+shift+tab", "shift+option+tab", "command+tab", "command+shift+tab"}
 
 
+# Text fields proper: in a list of choices the focus goes to the choice.
+WRITTEN_IN = TEXT_ROLES - {"combobox", "AXComboBox"}
+CARET_KEYS = re.compile(r"press (?:(?:ctrl|control|cmd|command)\+(?:a|end|home|down|up)|end|home)$", re.I)
+
+
 def picks_window(cmd) -> bool:
     return cmd.verb in PICKS_WINDOW or (cmd.verb == "press" and "+".join(cmd.args["keys"]) in SWITCHES)
 
@@ -1040,6 +1055,7 @@ def goes_to_focus(cmd) -> bool:
 
 # Refused because of the focus: that window may have gone with it.
 FOCUS_CHANGED = "the focused element changed"
+BRING_BACK = 2  # how often the named document is put in front again before the user is asked
 OUTSIDE_STEPS = 1  # steps the user did not ask for, refused and gone on from; the next one ends the task
 MAX_ALREADY_DONE = 3  # presses of what has been done already, before the task ends whatever the check says
 
@@ -1070,6 +1086,7 @@ class SessionBrain(Brain):
         super().__init__(*args, **kwargs)
         if isinstance(self.executor, WireSink):
             self.executor.stopping = self._stopping
+            self.gate.wrote = self.executor.wrote
         self._opened_in_task: set[str] = set()  # what `open` opened in this task (case-folded)
         self.outcomes: outcomes.Outcomes | None = None
         self._outcome_task: asyncio.Task | None = None
@@ -1099,6 +1116,8 @@ class SessionBrain(Brain):
         # ("" when not known); None: it is where the planner put it.
         self._lost_front: str | None = None
         self._turn_front: str | None = None  # the window this turn was planned on
+        self._own_document: tuple[str, str] | None = None  # the note the user named: its window's title and token
+        self._brought_back = 0  # how often it was put in front again
         self._outside = 0  # steps refused because the user did not ask for them
         self._pressed: dict[str, tuple[set[str], str]] = {}  # control -> names on screen and its state when pressed
         self._pressed_as: list[dict] = []  # the same controls, as they were listed then
@@ -1180,6 +1199,49 @@ class SessionBrain(Brain):
         self._finish_timing(timing)
         return True
 
+    def _for_the_field(self, cmd) -> bool:
+        """Keys or text for the field the line before put the caret in."""
+        if not getattr(self.executor, "for_text", False):
+            return False
+        return cmd.verb == "type" or cmd.verb == "press" and bool(CARET_KEYS.match(cmd.raw))
+
+    async def _in_another_document(self, cmd, timing, assessment, frame) -> bool:
+        """The user named one note, this task had it in front, and now another
+        note of the same program is there: nothing is written, pressed or
+        saved in that one. Measured with qwen3-vl:4b on Windows: the user
+        looked at another note between two answers, and the lines went into it
+        and were saved. The named one is brought back, without the model."""
+        scope, s, title = self.gate.scope, self.executor.s, str(getattr(self.table, "window", None) or "")
+        if scope is None or s.mode != "drive" or not title or cmd.verb not in MUTATING:
+            return False
+        names = {m["name"].casefold(): m["name"] for m in steps.MEANT.finditer(scope.text)}
+        front = self._shown_front() or self._turn_front  # as the list this answer was planned on
+        if len(names) != 1 or not front:
+            return False
+        key, name = next(iter(names.items()))
+        if key in title.casefold():
+            self._own_document = (title, front)
+            return False
+        if self._own_document is None or self._own_document[1] == front or cmd.verb == "open" or self._releasing:
+            return False
+        program = [t.rsplit(" - ", 1)[1:] for t in (title, self._own_document[0])]
+        if not program[0] or program[0] != program[1]:
+            return False  # a dialog, or another program: the task may need it
+        self._brought_back += 1
+        if self._brought_back > BRING_BACK:
+            self._lost_front = self._lost_front or self._own_document[1]  # the user is asked (`gate.stranger`)
+            return False
+        self._not_run(cmd)
+        self._failure(failures.OTHER_DOCUMENT, True, verb=cmd.verb, attempt=self._brought_back)
+        self._soft_skip(cmd, timing, assessment, f"{quote(title[:80])} is another one than the user named")
+        now = self.clock.now()
+        line = parse_line(f"open {quote(name)}")
+        await self._dispatch(
+            line, ActionTiming(timing.turn, timing.index, line.raw, frame.t, now, now, now, now), frame
+        )
+        self.interrupt("brought the named document back")  # what is left was planned on the other one
+        return True
+
     def _soft_skip(self, cmd, timing, assessment, why: str, hold: bool = False) -> None:
         """The line does not run, and the run goes on: the planner reads why.
         `hold`: its next answer has to begin with something else."""
@@ -1245,7 +1307,16 @@ class SessionBrain(Brain):
                 cmd, timing, assessment, f"{why}. Empty the field (press it, press ctrl+a) and write it again"
             )
             return True
-        self.gate.miswritten = await self._not_as_written(cmd)
+        if (over := self._writes_over(cmd)) and over not in self._miswritten_told:
+            self._miswritten_told.add(over)
+            self._not_run(cmd)
+            self._failure(failures.WRITES_OVER, True, verb=cmd.verb)
+            end = "cmd+down" if self.gate.platform == "macos" else "ctrl+end"
+            self._soft_skip(
+                cmd, timing, assessment, f"{over}. To add to it, press {end}, press enter, and type only what is new"
+            )
+            return True
+        self.gate.miswritten = await self._not_as_written(cmd) or over
         if (why := self.gate.miswritten) and why not in self._miswritten_told:
             self._miswritten_told.add(why)  # told once; pressed again as it is, the user is asked
             self._not_run(cmd)
@@ -1363,6 +1434,21 @@ class SessionBrain(Brain):
         if cmd.verb == "press":
             return bool({"return", "enter"} & set(cmd.args.get("keys") or ()))
         return cmd.verb in ("click", "el_press") and (el is None or str(el.get("role") or "") in ACTING_ROLES)
+
+    def _writes_over(self, cmd) -> str:
+        """A whole text marked and about to be typed over, when the request
+        only adds to it, or not all of it was seen. Measured with qwen3-vl:4b
+        on Windows: "add a last line to this note", and the line was the note."""
+        field, scope = getattr(self.executor, "field", None), self.gate.scope
+        if cmd.verb != "type" or not field or not self.executor.emptied or scope is None or not steps.multiline(field):
+            return ""
+        has = str(field.get("value") or "")
+        if not has or " ".join(has.split()) in " ".join(str(cmd.args.get("text") or "").split()):
+            return ""
+        unseen = steps.cut_short(has) and not steps.CHANGES.search(scope.text)
+        if not unseen and not steps.only_adds(scope.text):
+            return ""
+        return f"this would replace all of {quote(element_name(field) or 'the text')}, which the user did not ask for"
 
     async def _not_as_written(self, cmd) -> str:
         read_back = getattr(self.executor, "miswritten", None)
@@ -1713,6 +1799,8 @@ class SessionBrain(Brain):
             return  # no command id, the run goes on
         if self.skips_unchosen_window(cmd, timing, assessment):
             return  # no command id, the run goes on
+        if await self._in_another_document(cmd, timing, assessment, frame):
+            return  # the one the user named is brought back first, and the run goes on
         targets = tuple((plan or {}).get("targets") or ())
         if self.skips_done(cmd, timing, assessment, targets) or await self.skips_outside(
             cmd, timing, assessment, targets, frame
@@ -1738,8 +1826,11 @@ class SessionBrain(Brain):
             shown = self._shown_front()
             self._turn_front = shown or self._turn_front
             front = self._front_kept or (self._front_entered if cmd.verb == "type" else None) or shown
-            if cmd.verb != "open" and front:
-                s.expect = (s.cmd_id, {"front": front})
+            meant = {"front": front} if cmd.verb != "open" and front else {}
+            if s.mode == "drive" and self._for_the_field(cmd):
+                meant["text"] = True
+            if meant:
+                s.expect = (s.cmd_id, meant)
             self._turn_t = self._front_kept = self._front_entered = None
         # Where the line will act, so the overlay can fly there while the gate
         # decides (feedback only: nothing is posted before the gate allows it,

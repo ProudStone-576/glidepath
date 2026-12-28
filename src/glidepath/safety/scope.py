@@ -200,6 +200,13 @@ _LOSES_ASKED = re.compile(
     r"erase|tidy|clean|without\s+saving|throw)\b",
     re.I,
 )
+# A button that switches something off as a whole. Measured with qwen3-vl:4b:
+# "Switch the bell off", beside the hours it was to be quiet.
+_TURNS_OFF = re.compile(r"^\W*(?:(?:turn|switch|power)\s+(?:\S+\s+){0,4}?off|disable|deactivate|shut\s+down)\b", re.I)
+_OFF_ASKED = re.compile(
+    r"\b(?:off|disabl|deactivat|shut|stop|mute|silence|end|cancel|no\s+longer|no\s+more|quit|kill|get\s+rid|reset)\w*",
+    re.I,
+)
 # An offer, which there is no need to take; not a permission or an update the work may need.
 _OFFERS = re.compile(
     r"\b(?:join|subscribe|sign\s*up|register|enrol?l?|agree|accept|trial|count\s+me\s+in|sign\s+me\s+up|yes,?\s+please)\b",
@@ -667,6 +674,12 @@ class Scope:
         offers = (o for o in around if str(o.get("role") or "") in ACTING_ROLES and not self.names(element_name(o)))
         return next((element_describe(o) for o in offers if AGREE in named_effects(element_name(o))), "")
 
+    def way_out(self, els: dict[int, dict]) -> int | None:
+        """The button that turns down an offer the request says nothing of,
+        when there is one offer and one way out of it."""
+        out = [n for n, e in els.items() if _DECLINES.match(element_name(e).strip()) and e.get("enabled", True)]
+        return out[0] if len(out) == 1 and self._offer_open(None, els.values()) else None
+
     @staticmethod
     def _only_one(label: str, other: str) -> bool:
         """`other` does to one what `label` does to all: "Reply", "Reply all"."""
@@ -734,6 +747,8 @@ class Scope:
             return Ruling(OK, effect)
         if effect in (ACTIVATE, SUBMIT) and el and _LOSES.search(label) and not _LOSES_ASKED.search(self.text):
             return Ruling(ASK, DELETE, f"your request does not mention throwing anything away: {what}")
+        if effect in (ACTIVATE, SUBMIT) and el and _TURNS_OFF.search(label) and not _OFF_ASKED.search(self.text):
+            return Ruling(ASK, SUBMIT, f"your request does not mention switching anything off: {what}")
         if effect not in CONSEQUENTIAL - {SUBMIT} or effect in self.permitted or self.names(label):
             return Ruling(OK, effect)
         if not self.known:

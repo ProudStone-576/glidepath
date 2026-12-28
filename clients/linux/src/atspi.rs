@@ -156,9 +156,18 @@ pub trait Source {
     fn insert_text(&mut self, obj: &ObjRef, text: &str) -> Result<(), String>;
 }
 
+fn clip(text: String) -> String {
+    if text.chars().count() < MAX_TEXT as usize {
+        return text;
+    }
+    text.chars().take(MAX_TEXT as usize - 1).chain(['…']).collect()
+}
+
 pub const MAX_NODES: usize = 3000;
 pub const MAX_DEPTH: usize = 48;
-pub const MAX_TEXT: i32 = 500;
+/// Of a field's text; a longer one ends with "…", so the brain knows that it
+/// did not see all of it before it types over it.
+pub const MAX_TEXT: i32 = 1000;
 /// Actions tried in order for `press #N`.
 pub const PRESS_ACTIONS: [&str; 6] = ["click", "press", "activate", "toggle", "jump", "open"];
 
@@ -250,7 +259,7 @@ impl Walk<'_> {
         let (norm, _) = role(&role_name);
         // Password text: no Text call, no children, never listed.
         let text = if !secure && matches!(norm, "field" | "terminal") && info.has("Text") {
-            self.src.text(obj, MAX_TEXT)
+            self.src.text(obj, MAX_TEXT).map(clip)
         } else {
             None
         };

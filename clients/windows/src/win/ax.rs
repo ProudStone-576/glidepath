@@ -21,11 +21,12 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
     IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
-    IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree, UIA_AutomationIdPropertyId,
-    UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId,
-    UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId,
-    UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId,
-    UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
+    IUIAutomationTextPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree,
+    UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId,
+    UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsDialogPropertyId,
+    UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId, UIA_IsReadOnlyAttributeId, UIA_LegacyIAccessiblePatternId,
+    UIA_NamePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TextPatternId,
+    UIA_TogglePatternId, UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
 };
 use windows::core::BSTR;
 
@@ -177,10 +178,20 @@ impl Uia {
         if !is_password && !under_password && out.value.is_none() {
             out.value = uia::menu_value(control_type, out.expand, in_page);
         }
+        let page = in_page || (control_type == uia::control::DOCUMENT && is_browser_of(e));
         let in_page = in_page || control_type == uia::control::DOCUMENT;
         // SAFETY: reads on an element from this thread's UIA client.
         unsafe {
             self.store.push(e.clone());
+            if control_type == uia::control::DOCUMENT
+                && !is_password
+                && !under_password
+                && !page
+                && let Some(text) = editor_text(e)
+            {
+                out.editor = true;
+                out.value = Some(uia::clip_value(&text)).filter(|t| !t.is_empty());
+            }
             if uia::reads_value(control_type, is_password, under_password)
                 && let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
                 && let Ok(v) = p.CurrentValue()
@@ -288,10 +299,11 @@ impl Uia {
             return None;
         }
         let start = probe::memo_start_time();
-        let handle = uia::locate(&self.last, element, &start, target)?.handle;
-        let live = self.store.get(handle)?;
+        let known = uia::locate(&self.last, element, &start, target)?;
+        let live = self.store.get(known.handle)?;
         // SAFETY: calls on a live element from this thread's client; one that is gone fails.
         let mut e = Self::own(&unsafe { live.BuildUpdatedCache(&self.one) }.ok()?);
+        e.editor = known.editor;
         let [x, y, w, h] = e.rect;
         if !self.shows(live, point((x + w / 2) as f64, (y + h / 2) as f64)) {
             return None;
@@ -936,6 +948,35 @@ impl Accessibility for WinAx {
             }
         }
         self.parked.pop_front()
+    }
+}
+
+/// A document of a browser: the web page, which nobody writes in.
+fn is_browser_of(e: &IUIAutomationElement) -> bool {
+    // SAFETY: a cached read on an element from this thread's client.
+    let pid = unsafe { e.CachedProcessId() }.unwrap_or(0) as u32;
+    probe::image_path(pid).is_none_or(|p| super::launch::is_browser(&p))
+}
+
+/// The beginning of the text of a document one can write in; None when it is
+/// read-only, or does not say. At most what the table holds is asked for: a
+/// document can be huge.
+fn editor_text(e: &IUIAutomationElement) -> Option<String> {
+    // SAFETY: current-pattern reads on an element from this thread's client.
+    unsafe {
+        let whole = e
+            .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+            .ok()?
+            .DocumentRange()
+            .ok()?;
+        let read_only = match e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) {
+            Ok(p) => p.CurrentIsReadOnly().ok()?.as_bool(),
+            Err(_) => bool::try_from(&whole.GetAttributeValue(UIA_IsReadOnlyAttributeId).ok()?).ok()?,
+        };
+        if read_only {
+            return None;
+        }
+        Some(whole.GetText(uia::MAX_VALUE_CHARS as i32 + 1).ok()?.to_string())
     }
 }
 
