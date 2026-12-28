@@ -11,7 +11,7 @@ from glidepath.commands import Command, parse_line
 from glidepath.providers.fake import FakeProvider
 from glidepath.safety import scope as sc
 from glidepath.safety.scope import ON_ASKING, ASK, MEANWHILE, NO, OK, Scope, answers
-from glidepath.server.dispatch import says_done
+from glidepath.safety.scope import says_done
 
 
 def press(name, role="button", **more):
@@ -698,8 +698,9 @@ def test_a_button_that_says_it_is_done_is_not_pressed_again(monkeypatch):
     # it was pressed twice more, and the report was archived three times.
     before = page(("button", "Archive report 50", None), ("button", "Archive report 51", None))
     after = page(("button", "Archived", None), ("button", "Archive report 51", None))
+    request = "archive report 50 for the audit"  # says more than the button does, so that alone proves nothing
     ran, asked, final, prompts = asyncio.run(
-        session(monkeypatch, "archive report 50", [["press #1"]], [before, after], step_done=0.0)
+        session(monkeypatch, request, [["press #1"]], [before, after], step_done=0.0)
     )
     assert ran.count("press #1") == 1
     assert 'you pressed it when it said "Archive report 50", and now it says "Archived"' in prompts[2]
@@ -729,7 +730,58 @@ def test_a_button_that_says_it_is_done_is_not_pressed_again(monkeypatch):
         ("Play", "Pause", False),
         ("Add to basket", "Add to basket", False),
         ("Archive report 50", "Archive report 51", False),
+        ("Archive report 50", "Archiving...", True),  # on its way: no second press, and no proof either
     ],
 )
 def test_what_says_that_it_is_done(name, now, done):
     assert says_done(name, now) is done
+
+
+def test_what_the_pressed_control_says_ends_the_task_without_the_model(monkeypatch):
+    before = page(("button", "Archive report 50", None), ("button", "Archive report 51", None))
+    after = page(("button", "Archived", None), ("button", "Archive report 51", None))
+    ran, _, final, prompts = asyncio.run(
+        session(monkeypatch, "please archive report 50", [["press #1"]], [before, after], step_done=0.0)
+    )
+    assert ran == ["press #1"] and len(prompts) == 1
+    assert final["state"] == "done" and final["receipt"]["verdict"] == "verified"
+    assert "now says “Archived”" in final["receipt"]["evidence"]
+
+
+SWITCH = dict(role="switch", title="Floor heating", value="on", x=10, y=10, w=90, h=20)
+OFF = {**SWITCH, "value": ""}
+
+
+@pytest.mark.parametrize(
+    "request_, was, now, proof",
+    [
+        ("turn the floor heating off and leave everything else as it is", SWITCH, OFF, True),
+        ("switch off the floor heating", SWITCH, OFF, True),
+        ("switch off the floor heating", {**SWITCH, "role": "button"}, {**OFF, "role": "button", "value": "off"}, True),
+        ("switch off the floor heating", SWITCH, {**SWITCH, "value": "mixed"}, False),
+        ("turn the floor heating on", SWITCH, OFF, False),  # it went the wrong way
+        ("turn the floor heating on", SWITCH, SWITCH, False),  # it was on before: nothing was done
+        ("turn the floor heating off and the roof vents on", SWITCH, OFF, False),  # half of it
+        ("turn the floor heating off in the guest room", SWITCH, OFF, False),  # which room is this?
+        ("turn off the heating", SWITCH, OFF, False),  # maybe another heating
+        ("do not turn the floor heating off", SWITCH, OFF, False),
+        ("is the floor heating off?", SWITCH, OFF, False),
+    ],
+)
+def test_a_switch_proves_only_what_was_asked(request_, was, now, proof):
+    assert bool(Scope.of(request_).shown_done(was, now, "Greenhouse 3 - Edge")) is proof
+
+
+@pytest.mark.parametrize(
+    "beside, after",
+    [
+        (("button", "Save changes", None), ("button", "Save changes", None)),  # it counts once it is saved
+        (("text", "Reports", None), ("text", "Could not archive it, try again", None)),
+    ],
+)
+def test_no_proof_while_something_speaks_against_it(monkeypatch, beside, after):
+    screens = [page(("button", "Archive report 50", None), beside), page(("button", "Archived", None), after)]
+    _, _, final, prompts = asyncio.run(
+        session(monkeypatch, "archive report 50", [["press #1"], ['done "archived"']], screens, step_done=0.0)
+    )
+    assert len(prompts) > 1 and final.get("receipt", {}).get("verdict") != "verified"

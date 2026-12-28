@@ -103,6 +103,7 @@ STOPPED_BEFORE_SEND = "stopped_before_send"
 TARGET_NOT_IN_FRONT = "target app is not in front; nothing was typed"
 # After an approved click while a refocus is due: how long to wait for the
 # app it brings forward to read back as frontmost (_retarget).
+LOOKS_BACK = 4  # times a task scrolls back up for a numbered control that went past
 EMPTY_WAIT_S = 3.0  # how long a turn waits for a window that lists no control yet
 RETARGET_WAIT_S = 0.5
 # Apps a pending click is never typed into, without asking (lower case):
@@ -439,6 +440,8 @@ class Brain:
         self._run_together = ""  # a field where two texts became one word: 49 for "make that 9"
         self._looked_at: set[str] = set()  # what was on the screen while looking for something further down
         self._only_looked = False  # this turn only looked further down, and no model was asked
+        self._looked_back = 0  # times it looked further up for what had gone past
+        self._seen_back: set[str] = set()  # and what was on the screen then
         self._did_something = False  # a step ran that can change something: not a look, a wait or a word
         self._page_end = False  # the last scroll down brought nothing new
         self._more_below = False  # the last look down still brought something new
@@ -820,12 +823,23 @@ class Brain:
         names = {name for el in table.elements.values() if (name := element_name(el))}
         new = not names <= self._looked_at
         self._looked_at |= names
-        self._page_end = not new and any(re.match(r"scroll \d+ \d+ 0 [1-9]", h) for h in history[-2:])
+        self._page_end = (
+            not new and not self._looked_back and any(re.match(r"scroll \d+ \d+ 0 [1-9]", h) for h in history[-2:])
+        )
         self._more_below = False
         if scope is None or not scope.to_do or self.cfg.dry_run or any(CHANGED.match(h) for h in history):
             return []
         self._more_below = new
-        if not new or not (gone := scope.not_here(names)):
+        gone = scope.not_here(names)
+        listed = sorted(table.elements.values(), key=lambda el: el["y"])
+        if gone and scope.gone_past(element_name(el) for el in listed):
+            # Measured on Windows: the page glided past "report 48" while it was looked for further down.
+            if self._looked_back == LOOKS_BACK or names == self._seen_back:
+                return []
+            self._looked_back, self._seen_back = self._looked_back + 1, names
+            self.print(f"looking further up for {gone}")
+            return steps.scroll(table.width, table.height, up=True)
+        if not new or not gone:
             return []
         self.print(f"looking further down for {gone}")
         return steps.scroll(table.width, table.height)
@@ -1680,9 +1694,13 @@ class Brain:
             timing.app_response_t = f.t
             timing.extra["app_frame_seq"] = f.seq
 
+    async def _glided_out(self) -> None:
+        """Before a turn: what a scroll set in motion has come to rest."""
+
     # ------------------------------------------------------------------- turn
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
+        await self._glided_out()
         frames = self.ring.latest(self.cfg.frames_per_turn)
         frame = frames[-1]
         self.draw_budget.new_turn()

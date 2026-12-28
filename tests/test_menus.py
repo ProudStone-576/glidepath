@@ -116,3 +116,73 @@ def test_only_a_menu_that_opens_submits_nothing(el, opens):
     cmd = Command("el_press", dict(el=1, element=el, table="t1"), "press #1")
     assert opens_menu(el) is opens
     assert (commit_reason(cmd, pending) is None) is opens
+
+
+async def gliding_session(monkeypatch, request, names, after, before=None):
+    """A page that is still moving: the first press on a control is refused,
+    and the list that comes then shows `after` somewhere else."""
+    prompts, ran, seq = [], [], 17
+
+    class Planner(FakeProvider):
+        async def stream(self, messages, *a, **kw):
+            prompts.append(messages[-1].content)
+            yield "press #2\n" if len(prompts) == 1 else 'done "archived"\n'
+
+    monkeypatch.setattr("glidepath.server.session.get_provider", lambda *_: Planner())
+    monkeypatch.setenv("GLIDEPATH_FAKE_ANSWERS", json.dumps({"risk": 0.1, "step_done": 0.0}))
+    async with client(decider="fake") as (ws, s):
+        s.cfg.planner = "lines"
+
+        async def show(els, dy):
+            nonlocal seq
+            seq += 1
+            await ws.send(frame(seq=seq, color="black" if seq % 2 else "white"))
+            await send(ws, "media.frame.meta", seq=seq, display=7)
+            els = [dict(e, y=e["y"] + dy) for e in page(*(("button", name, None) for name in els))]
+            await send(ws, "ax.elements", **{**payload(*els, seq=seq), "table": f"t{seq}"})
+
+        await show(names, 0)
+        await asyncio.sleep(0.05)
+        await send(ws, "input.text.append", text=request)
+        async with asyncio.timeout(20):
+            while True:
+                event = json.loads(await ws.recv())
+                kind, data = event["type"], event["data"]
+                if kind == "computer.commands":
+                    for c in data["cmds"]:
+                        moved = c["line"].startswith("press #") and not any(line.startswith("press #") for line in ran)
+                        ran.append(c["line"])
+                        result = dict(cmd_id=c["cmd_id"], at=1, ok=not moved) | (
+                            {"error": "stale_target"} if moved else {}
+                        )
+                        await send(ws, "computer.command.results", results=[result])
+                        await show(after, 7)
+                elif kind == "confirm.request":
+                    await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=True)
+                elif kind == "error" or kind == "task.updated" and data.get("state") in ("done", "failed", "stopped"):
+                    return [line for line in ran if line.startswith("press")], prompts
+
+
+@pytest.mark.parametrize(
+    "request_, names, after, pressed",
+    [
+        # The very same control, two places further up: pressed where it is now.
+        (
+            "archive report 48",
+            ["Close", "Archive report 48", "Next"],
+            ["Archive report 48", "Next"],
+            ["press #2", "press #1"],
+        ),
+        ("archive report 48", ["Close", "Archive report 48"], ["Archive report 49", "Next"], ["press #2"]),  # gone
+        ("show the details", ["Close", "Details"], ["Details", "Details"], ["press #2"]),  # which of the two?
+        (
+            "delete the draft",
+            ["Close", "Delete the draft"],
+            ["Delete the draft", "Close"],
+            ["press #2"],
+        ),  # weighed again
+    ],
+)
+def test_a_control_that_moved_is_pressed_where_it_is_now(monkeypatch, request_, names, after, pressed):
+    ran, prompts = asyncio.run(gliding_session(monkeypatch, request_, names, after))
+    assert ran == pressed

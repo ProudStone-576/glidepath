@@ -1082,6 +1082,7 @@ class Session:
                 draw_visible="draw.visible" in self.capabilities and not self.local,
             ),
         )
+        sink.weighty = lambda: b.gate.weighty
         if planning and model is None:
             # The outcome checks' own provider (brain/outcomes.py): a provider
             # keeps the timing of the stream it is on.

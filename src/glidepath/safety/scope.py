@@ -145,6 +145,24 @@ def _stem(word: str) -> str:
     return word.rstrip("e") if len(word) > 4 else word
 
 
+_IS_ON = frozenset({"on", "selected", "checked", "1"})
+_PAST = {"send": "sent", "pay": "paid", "buy": "bought", "make": "made", "do": "done", "take": "taken"}
+
+
+def says_done(name: str, now: str, finished: bool = False) -> bool:
+    """`now` says of the deed in `name` that it is done: "Archive report 50"
+    and "Archived", "Send" and "Sent"; or, unless it must be finished, that
+    it is on its way: "Archiving", "Following"."""
+    words = re.findall(r"[a-z]+", name.casefold())
+    if not words or name.casefold() == now.casefold():
+        return False
+    w = words[0]
+    done = {w + "d", w + "ed", w + w[-1] + "ed", w[:-1] + "ied", _PAST.get(w, w + "ed")}
+    if not finished:
+        done |= {w + "ing", w[:-1] + "ing", w + w[-1] + "ing"}
+    return bool((done & set(re.findall(r"[a-z]+", now.casefold()))) - set(words))
+
+
 def content_words(text: str) -> set[str]:
     return {_stem(w) for w in _words(text) if w not in _STOP and (len(w) > 2 or w.isdigit())}
 
@@ -184,6 +202,12 @@ _ONE_CONTROL = re.compile(
     r"(?:\s+(?:on|in|at|under|below|above|beside|next)\b.*)?[\s.!]*$",
     re.I,
 )
+# "and leave everything else as it is": nothing to do.
+_LEAVE = re.compile(
+    r"^(?:leave|keep)\b.*\b(?:else|rest|others?|alone|as\s+(?:it|they)\s+(?:is|are|was|were))\b|^nothing\s+else\b"
+)
+_SWITCHING = re.compile(r"\b(?:turn|switch|set|put|button|option|setting|enable|disable|press|click|on|off)\b")
+_ON, _OFF = re.compile(r"\b(?:on|enable)\b"), re.compile(r"\b(?:off|disable)\b")
 # The way out of an offer, beside the button that takes it.
 _DECLINES = re.compile(
     r"^(?:no\b|not\s+(?:now|today|interested|yet)|(?:maybe\s+|ask\s+me\s+)?later\b|skip\b|decline|dismiss|reject|refuse|deny|"
@@ -334,15 +358,44 @@ class Scope:
         return bool(_AGAIN.search(strip_marks(normalize(self.text))))
 
     @property
+    def one_deed(self) -> str:
+        """The request without its politeness, when it asks for one thing."""
+        clauses = []
+        for clause in _CLAUSE.split(strip_marks(normalize(self.text)).replace("’", "'")):
+            clause = clause.strip()
+            while (m := _FILLER.match(clause)) and m.end():
+                clause = clause[m.end() :].strip()
+            if clause and not _LEAVE.match(clause):
+                clauses.append(clause)
+        return clauses[0] if len(clauses) == 1 and not self.many else ""
+
+    def shown_done(self, was: dict, now: dict, window: str) -> str:
+        """What the control says of the one thing asked for, once it was
+        pressed: "Archive report 50" now reads "Archived", or the switch the
+        user wanted on is on and was not. "" when that does not settle it."""
+        deed, name = self.one_deed, element_name(was)
+        if not deed or not self.known or not self.permitted or self.again or self.reads_only or _NOT.search(deed):
+            return ""
+        if not content_words(name) or content_words(_SWITCHING.sub(" ", deed)) - content_words(name) - content_words(
+            window
+        ):
+            return ""  # it says more than this control does
+        states = {str(was.get("value") or ""), str(now.get("value") or "")}
+        # Windows calls a page's switch a button; its state is what makes it one.
+        if str(was.get("role") or "") in ("checkbox", "switch", "togglebutton") or states & {"on", "off"}:
+            on, off = bool(_ON.search(deed)), bool(_OFF.search(deed))
+            before, after = (str(e.get("value") or "") in _IS_ON for e in (was, now))
+            if on == off or before == after or after != on or not self.names(name) or now.get("value") == "mixed":
+                return ""
+            return f"{element_describe(now)} is {'on' if on else 'off'} now"
+        if self.names(name) and says_done(name, element_name(now), finished=True):
+            return f"{element_describe(was)} now says “{element_name(now)}”"
+        return ""
+
+    @property
     def one_control(self) -> str:
         """The control the request names, when pressing it is all it asks for."""
-        clauses = [c.strip() for c in _CLAUSE.split(strip_marks(normalize(self.text)).replace("’", "'")) if c.strip()]
-        if len(clauses) != 1 or self.many:
-            return ""
-        clause = clauses[0]
-        while (m := _FILLER.match(clause)) and m.end():
-            clause = clause[m.end() :].strip()
-        if not (m := _ONE_CONTROL.match(clause)):
+        if not (m := _ONE_CONTROL.match(self.one_deed)):
             return ""
         name = m["name"].strip("\"'“” ")
         at = self.text.casefold().find(name)
@@ -397,6 +450,19 @@ class Scope:
             if len(shown.get(kind, ())) >= LIST_SHOWN and i not in shown[kind]:
                 return f"{kind} {i}"
         return ""
+
+    def gone_past(self, names: Iterable[str]) -> bool:
+        """The numbered one the request names comes before those on the screen
+        (`names`, from top to bottom), in the order that list has."""
+        shown: dict[str, list[int]] = {}
+        for kind, i in (pair for name in names for pair in which(name)):
+            if i.isdecimal():
+                shown.setdefault(kind, []).append(int(i))
+        for kind, i in sorted(which(self.text)):
+            there = shown.get(kind, [])
+            if i.isdecimal() and len(set(there)) >= LIST_SHOWN and int(i) not in there:
+                return int(i) < min(there) if there[0] < there[-1] else int(i) > max(there)
+        return False
 
     def left_out(self, texts: Iterable[str]) -> list[str]:
         """The names and numbers of the request that none of these texts has."""

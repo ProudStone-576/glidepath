@@ -216,9 +216,11 @@ class ElementStore:
         self._changed = asyncio.Event()  # frame updates, including unchanged tables
         self._replaced = asyncio.Event()  # Live lookups wait for new contents only
         self.received = 0
+        self.changed_at = 0.0  # when the last list came that was not the same as the one before (monotonic)
 
     def put(self, table: ElementTable) -> None:
         self.latest = table
+        self.changed_at = time.monotonic()
         self.received += 1
         self._changed.set()
         self._replaced.set()
@@ -253,6 +255,14 @@ class ElementStore:
             self._replaced.clear()
             await self._replaced.wait()
         return self.latest
+
+    async def still(self, since: float, quiet: float, most: float) -> None:
+        """Wait until the lists have not changed for `quiet` seconds, counted
+        from `since` (monotonic) at the earliest, and `most` from there at
+        most: a page glides on for a while after the wheel has stopped."""
+        end = since + most
+        while (left := min(max(self.changed_at, since) + quiet, end) - time.monotonic()) > 0:
+            await self.news(left)
 
     async def filled(self, width: int, height: int, timeout: float) -> ElementTable | None:
         """The newest table for this frame size, waiting (bounded) for one

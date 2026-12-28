@@ -475,3 +475,49 @@ def test_a_page_of_choices_is_not_held_up_for_what_belongs_on_the_next(monkeypat
         session(monkeypatch, "take the Evening boat for Ingrid", turns, [page(*trip)], way="steps", step_done=0.0)
     )
     assert "press #3" not in ran and 'the user also said "Evening"' in prompts[1]
+
+
+@pytest.mark.parametrize("local", [True, False])
+def test_a_small_local_model_writes_no_checks_and_its_word_confirms_nothing(monkeypatch, local):
+    # Measured with qwen3-vl:2b and :4b: 6 to 12 s a task for checks that confirmed 3 of 113.
+    monkeypatch.setattr("glidepath.server.dispatch.one_at_a_time", lambda _: local)
+    monkeypatch.setattr("glidepath.server.dispatch.SessionBrain._checks_enabled", lambda _: True)
+    asked = []
+    plan = "glidepath.brain.outcomes.plan"
+
+    async def noted(provider, task, **kw):
+        asked.append(task)
+        return [], 0.0
+
+    monkeypatch.setattr(plan, noted)
+    monkeypatch.setattr("glidepath.server.dispatch.SessionBrain._blind_judge", lambda _: True)
+    form = page(("field", "Your line", ""), ("button", "Sign the book", None))
+    signed = page(("field", "Your line", "hello"), ("button", "Sign the book", None), ("text", "Thank you.", None))
+    first = answer(dict(do="write", n=1, text="hello"), dict(do="press", n=2))
+    claims = answer(dict(do="tell", text="The book is signed."))
+    _, _, final, _ = asyncio.run(
+        session(
+            monkeypatch, "write hello in the guest book", [first, claims], [form, signed], way="steps", step_done=0.5
+        )
+    )
+    assert bool(asked) is not local
+    assert final["state"] != "done" and final["receipt"]["verdict"] == "unconfirmed"
+
+
+def test_what_the_page_glided_past_is_looked_for_further_up(monkeypatch):
+    # Measured on Windows: "report 48" went past on the way, and every look was further down.
+    def reports(*numbers):  # three rows fit into the test's window
+        return page(*(("button", f"Archive report {n}", None) for n in numbers))
+
+    screens = [reports(1, 2, 3)] * 2 + [reports(50, 51, 52)] * 2 + [reports(47, 48, 49)]
+    press = answer(dict(do="press", n=2))
+    ran, _, _, prompts = asyncio.run(
+        session(monkeypatch, "archive report 48", [press, ENOUGH], screens, way="steps", step_done=0.0)
+    )
+    assert ran[:5] == ["scroll 64 48 0 500", "wait 300", "scroll 64 48 0 -500", "wait 300", "press #2"]
+    assert "Archive report 48" in prompts[0]  # the model is asked once it is there
+    assert steps.PAGE_END not in prompts[0]
+    # It is not there at all: up a few times at most, and never round in circles.
+    screens = [reports(50, 51, 52)] * 2 + [reports(49, 50, 51)]
+    ran, *_ = asyncio.run(session(monkeypatch, "archive report 48", [ENOUGH], screens, way="steps", step_done=0.0))
+    assert ran.count("scroll 64 48 0 -500") <= 4 and "scroll 64 48 0 500" not in ran

@@ -57,6 +57,7 @@ from ..safety.scope import (
     Scope,
     content_words,
     effect_of,
+    says_done,
 )
 from ..tasks.routines import Recording
 
@@ -462,6 +463,8 @@ class WireSink(Executor):
         self.opened_ready: list[str] = []
         self.opened_by: list[tuple[str, str]] = []
         self.opened_front: dict[str, str] = {}  # name opened: its window's token
+        self.scrolled_at = 0.0  # when the last scroll ran (monotonic)
+        self.weighty = None  # () -> the last consequential line the gate let through, and its control
         self.menus: list[dict] = []  # the menu items pressed last that opened a menu, outermost first
 
     async def execute(self, cmd, frame):
@@ -521,8 +524,11 @@ class WireSink(Executor):
             return ExecResult(cmd, error=STOPPED_BEFORE_SEND)
         s.sent_cmd_id = s.cmd_id
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
-        if reply and reply.get("error") == "stale_target" and cmd.verb == "el_press" and self.menus:
-            reply = await self._through_the_menu(cmd, item) or reply
+        if reply and reply.get("error") == "stale_target" and cmd.verb == "el_press":
+            again = self._through_the_menu if self.menus else self._where_it_is_now
+            reply = await again(cmd, item) or reply
+        if cmd.verb == "scroll" and reply and reply.get("ok") is True:
+            self.scrolled_at = time.monotonic()
         if cmd.verb in MUTATING:
             self._note_menu(cmd, bool(reply) and reply.get("ok") is True)
         if not reply or reply.get("ok") is not True:
@@ -593,18 +599,46 @@ class WireSink(Executor):
                 found = await self._listed_again(step, since, end)
                 if found is None or self.stopping():
                     return None
-                table, n = found
                 since = s.elements.received + 1  # the next step is looked for in a list that came after this one
-                s.serial += 1
-                again = dict(item, cmd_id=f"c_{s.serial:012d}", line=f"press #{n}", element=dict(table=table, n=n))
-                again.pop("target", None)
-                s.cmd_id = s.sent_cmd_id = again["cmd_id"]
-                reply = await s.request(again["cmd_id"], "computer.commands", 30, cmds=[again])
+                reply = await self._press(item, *found)
                 if not reply or reply.get("error") != "stale_target":
                     break  # else the list was from before the menu opened: the next one
             if not reply or reply.get("ok") is not True:
                 return reply
         return reply
+
+    async def _press(self, item: dict, table: str, n: int) -> dict | None:
+        s = self.s
+        s.serial += 1
+        again = dict(item, cmd_id=f"c_{s.serial:012d}", line=f"press #{n}", element=dict(table=table, n=n))
+        again.pop("target", None)
+        s.cmd_id = s.sent_cmd_id = again["cmd_id"]
+        return await s.request(again["cmd_id"], "computer.commands", 30, cmds=[again])
+
+    async def _where_it_is_now(self, cmd, item: dict) -> dict | None:
+        """The control moved while the line was on its way: a page that still
+        glides, or something that came in above it. The very same one, the
+        only one of its name, is pressed where it is now, once. Not what the
+        gate weighed: that goes back to it with the new list. None: the
+        refusal stands (nothing was posted for it, `stale_target`)."""
+        el, elements = command_element(cmd), self.s.elements
+        weighed = self.weighty() if self.weighty is not None else None
+        if el is None or elements is None or not element_names(el) or (weighed is not None and weighed[0] is cmd):
+            return None
+        await elements.still(time.monotonic(), STILL_S, STILL_AT_MOST_S)
+        table = elements.latest
+        if table is None or table.table == cmd.args.get("table") or self.stopping():
+            return None  # no newer list says where it is
+        same = [
+            n
+            for n, e in table.elements.items()
+            if e.get("role") == el.get("role") and element_names(e) == element_names(el)
+        ]
+        if len(same) != 1 or not table.elements[same[0]].get("enabled", True):
+            return None
+        if table.elements[same[0]].get("value") != el.get("value"):
+            return None  # it says something else now
+        return await self._press(item, table.table, same[0])
 
     async def _listed_again(self, el: dict, since: int, end: float) -> tuple[str, int] | None:
         """This control in the newest list of the screen, once `since` lists
@@ -626,20 +660,6 @@ def same_place(a: dict, b: dict) -> bool:
     mid = lambda e: (e["x"] + e["w"] / 2, e["y"] + e["h"] / 2)  # noqa: E731
     within = lambda p, e: e["x"] <= p[0] <= e["x"] + e["w"] and e["y"] <= p[1] <= e["y"] + e["h"]  # noqa: E731
     return within(mid(a), b) or within(mid(b), a)
-
-
-_PAST = {"send": "sent", "pay": "paid", "buy": "bought", "make": "made", "do": "done", "take": "taken"}
-
-
-def says_done(name: str, now: str) -> bool:
-    """`now` says of the deed in `name` that it is done: "Archive report 50"
-    and "Archived", "Follow" and "Following", "Send" and "Sent"."""
-    words = re.findall(r"[a-z]+", name.casefold())
-    if not words or name.casefold() == now.casefold():
-        return False
-    w = words[0]
-    done = {w + "d", w + "ed", w + w[-1] + "ed", w[:-1] + "ied", w + "ing", _PAST.get(w, w + "ed")}
-    return bool((done & set(re.findall(r"[a-z]+", now.casefold()))) - set(words))
 
 
 def same_control(a: dict, b: dict) -> bool:
@@ -888,6 +908,14 @@ QUIET_TURNS = 3
 WIND_DOWN_TURNS = 5
 MAX_OUTCOME_RETRIES = 2  # `done` proposals a fresh read contradicts before the run ends unverified
 TRIED_KEPT = 8
+# What is set beside such a button may count only once it is pressed.
+KEEPS_IT = re.compile(r"^\W*(?:save|apply|update|confirm|submit|ok|done|set)\b", re.I)
+WENT_WRONG = re.compile(
+    r"\b(?:error|fail\w*|could\s?n[o']?t|can\s?not|can't|unable|denied|wrong|problem|try\s+again)\b", re.I
+)
+# Measured on a loaded Windows machine: a page in Edge glided on for 0.9 s after the wheel, and the
+# control that was read on the way had gone past when it was pressed.
+STILL_S, STILL_AT_MOST_S = 0.35, 2.0
 MENU_OPENS_S = 2.5  # how long an opened menu may take to be listed
 FRESH_READ_S = 1.5
 # A `done` is judged on a read of the screen after it; a big web page can
@@ -974,6 +1002,7 @@ class SessionBrain(Brain):
         self._opened_in_task: set[str] = set()  # what `open` opened in this task (case-folded)
         self.outcomes: outcomes.Outcomes | None = None
         self._outcome_task: asyncio.Task | None = None
+        self._no_plan = False  # checks are on, and nobody writes any: only the screen can confirm this task
         self._first_reply = asyncio.Event()  # the first turn is over
         self._page_waited = False  # a browser's page was waited for and did not come
         self._plan_first = False  # the checks' plan is ahead of the next turn in the model's queue
@@ -1002,6 +1031,7 @@ class SessionBrain(Brain):
         self._outside = 0  # steps refused because the user did not ask for them
         self._pressed: dict[str, tuple[set[str], str]] = {}  # control -> names on screen and its state when pressed
         self._pressed_as: list[dict] = []  # the same controls, as they were listed then
+        self._names_then: set[str] = set()  # what the screen showed at the last press
         self._renamed_told = 0  # presses of a control that says by its new name that it is done
         self._old_number_told = False
         self._left_out_told: set[bool] = set()
@@ -1324,6 +1354,7 @@ class SessionBrain(Brain):
             el = command_element(cmd)
             self._pressed[element_describe(el)] = (self._names(self.table), str(el.get("value") or ""))
             self._pressed_as.append(el)
+            self._names_then = self._names(self.table)
             if self.gate.scope is not None and self.gate.scope.names(element_name(el)):
                 self._asked_press = element_describe(el), self._names(self.table)
         if self.gate.weighty is not None and self.gate.weighty[0] is cmd:
@@ -1886,6 +1917,13 @@ class SessionBrain(Brain):
             return
 
         self._plan_first = one_at_a_time(provider)
+        if self._plan_first and self.stepwise:
+            # Measured in benchmarks/eval with qwen3-vl:2b and :4b: this call took 6 to 12 s of a 45 s
+            # task, confirmed 3 of 113 tasks, and its invented checks ("Open the energy meter reading
+            # app") called finished tasks undone. What the control itself says (`_shown_done`) needs
+            # no model; everything else ends as not confirmed.
+            self._no_plan = True
+            return
 
         async def go():
             await self._read_browser()  # before planning: checks may name browser facts
@@ -2020,12 +2058,20 @@ class SessionBrain(Brain):
     async def _unchecked(self, summary, why: str):
         """No check decides: the decider's word, unless it cannot judge, then
         no verdict (the run ends unverified, never as a false done)."""
-        if self._outcome_task is not None and self._blind_judge() and not self._just_opened():
+        if (self._no_plan or self._outcome_task is not None) and self._blind_judge() and not self._just_opened():
             self._log("outcome_check", verdict="unverified", detail=f"{why}; the decider cannot judge the screen")
             return None
         return await super()._verify_done(summary)
 
+    def _confirmed(self, seen: str, **kw) -> float:
+        self.last_check = ("verified", seen)  # the receipt says so (receipt.py)
+        self._log("outcome_check", verdict="verified", detail=seen, by="control", **kw)
+        self.print(f"done verified on screen: {seen}")
+        return 1.0
+
     async def _verify_done(self, summary):
+        if (seen := self._shown_done()) and not self._app_check():
+            return self._confirmed(seen)
         await self._await_plan()
         o = self.outcomes
         if self._app_check():
@@ -2072,6 +2118,11 @@ class SessionBrain(Brain):
             return 0.0
         return await self._unchecked(summary, v.detail)
 
+    async def _glided_out(self) -> None:
+        at = getattr(self.executor, "scrolled_at", 0.0)
+        if at and self.elements is not None and self.elements.latest is not None:
+            await self.elements.still(at, STILL_S, STILL_AT_MOST_S)
+
     def _early_head_start(self):
         # A model on this computer cannot be called back once it has begun to read the prompt.
         return None if one_at_a_time(self._took_over or self.provider) else super()._early_head_start()
@@ -2085,6 +2136,25 @@ class SessionBrain(Brain):
         on, before = self._asked_press
         return f"a press on {on}" if self._names(table) != before else ""
 
+    def _shown_done(self) -> str:
+        """The one thing asked for, done by the only step of this task that
+        could do it, and said by the control itself. No model is asked:
+        measured with qwen3-vl:2b and :4b, both went on and archived again."""
+        scope, table = self.gate.scope, self.elements.latest if self.elements is not None else None
+        if scope is None or table is None or len(self._pressed_as) != 1 or self._typed_in_task:
+            return ""
+        was = self._pressed_as[0]
+        if element_dialog(was) or getattr(self.gate, "declined", 0) or self.cfg.dry_run:
+            return ""
+        listed = list(table.elements.values())
+        if any(e.get("enabled", True) and KEEPS_IT.match(element_name(e)) for e in listed if e.get("role") == "button"):
+            return ""  # what was set may count only once it is saved
+        for now in listed:
+            if now.get("role") == was.get("role") and same_place(now, was):
+                if seen := scope.shown_done(was, now, table.window or ""):
+                    return "" if any(WENT_WRONG.search(n) for n in self._names(table) - self._names_then) else seen
+        return ""
+
     def _nothing_done(self) -> bool:
         """The user wants something done, and no step so far could have done
         it. What the screen shows was there before, or came into view.
@@ -2096,6 +2166,8 @@ class SessionBrain(Brain):
     async def _early_done(self):
         if self._nothing_done():
             return 0.0
+        if (seen := self._shown_done()) and not self._app_check():
+            return self._confirmed(seen, early=True)
         if self._plan_first and self._outcome_task is not None:
             # The next turn's call waits behind this one anyway, and may turn out not to be needed.
             await asyncio.wait([self._outcome_task], timeout=outcomes.PLAN_TIMEOUT_S)
