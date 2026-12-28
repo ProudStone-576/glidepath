@@ -16,14 +16,17 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import AsyncIterator
+import time
+from collections.abc import AsyncIterator, Iterable
 from contextlib import aclosing
+from decimal import Decimal
+from itertools import accumulate, combinations, islice
 
 from ..commands import quote
 from ..elements import MAX_VALUE, element_name, element_role
 from ..platforms import PLATFORM_NAMES, resolve_platform
 from ..providers.base import Message
-from ..safety.scope import ON_ASKING, MEANWHILE
+from ..safety.scope import ON_ASKING, MEANWHILE, content_words
 
 MAX_STEPS = 6  # in one answer: a form's fields, not a plan
 MAX_LISTED = 90
@@ -72,6 +75,10 @@ FOLDER = re.compile(r"(?i)folder|ordner|dossier|carpeta|cartella")  # what Explo
 FIELDS = {"field", "textarea", "searchfield", "textfield"}
 LISTS = {"combobox", "popup"}
 STATES = {"radio": ("not chosen", "chosen"), "checkbox": ("off", "on"), "switch": ("off", "on")}
+READ_ONLY = {"text", "cell", "row", "listitem", "heading"}
+SEEN_CHARS = 400  # of the window before: some 130 tokens, a second or two on a small computer
+SUM_OF, PAIRS_OF = 40, 8  # how many of the numbers seen last a sum may be made of
+NUMBER = re.compile(r"\d(?:[\d.,  ]*\d)?")
 QUIET = {"text", "image", "document", "group", "window", "toolbar", "list", "table", "pane"}
 # The window's own buttons: a step of the work is never there, except when asked for by name.
 # Measured with qwen3-vl:4b in Notepad: with nothing called Save in sight, it pressed Minimize to save.
@@ -220,6 +227,76 @@ def screen(table, barred=frozenset(), task: str = "") -> str:
     return "\n".join(line for _, line in out) or "(nothing to read)"
 
 
+def says(table) -> list[str]:
+    """What a window shows to be read, line by line: names and values that lie
+    side by side together, without what can only be pressed."""
+    out: list[tuple[int, str]] = []
+    for _, e in shown(table):
+        if e.get("role") not in READ_ONLY | FIELDS or not (name := element_name(e)) and not e.get("value"):
+            continue
+        y = round(_middle(e)[1] / 12)
+        for line in ": ".join(x for x in (name, str(e.get("value") or "")) if x).splitlines():
+            if out and out[-1][0] == y and not multiline(e):
+                out[-1] = (y, f"{out[-1][1]} | {line}")
+            else:
+                out.append((y, line))
+    return [line for _, line in out]
+
+
+def seen_before(windows: dict[str, list[str]], now: str, task: str) -> str:
+    """What the window before this one showed of what the request speaks of.
+    Measured with qwen3-vl:4b on Windows: "write the total from this page in my
+    note birch"; in the note the page was gone, and it wrote a total of 150."""
+    others = [(title, lines) for title, lines in windows.items() if title != now and lines]
+    if not others:
+        return ""
+    title, lines = others[-1]
+    said = content_words(task)
+    about = [line for line in lines if content_words(line) & said] or lines
+    kept, room = [], SEEN_CHARS
+    for line in about:
+        if (room := room - len(line)) < 0:
+            break
+        kept.append(_cut(line))
+    return f"Seen before, in {_cut(title, 60)}:\n" + "\n".join(kept) if kept else ""
+
+
+def _amount(written: str) -> Decimal | None:
+    """1,234.50 and 1.234,50 are the same amount."""
+    cents = re.search(r"[.,](\d{1,2})$", written)
+    whole = re.sub(r"\D", "", written[: cents.start()] if cents else written)
+    return Decimal(f"{whole or 0}.{cents[1] if cents else 0}") if len(whole) <= 12 else None
+
+
+def worked_out(number: str, known: Iterable[str]) -> bool:
+    """Whether it follows from what was seen: two of the last numbers added or
+    taken from each other, two of one line multiplied ("3 | 12.50"), or some
+    that stand together added up."""
+    lines = [[a for m in NUMBER.finditer(line) if (a := _amount(m[0])) is not None] for line in known]
+    seen, want = [a for line in lines for a in line][-SUM_OF:], _amount(number)
+    if any(want in (a + b, abs(a - b)) for a, b in combinations(seen[-PAIRS_OF:], 2)):
+        return True
+    if any(want == a * b for line in lines for a, b in combinations(line[:PAIRS_OF], 2)):
+        return True
+    sums = (accumulate(seen[i:]) for i in range(len(seen)))
+    return any(want == total for run in sums for total in islice(run, 1, None))
+
+
+def invented(text: str, known: Iterable[str]) -> str:
+    """A number in `text` that is in nothing said or seen, however it was
+    written there ("886,94 €"), nor follows from it. Up to 31 it may be a day,
+    a count or a list's own number, and near this year a date."""
+    lines = list(known)
+    known = [re.sub(r"\D", "", line) for line in lines]
+    for m in NUMBER.finditer(text):
+        digits = re.sub(r"\D", "", m[0]).lstrip("0")
+        if not digits or int(digits) <= 31 or abs(int(digits) - time.localtime().tm_year) <= 1:
+            continue
+        if not any(digits in line for line in known) and not worked_out(m[0], lines):
+            return m[0]
+    return ""
+
+
 def _files(table, task: str) -> tuple[list[int], list[int]]:
     """The files and folders in view that can be put somewhere, and the
     folders they can go into, when the request is about that."""
@@ -314,6 +391,7 @@ def messages(
     barred=frozenset(),
     platform: str | None = None,
     cursor: str = "",
+    before: str = "",
 ) -> list[Message]:
     os = resolve_platform(platform)
     els = [e for _, e in shown(table)]
@@ -340,6 +418,8 @@ def messages(
         parts.append("New on the screen since: " + ", ".join(re.sub(r"^#\d+ ", "", f) for f in fresh))
     if notes:
         parts.append("Mind this:\n" + "\n".join(f"- {n}" for n in notes))
+    if before:
+        parts.append(before)
     parts.append(f"On the screen now ({_cut(table.window or 'no title')}):\n{screen(table, barred, task)}")
     if cursor:
         parts.append(f"The cursor is in {_cut(cursor)}.")
@@ -489,6 +569,8 @@ def lines(
     to_do: bool = False,
     barred=frozenset(),
     aside: int | None = None,
+    known: Iterable[str] | None = None,
+    doubted: set | None = None,
 ) -> tuple[list[str], list[str]]:
     """The exact commands for the steps, and what to tell the model about
     those left out: a control that is not there, a field that says so already.
@@ -500,7 +582,9 @@ def lines(
     until that was looked at. `to_do`: the request is for something to be done, so
     a word to the user while nothing was changed is why not, never `done`.
     `aside`: the button that turns down an offer nobody asked for. Before the
-    model gives up on what it cannot see, what lies over it is put away."""
+    model gives up on what it cannot see, what lies over it is put away.
+    `known`: all that was said and seen so far. A number from nowhere is not
+    written the first time (`doubted`: those it was told of)."""
     out: list[str] = []
     left: list[str] = []
     moves = _said_to_move(table, task)
@@ -517,6 +601,15 @@ def lines(
             continue
         if do in ("write", "add", "pick") and text.lstrip().startswith(":") and ":" not in task:
             text = text.lstrip(" :")  # copied from "How many: empty"
+        if do in ("write", "add", "type") and known is not None and doubted is not None:
+            number = invented(text, known)
+            if number and number not in doubted:
+                doubted.add(number)
+                left.append(
+                    f"{number} is neither in the request nor on a screen so far. Write what is there, "
+                    "and nothing made up. If you worked it out, write it again."
+                )
+                break  # what comes after it was planned with it
         if do in ("write", "add") and text:
             put, why = _put(n, e, text, do, task, modifier)
             out += put

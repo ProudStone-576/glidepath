@@ -4,10 +4,12 @@ and each part is read back from the list before the next (brain/filework.py)."""
 import asyncio
 
 import pytest
+from brain_host import as_brain_host
 from test_scope import session
 
 from glidepath.brain.filework import FileWork, Part, read, same_file
 from glidepath.elements import parse_table
+from glidepath.instant import match_one
 from glidepath.safety.scope import ON_ASKING, MEANWHILE
 
 
@@ -85,7 +87,18 @@ def test_a_folder_is_made_and_the_file_goes_into_it():
     move = work.next(files("amber", "ember", folders=["Cedar"]))
     assert move == ["click 320 235", "press ctrl+x", "double 320 211", "wait 500", "press ctrl+v"]
     assert work.next(files("amber", window="Cedar - File Explorer"))[0].startswith('done "make a folder')
+    assert work.finished and work.seen == [
+        "the folder “Cedar” is in the list now",
+        "“amber” is in the folder “Cedar” now",
+    ]
     assert work.next(files("amber", window="Cedar - File Explorer")) == []
+
+
+def test_an_empty_list_is_looked_at_twice_before_a_file_counts_as_deleted():
+    work = FileWork("delete the file cedar")
+    assert work.next(files("cedar")) == ["click 320 211", "press delete"]
+    assert work.next(files()) == ["wait 700"] and not work.finished
+    assert work.next(files())[0].startswith("done") and work.finished
 
 
 def test_what_did_not_come_about_is_for_the_planner():
@@ -139,13 +152,100 @@ def test_the_model_is_not_asked_and_deleting_still_asks_the_user(monkeypatch):
 
     before, after = screen("cedar", "keep"), screen("keep")
     ran, asked, final, prompts = asyncio.run(
-        session(monkeypatch, "delete the file cedar", [["wait 1"]], [before, before, after], direct=True)
+        session(
+            monkeypatch, "delete the file cedar", [["wait 1"]], [before, before, after], direct=True, step_done=None
+        )
     )
     assert [line.split()[0] for line in ran[:2]] == ["click", "press"] and "delete" in ran[1]
     assert len(asked) == 1 and not prompts and final["state"] == "done", (asked, prompts, final)
+    assert final["receipt"]["verdict"] == "verified" and "no longer in the list" in str(final), final
     ran, asked, *_ = asyncio.run(
         session(
             monkeypatch, "delete the file cedar", [["wait 1"]], [before], direct=True, answer=lambda question: False
         )
     )
     assert len(asked) == 1 and not any("delete" in line for line in ran)
+
+
+@pytest.mark.parametrize(
+    "answer, what",
+    [("", None), ("the june one", "invoice june"), ("June", "invoice june"), ("both", None), ("the second", None)],
+)
+def test_which_one_is_asked_when_two_fit(answer, what):
+    work = FileWork("delete the invoice" + (ON_ASKING + answer if answer else ""))
+    lines = work.next(files("invoice april", "holiday", "invoice june"))
+    if what:
+        assert lines == ["click 320 259", "press delete"]
+        assert work.next(files("invoice april", "holiday"))[0].startswith("done")
+    else:
+        asked = ['say "Which one do you mean: invoice april or invoice june?"']
+        assert lines == ([] if answer else asked) and work.asks is not bool(answer)
+
+
+def test_one_that_is_called_nearly_so_is_for_the_planner():
+    assert FileWork("delete the invoice").next(files("invoice april", "holiday")) == []
+
+
+def explorer(*names, chosen=""):
+    els = [dict(role="button", title="Delete", x=60, y=2, w=30, h=8)]
+    for i, name in enumerate(names):
+        state = "selected" if name == chosen else ""
+        els.append(dict(role="row", title=name, value=state, x=4, y=20 + 12 * i, w=110, h=10))
+    return [dict(e, n=n) for n, e in enumerate(els, 1)]
+
+
+@pytest.mark.parametrize("line", ["press #1", "press delete"])
+def test_a_delete_is_about_the_row_that_was_chosen(monkeypatch, line):
+    """The button says only "Delete": which of two invoices, the row says that was pressed before it."""
+    names = "invoice april", "invoice june", "holiday"
+    before, chosen = explorer(*names), explorer(*names, chosen="invoice april")
+    run = lambda *a: asyncio.run(session(monkeypatch, *a, step_done=0.0))  # noqa: E731
+    ran, asked, *_ = run("delete the invoice", [["press #2"], [line], ["wait 1"]], [before, chosen])
+    assert line not in ran and not asked and any(r.startswith('say "Which one do you mean: ') for r in ran), ran
+    request = f"delete the invoice{ON_ASKING}the june one"
+    ran, asked, _, prompts = run(request, [["press #2"], [line], ["wait 1"]], [before, chosen])
+    assert line not in ran and not asked and 'the user means "invoice june"' in prompts[2], (ran, prompts[2:])
+
+
+def in_explorer(*names):
+    els = []
+    for i, name in enumerate(names):
+        els.append(dict(role="row", title=name, x=4, y=10 + 24 * i, w=110, h=20))
+        els.append(dict(role="field", title="Name", value=name, x=6, y=12 + 24 * i, w=50, h=16))
+    return [dict(e, n=n) for n, e in enumerate(els, 1)]
+
+
+def on_windows(monkeypatch, request, *screens, yes=True):
+    as_brain_host(monkeypatch, "windows")
+    run = session(monkeypatch, request, [["wait 1"]], screens, direct=True, step_done=None, answer=lambda q: yes)
+    ran, asked, *_ = asyncio.run(run)
+    return ran, asked
+
+
+def test_choosing_a_file_does_not_ask_and_deleting_it_asks_once_and_says_what(monkeypatch):
+    """Measured on Windows: the user was asked at the click, "click 444 278 (field "Name")", since the task said
+    "delete", and where the client did not say what has the keyboard the file went without a question."""
+    before = in_explorer("old", "keep")
+    ran, asked = on_windows(monkeypatch, "delete old.txt", before, before, in_explorer("keep"))
+    assert ran[:2] == ["click 31 20", "press delete"] and len(asked) == 1, (ran, asked)
+    assert asked[0].startswith("Delete “old.txt”. press delete"), asked
+    ran, asked = on_windows(monkeypatch, "delete old.txt", before, yes=False)
+    assert "press delete" not in ran and len(asked) == 1, (ran, asked)
+
+
+def test_a_no_to_the_new_name_takes_it_out_of_the_box_again(monkeypatch):
+    """The box holds what was typed, and Explorer keeps it as the name once the box loses the keyboard."""
+    before = in_explorer("old", "keep")
+    ran, asked = on_windows(monkeypatch, "rename the file old to oak", before, yes=False)
+    assert ran[:4] == ["click 31 20", "press f2", 'type "oak"', "press escape"], ran
+    assert len(asked) == 1 and asked[0].startswith("Rename “old” to “oak”. press enter"), asked
+    ran, asked = on_windows(
+        monkeypatch, "rename the file old to oak", before, before, in_explorer("oak", "keep"), yes=True
+    )
+    assert "press enter" in ran and "press escape" not in ran and len(asked) == 1, (ran, asked)
+
+
+@pytest.mark.parametrize("said", ["open the file old", "open the folder Trip", "open the document old"])
+def test_a_file_is_not_an_app_of_that_name(said):
+    assert match_one(said) is None
+    assert match_one("open file explorer").text == "file explorer" and match_one("open notepad").text == "notepad"

@@ -444,6 +444,9 @@ class Brain:
         self._looked_back = 0  # times it looked further up for what had gone past
         self._seen_back: set[str] = set()  # and what was on the screen then
         self._looking_up, self._look_by = False, steps.SCROLL_PX
+        self._windows: dict[str, list[str]] = {}  # title -> what it showed to be read, the last one looked at last
+        self._texts_seen: set[str] = set()  # every name and value on the screens this task was planned on
+        self._doubted: set[str] = set()  # numbers from nowhere that the planner was told of
         self._did_something = False  # a step ran that can change something: not a look, a wait or a word
         self._page_end = False  # the last scroll down brought nothing new
         self._more_below = False  # the last look down still brought something new
@@ -1921,6 +1924,8 @@ class Brain:
                 later=later,
                 aside=self._way_out(table, parts["confirmed"]),
                 cursor=self._cursor(table),
+                known=[self.task, *self.transcript, *self._texts_seen],
+                doubted=self._doubted,
                 log=lambda **f: self._log("step", turn=turn, model=provider.name, **f),
             )
         else:
@@ -2328,6 +2333,10 @@ class Brain:
     def _ask_step(self, table, fresh, history, feedback, said, barred) -> tuple[list[Message], str]:
         """The step planner's question, and what of it goes in the run log."""
         also = [t for t in self.transcript if t.strip() and t.strip() not in self.task]
+        title = (table.window or "").lstrip("*")
+        self._windows.pop(title, None)
+        self._windows[title] = steps.says(table)
+        self._texts_seen |= {str(t) for e in table.elements.values() for t in (element_name(e), e.get("value")) if t}
         ask = {
             "history": history,
             "fresh": fresh,
@@ -2335,6 +2344,7 @@ class Brain:
             "barred": barred,
             "platform": self.cfg.platform,
             "cursor": self._cursor(table),
+            "before": steps.seen_before(self._windows, title, self.task),
         }
         logged = steps.messages(self.task, table, **ask)[1].content
         ask["notes"] = [*said, *ask["notes"]]

@@ -1363,11 +1363,14 @@ fn a_rich_text_editor_is_a_field_with_its_text() {
         return;
     }
     win::init().unwrap();
-    let script = "Add-Type -AssemblyName System.Windows.Forms; \
-        $f = New-Object Windows.Forms.Form; $f.Text = 'Glidepath rich text'; $f.Width = 700; $f.Height = 500; \
-        $t = New-Object Windows.Forms.RichTextBox; $t.Dock = 'Fill'; \
-        $t.Text = \"the hammock goes to Emeka`nthe lamp goes to Noor\"; \
-        $f.Controls.Add($t); $f.TopMost = $true; [void]$f.ShowDialog()";
+    // WPF's: a document with text and no value of its own, as in Notepad. (The
+    // one of Windows Forms is an edit control: its text can be set.)
+    let script = "Add-Type -AssemblyName PresentationFramework; \
+        $w = New-Object Windows.Window; $w.Title = 'Glidepath rich text'; $w.Width = 700; $w.Height = 500; \
+        $t = New-Object Windows.Controls.RichTextBox; $t.Document.Blocks.Clear(); \
+        foreach ($line in 'the hammock goes to Emeka', 'the lamp goes to Noor') { \
+        $t.Document.Blocks.Add((New-Object Windows.Documents.Paragraph (New-Object Windows.Documents.Run $line))) }; \
+        $w.Content = $t; $w.Topmost = $true; [void]$w.ShowDialog()";
     let child = Command::new("powershell.exe")
         .args(["-NoProfile", "-STA", "-Command", script])
         .stdin(Stdio::null())
@@ -1378,8 +1381,9 @@ fn a_rich_text_editor_is_a_field_with_its_text() {
     let mut ax = win::ax::WinAx::new(false).unwrap();
     let (region, frame) = ([0.0, 0.0, 1920.0, 1080.0], [1920, 1080]);
     let end = Instant::now() + Duration::from_secs(40);
+    let mut listed = Vec::new();
     let (target, editor) = loop {
-        assert!(Instant::now() < end, "no editor with text was listed");
+        assert!(Instant::now() < end, "no editor with text was listed: {listed:?}");
         std::thread::sleep(Duration::from_millis(300));
         let Some(start_time) = win::probe::start_time(pid) else {
             continue;
@@ -1389,10 +1393,11 @@ fn a_rich_text_editor_is_a_field_with_its_text() {
             continue;
         };
         let (table, _) = privacy::element_table(&tree, target, frame);
-        let shows = |e: &AxElement| e.value.as_deref().is_some_and(|v| v.contains("Emeka"));
-        if let Some(e) = table.into_iter().find(shows) {
-            break (target, e);
+        let shows = |e: &&AxElement| e.value.as_deref().is_some_and(|v| v.contains("Emeka"));
+        if let Some(e) = table.iter().find(shows) {
+            break (target, e.clone());
         }
+        listed = table;
     };
     println!("{editor:?}");
     assert_eq!(editor.role, "field");
@@ -1401,4 +1406,148 @@ fn a_rich_text_editor_is_a_field_with_its_text() {
     let set = ax.act(target, &editor, &AxAction::Insert("x".into()));
     assert_eq!(set, Err(glidepath_client_core::session::TYPED_INTO.into()));
     assert_eq!(ax.act(target, &editor, &AxAction::Press), Ok("ax-focus"));
+}
+
+/// Measured in benchmarks/eval: a message box took the keyboard, and with it
+/// the name box of a file closed and kept what was typed, before the user had
+/// answered. The question leaves the keyboard where it is.
+#[test]
+fn a_question_leaves_the_keyboard_where_it_is() {
+    if !enabled() {
+        return;
+    }
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN,
+        MOUSEEVENTF_LEFTUP, MOUSEINPUT, SendInput, VIRTUAL_KEY,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, GUITHREADINFO, GetDlgItem, GetGUIThreadInfo, GetWindowRect, IsWindowVisible, SetCursorPos,
+    };
+    win::init().unwrap();
+    let fx = fixture();
+    let app = loop {
+        if let Ok(t) = win::find_target("glidepath-fixture")
+            && t.pid == fx.pid
+        {
+            break t;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    bring_to_front(app);
+    // What the window in front has the keyboard in.
+    let keyboard = || {
+        let mut info = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: reads the state of the thread that has the front.
+        unsafe { GetGUIThreadInfo(0, &mut info) }.unwrap();
+        (info.hwndActive.0 as isize, info.hwndFocus.0 as isize)
+    };
+    // Untagged, as a person's input is.
+    let send = |input: INPUT| {
+        // SAFETY: an initialized input record.
+        unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
+        std::thread::sleep(Duration::from_millis(40));
+    };
+    let click = |hwnd: HWND| {
+        let mut r = RECT::default();
+        // SAFETY: reads a window of this test, and moves the pointer of the desktop given to it.
+        unsafe {
+            GetWindowRect(hwnd, &mut r).unwrap();
+            SetCursorPos((r.left + r.right) / 2, (r.top + r.bottom) / 2).unwrap();
+        }
+        for flags in [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP] {
+            send(INPUT {
+                r#type: INPUT_MOUSE,
+                Anonymous: INPUT_0 {
+                    mi: MOUSEINPUT {
+                        dwFlags: flags,
+                        ..Default::default()
+                    },
+                },
+            });
+        }
+    };
+    let (_, window) = win::probe::windows()
+        .into_iter()
+        .find(|(_, w)| w.owner == app && w.on_screen)
+        .expect("fixture window");
+    // SAFETY: the pointer of the desktop given to this test; the field Name.
+    unsafe { SetCursorPos(window.rect[0] as i32 + 160, window.rect[1] as i32 + 24) }.unwrap();
+    for flags in [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP] {
+        send(INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dwFlags: flags,
+                    ..Default::default()
+                },
+            },
+        });
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let before = keyboard();
+    assert_ne!(before.1, 0, "the field has no keyboard: {}", on_screen());
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let ask = || {
+        let stop = stop.clone();
+        let asked = std::thread::spawn(move || {
+            win::ask::ask(
+                "Allow this action?\n\npress enter: submits content typed in this task: \"oak\"",
+                &stop,
+            )
+        });
+        let end = Instant::now() + Duration::from_secs(5);
+        let hwnd = loop {
+            assert!(Instant::now() < end, "no question: {}", on_screen());
+            // SAFETY: looks a window up and asks whether it is shown.
+            if let Ok(h) = unsafe { FindWindowW(None, win::ask::TITLE) }
+                && unsafe { IsWindowVisible(h) }.as_bool()
+            {
+                break h;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(keyboard(), before, "asking took the keyboard");
+        (asked, hwnd)
+    };
+
+    let (asked, hwnd) = ask();
+    // SAFETY: the button of a window that is open.
+    click(unsafe { GetDlgItem(Some(hwnd), 6) }.unwrap()); // Yes
+    assert_eq!(asked.join().unwrap(), Some(true));
+    assert_eq!(keyboard(), before, "the answer took the keyboard");
+
+    let (asked, _) = ask();
+    for (key, up) in [
+        (0x11, false),
+        (0x10, false),
+        (0x4E, false),
+        (0x4E, true),
+        (0x10, true),
+        (0x11, true),
+    ] {
+        send(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(key),
+                    dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() },
+                    ..Default::default()
+                },
+            },
+        });
+    }
+    assert_eq!(asked.join().unwrap(), Some(false), "Ctrl+Shift+N");
+    assert_eq!(keyboard(), before);
+
+    let (asked, _) = ask();
+    stop.store(true, Ordering::Release);
+    assert_eq!(asked.join().unwrap(), Some(false), "stopped");
 }

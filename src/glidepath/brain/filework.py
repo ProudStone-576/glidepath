@@ -83,14 +83,32 @@ class FileWork:
     """One request's file work, a part at a time."""
 
     def __init__(self, request: str):
-        self.request, self.parts = request, read(request)
+        first, _, self.answer = request.partition(ON_ASKING)
+        self.request, self.parts = request, read(first) if MEANWHILE not in self.answer else []
+        self.asks = False  # the last line is a question, and the user's answer comes with the next request
         self.at, self.sent, self.waited = 0, False, False
         self.begun = False
+        self.seen: list[str] = []  # what the list showed after each part, and not before it
+        self.finished = False
         self.now: dict[str, str] = {}  # what a file that was renamed is called since
 
     def change(self, request: str) -> None:
         """The user said more. What was done already stays done."""
         self.request, self.parts, self.sent, self.waited = request, read(request), False, False
+
+    @property
+    def about(self) -> str:
+        """What the lines on their way do, for the question about one of them."""
+        if not self.sent or self.at >= len(self.parts):
+            return ""
+        part = self.parts[self.at]
+        return {
+            "make": f"Make the folder “{part.what}”",
+            "rename": f"Rename “{part.what}” to “{part.to}”",
+            "move": f"Move “{part.what}” into “{part.to}”",
+            "delete": f"Delete “{part.what}”",
+            "open": f"Open “{part.what}”",
+        }[part.do]
 
     def give_up(self) -> list[str]:
         self.parts = []
@@ -115,19 +133,42 @@ class FileWork:
                     return self.give_up()
                 self.waited = True
                 return ["wait 700"]
+            self.seen.append(self._shown(self.parts[self.at]))
             self.at, self.sent, self.waited = self.at + 1, False, False
             if self.at == len(self.parts):
-                self.parts = []
+                self.parts, self.finished = [], True
                 return [f"done {quote(' '.join(self.request.rpartition(MEANWHILE)[2].split())[:80])}"]
             if self.parts[self.at - 1].do == "move":
                 return ["press alt+up" if modifier == "ctrl" else "press cmd+up", "wait 500"]
             if self.parts[self.at - 1].do == "open":
                 return self.give_up()  # the rest is about what was opened
+        fits = self._fits(self.parts[self.at], rows)
+        if len(fits) > 1:
+            self.asks, names = not self.answer, [" ".join(n.split())[:60].replace('"', "'") for n in fits[:4]]
+            question = f'say "Which one do you mean: {", ".join(names[:-1])} or {names[-1]}?"'
+            return [question] if self.asks else self.give_up()
+        if fits:
+            self.parts[self.at] = replace(self.parts[self.at], what=fits[0])
         lines = self._lines(self.parts[self.at], rows, modifier)
         if not lines:
             return self._not_here()
         self.sent = self.begun = True
         return lines
+
+    def _fits(self, part: Part, rows) -> list[str]:
+        """Those the words of the user could mean, when none is called just that:
+        "delete the invoice", with one of March and one of June. [] when that
+        is only one: whether it is that, the planner judges."""
+        names = [element_name(e) for _, e in rows]
+        if part.do == "make" or any(same_file(n, w) for n in names for w in (part.what, self.now.get(part.what, ""))):
+            return []
+        said = set(stem(part.what).split())
+        fits = [n for n in dict.fromkeys(names) if said < set(re.findall(r"[^\W_]+", stem(n)))]
+        if len(fits) > 1 and self.answer:
+            told = set(re.findall(r"[^\W_]+", self.answer.casefold())) - said
+            meant = [n for n in fits if set(re.findall(r"[^\W_]+", stem(n))) & told]
+            return meant if len(meant) == 1 else fits
+        return fits if len(fits) > 1 else []
 
     def _find(self, name: str, rows) -> dict | None:
         """The one in view of that name, as it is called or without its ending."""
@@ -147,9 +188,19 @@ class FileWork:
             return there(part.to) and not there(part.what)
         if part.do == "move":
             return there(part.what) and part.to.casefold() in window.casefold()
-        if part.do == "delete":
-            return bool(rows) and not there(part.what) or not rows and bool(EXPLORER.search(window))
+        if part.do == "delete":  # an empty list may be one that is still being read
+            return not there(part.what) and (bool(rows) or self.waited and bool(EXPLORER.search(window)))
         return stem(part.what) in window.casefold()
+
+    @staticmethod
+    def _shown(part: Part) -> str:
+        return {
+            "make": f"the folder “{part.what}” is in the list now",
+            "rename": f"the list has “{part.to}” in place of “{part.what}”",
+            "move": f"“{part.what}” is in the folder “{part.to}” now",
+            "delete": f"“{part.what}” is no longer in the list",
+            "open": f"the window of “{part.what}” is open",
+        }[part.do]
 
     def _lines(self, part: Part, rows, modifier: str) -> list[str]:
         it = self._find(part.what, rows)

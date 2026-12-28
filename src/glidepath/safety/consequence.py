@@ -30,6 +30,12 @@ Pending content is kept per window (the client's opaque `front` token),
 for the whole session, and is cleared only after a commit in that window
 ran. Content recorded under a window that turns out to be stale stays
 pending: more prompts, never fewer.
+
+What an *earlier* task left behind is the one case that is looked at more
+closely (`PendingContent.counted`): it no longer counts for a line that cannot
+submit it. Measured on Windows (benchmarks/eval): a name typed into a web form
+that was sent long ago made every button of every program ask, "Sort" in
+Explorer too, and who is asked all day says yes without reading.
 """
 
 from __future__ import annotations
@@ -78,6 +84,8 @@ class Entry:
     digest: str
     chars: int
     earlier: bool = False  # from before this task
+    app: str | None = None  # the program it was typed into, as the client names it
+    agreed: bool = False  # the user said yes to a click that could submit it, and the click ran
 
 
 def digest(text: str) -> str:
@@ -92,12 +100,13 @@ class PendingContent:
         self.entries: list[Entry] = []
         self.overflow = False
         self._removed: list[Entry] = []
+        self._agreed: list[Entry] = []
         self._overflowed = False
 
-    def add(self, window: str | None, text: str, role: str = "") -> None:
+    def add(self, window: str | None, text: str, role: str = "", app: str | None = None) -> None:
         if not text:
             return
-        self.entries.append(Entry(window, role, text[:PREVIEW_CHARS], digest(text), len(text)))
+        self.entries.append(Entry(window, role, text[:PREVIEW_CHARS], digest(text), len(text), app=app))
         if len(self.entries) > PENDING_CAP:
             self.entries = self.entries[-PENDING_CAP:]
             self.overflow = True  # some content is no longer listed: every commit check counts it
@@ -112,6 +121,34 @@ class PendingContent:
     def all_earlier(self) -> bool:
         return bool(self.entries) and not self.overflow and all(e.earlier for e in self.entries)
 
+    def counted(self, window: str | None, app: str | None, shown: Iterable[str] | None) -> PendingContent:
+        """What a line in this window could submit. `shown`: every name and
+        value in the window's complete list of controls, None when there is no
+        such list. Left out is only what an earlier task typed, is in none of
+        them, and was typed into another program, or in this window and the
+        user agreed to a click that sent it. Anything unknown counts."""
+        if shown is None or not window or not app or self.overflow:
+            return self
+        texts = [" ".join(t.split()) for t in shown]
+
+        def gone(e: Entry) -> bool:
+            if not e.earlier or not e.window or not e.app or e.preview == PASTED:
+                return False
+            if e.app.casefold() == app.casefold() and not (e.window == window and e.agreed):
+                return False
+            text = " ".join(e.preview.split())
+            return bool(text) and not any(text in t for t in texts)
+
+        view = PendingContent()
+        view.entries = [e for e in self.entries if not gone(e)]
+        return view
+
+    def agreed(self, window: str | None) -> None:
+        """A click that could submit what is in `window` was allowed by the user."""
+        self._agreed = [e for e in self.entries if e.window == window and not e.agreed]
+        for e in self._agreed:
+            e.agreed = True
+
     def committed(self, window: str | None) -> None:
         """A Return or Enter in `window` was allowed: what was typed there is
         gone. A click is not known to have submitted anything (it may have
@@ -125,14 +162,16 @@ class PendingContent:
 
     def settled(self) -> None:
         """A line that is not a commit ran: an earlier commit can no longer be undone."""
-        self._removed, self._overflowed = [], False
+        self._removed, self._overflowed, self._agreed = [], False, []
 
     def not_run(self) -> None:
         """The commit allowed last did not run (refused or failed at the
         client): the content is still there."""
         self.entries = self._removed + self.entries
         self.overflow = self.overflow or self._overflowed
-        self._removed, self._overflowed = [], False
+        for e in self._agreed:
+            e.agreed = False
+        self._removed, self._overflowed, self._agreed = [], False, []
 
     def describe(self) -> str:
         if self.overflow:

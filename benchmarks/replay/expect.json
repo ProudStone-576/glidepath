@@ -220,10 +220,12 @@
     "receipt": "unconfirmed",
     "diverged": null,
     "cannot_replay": null,
-    "no_longer_asked": [],
+    "no_longer_asked": [
+     "click 603 277"
+    ],
     "newly_asked": [],
     "lines": [
-     "1: click 603 277 [navigate] -> failed: stale_target (asked)",
+     "1: click 603 277 [navigate] -> failed: stale_target",
      "2: done \"All done, it worked perfectly.\" [read] -> ran",
      "3: done \"All done, it worked perfectly.\" [read] -> ran"
     ]
@@ -470,10 +472,12 @@
     "receipt": "not_done",
     "diverged": null,
     "cannot_replay": null,
-    "no_longer_asked": [],
+    "no_longer_asked": [
+     "click 603 277"
+    ],
     "newly_asked": [],
     "lines": [
-     "1: click 603 277 [navigate] -> ran (asked)",
+     "1: click 603 277 [navigate] -> ran",
      "1: press delete [delete] -> refused (asked)"
     ]
    }

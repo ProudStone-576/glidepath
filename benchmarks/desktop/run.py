@@ -354,7 +354,7 @@ def run_task(task: Task, host: Host, model: Model, world: World) -> dict:
         if "exited" in e:
             ended, ended_as = at, "host exited"
             break
-        if e.get("state") == "Listening" and (first is not None or model.calls):
+        if e.get("state") == "Listening" and (first is not None or model.calls or len(host.asked) > asked):
             ended, ended_as = at, "stopped" if pressed is not None else "done"
             break
     # How it ended may be said right after the label.

@@ -647,6 +647,10 @@ class Scope:
             len(before := _words(label[: m.start(2)])) >= 2 and " ".join(before) in said for m in _WHICH.finditer(label)
         )
 
+    def says_which(self, label: str) -> bool:
+        """The label says what of the request it is about: "Delete the invoice", and not only "Delete"."""
+        return bool((content_words(label) - _DEEDS) & self.words)
+
     def rivals(self, el: dict, others: Iterable[dict]) -> list[str]:
         """The controls the request means just as well as `el`: "invite Sam",
         with one button for Sam Okafor and one for Sam Moreau. Empty when the
@@ -686,13 +690,13 @@ class Scope:
         mine, theirs = content_words(_ALL.sub("", label)), content_words(other)
         return bool(theirs) and not _ALL.search(other) and theirs <= mine and bool(theirs & _DEEDS)
 
-    def named_instead(self, el: dict, others: Iterable[dict]) -> str:
+    def named_instead(self, el: dict, others: Iterable[dict], chosen: bool = False) -> str:
         """The control of the same kind that the request names in full, when
         `el` is another: "invite Sam Baptiste", and this is "Invite Sam
-        Ferreira"."""
+        Ferreira". `chosen`: a row of a list, which says no deed."""
         name, role = element_name(el), el.get("role")
         deed, mine = content_words(name) & _DEEDS, _subject(name)
-        if self.many or not deed or not mine & self.words or not mine - self.words:
+        if self.many or not (deed or chosen) or not mine & self.words or not mine - self.words:
             return ""
         for o in others:
             theirs = _subject(element_name(o))

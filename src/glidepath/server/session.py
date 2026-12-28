@@ -303,6 +303,7 @@ class Session:
         self.stopped = set()
         self.state = {}
         self.state_t = 0.0  # monotonic time of the last client.state
+        self.apps: dict[str, str] = {}  # window token: its program, both from one report of the client
         self.fronts = deque(maxlen=16)  # (monotonic time, token) each time another window came to the front
         # When and after which command a line last moved keyboard focus
         # (SessionBrain); a focus report older than that does not count.
@@ -866,6 +867,11 @@ class Session:
                 if d.get("ax_focus"):
                     self.focus_reports = True  # this client reports focus (WireGate waits for it)
                 self.state_t = time.monotonic()
+                if isinstance(d.get("front"), str) and isinstance(d.get("frontmost_app"), str):
+                    self.apps.pop(d["front"], None)
+                    self.apps[d["front"]] = d["frontmost_app"]
+                    if len(self.apps) > 64:
+                        del self.apps[next(iter(self.apps))]
                 if not self.fronts or self.fronts[-1][1] != d.get("front"):
                     self.fronts.append((self.state_t, d.get("front")))
                 self.elements.poke()  # a replay may be waiting for this focus

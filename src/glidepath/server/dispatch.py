@@ -44,13 +44,16 @@ from ..redact import redact
 from ..act.keys import KEY_CODES, normalize_key
 from ..safety.authority import Grants, binding, expectation
 from ..safety.consequence import digest, opens_menu
-from ..safety.gate import MODIFIER_KEYS, UNKNOWN_FOCUS, SafetyGate, _unside, Verdict
+from ..safety.gate import MODIFIER_KEYS, UNKNOWN_FOCUS, SafetyGate, _unside, Verdict, erases
 from ..safety.scope import (
     ACTIVATE,
     AGREE,
     ASK,
     CONSEQUENTIAL,
+    DELETE,
+    ERASES,
     IS_ON,
+    LISTED_ROLES,
     NO,
     OK,
     ACTING_ROLES,
@@ -191,6 +194,8 @@ class WireGate(SafetyGate):
         # a line the user gave themselves, or a routine they saved.
         self.scope: Scope | None = None
         self.miswritten = ""  # a field that does not say what was written in it
+        self.about = ""  # what the line is part of, said for the user (brain/filework.py)
+        self.chosen: dict | None = None  # the row, a file for one, that was chosen just before
         self.weighty: tuple | None = None  # the last consequential line let through, and its control
         self.context = ""  # the latest assessment's context: the task, for the focus re-check
         cfg = session.cfg
@@ -224,6 +229,18 @@ class WireGate(SafetyGate):
             if isinstance(known, str) and known:
                 return known
         return None
+
+    def app(self) -> str | None:
+        # Not `frontmost_app`: just after an `open` that is still the program from before.
+        return self.s.target_app or self.s.apps.get(self.s.state.get("front") or "") or None
+
+    def counted(self):
+        elements = self.s.elements
+        table = elements.latest if elements is not None else None
+        if table is None or table.truncated or elements.reading_since is not None or not table.elements:
+            return self.pending
+        shown = [str(t) for e in table.elements.values() for t in (*element_names(e), e.get("value")) if t]
+        return self.pending.counted(self.window(), self.app(), shown)
 
     def bind(self, cmd) -> None:
         """The line runs only in the context the user said yes in."""
@@ -325,6 +342,8 @@ class WireGate(SafetyGate):
             # What it would submit, so the yes is given for that content.
             base = describe_command(cmd) if verdict.reason == verdict.commit else what
             what = f"{base}: {verdict.commit}"
+        if self.about:
+            what = f"{self.about}. {what}"  # in the user's words first: "Delete "old"."
         if self.stranger is not None:
             what += f", in {self.stranger}. It came to the front while I was working in another one"
         outside = self.ruling(cmd, verdict.targets, verdict.commit)
@@ -399,6 +418,9 @@ class WireGate(SafetyGate):
             focus = await self.fresh_focus()
             if focus is not None:
                 v = await self.assess(cmd, targets=[focus])
+        if v.action == "allow" and self.chosen is not None and erases(cmd) and not v.targets:
+            # The client did not say what has the keyboard: the row that was chosen just before.
+            v = await self.assess(cmd, targets=[self.chosen])
         v = self.ordered_verdict(cmd, v)
         s = self.s
         await s.emit(
@@ -1033,6 +1055,8 @@ def keeps_window(cmd) -> bool:
     return cmd.verb in ("type", "el_type", "el_focus")
 
 
+# What opens the name box of a file, or of a new folder, in Explorer.
+NAME_BOXES = ({"f2"}, {"control", "shift", "n"})
 # Lines that say which window the next keys are for.
 PICKS_WINDOW = frozenset({"click", "double", "drag", "open", "el_press", "el_focus", "el_type"})
 # Controls that say what could be chosen, not what was.
@@ -1060,6 +1084,7 @@ FOCUS_CHANGED = "the focused element changed"
 ONLY_LOOKED = re.compile(r"(?:open|scroll|wait|say)\b")
 BRING_BACK = 2  # how often the named document is put in front again before the user is asked
 OUTSIDE_STEPS = 1  # steps the user did not ask for, refused and gone on from; the next one ends the task
+AGREES = re.compile(r"(?i)^(ok|okay|yes|ja|oui|s[ií]|confirm|continue|proceed|sure|accept|agree)\b")  # to a question
 MAX_ALREADY_DONE = 3  # presses of what has been done already, before the task ends whatever the check says
 
 
@@ -1120,10 +1145,13 @@ class SessionBrain(Brain):
         self._lost_front: str | None = None
         self._turn_front: str | None = None  # the window this turn was planned on
         self._files: FileWork | None = None  # file work the request says exactly
+        self._chosen: dict | None = None  # the row that the last line chose
+        self._naming = False  # a file's name box was opened, and nothing pressed since
         self._own_document: tuple[str, str] | None = None  # the note the user named: its window's title and token
         self._brought_back = 0  # how often it was put in front again
         self._outside = 0  # steps refused because the user did not ask for them
         self._pressed: dict[str, tuple[set[str], str]] = {}  # control -> names on screen and its state when pressed
+        self._agreed: dict[str, int] = {}  # controls whose question got a yes: how often they were tried again since
         self._pressed_as: list[dict] = []  # the same controls, as they were listed then
         self._names_then: set[str] = set()  # what the screen showed at the last press
         self._as_wanted: dict[str, int] = {}  # switches it would have moved away from what the user wants
@@ -1265,6 +1293,20 @@ class SessionBrain(Brain):
         self.feedback.append(f"{_called(cmd)} did not run: {why}")
         self._finish_timing(timing)
 
+    def _row_under(self, cmd) -> dict | None:
+        """The row, a file for one, that this press chooses: the control itself, or the row its name stands in."""
+        el = command_element(cmd)
+        if el is not None and (role := str(el.get("role") or "")) not in ("field", "text", "image"):
+            return el if role in LISTED_ROLES else None  # a button in a row does what it says
+        if self.table is None or el is None and cmd.verb != "click":
+            return None
+        x, y = (el["x"] + el["w"] / 2, el["y"] + el["h"] / 2) if el else (cmd.args["x"], cmd.args["y"])
+        there = [e for e in self.table.elements.values() if 0 <= x - e["x"] <= e["w"] and 0 <= y - e["y"] <= e["h"]]
+        rows = [e for e in there if str(e.get("role") or "") in LISTED_ROLES]
+        if any(str(e.get("role") or "") in ACTING_ROLES - LISTED_ROLES for e in there):
+            return None
+        return min(rows, key=lambda e: e["w"] * e["h"], default=None)
+
     async def _asks_which(self, cmd, timing, assessment, targets, frame) -> bool:
         """A consequential step on one of several controls the request fits
         equally well ("invite Sam", and there are two): the user is asked
@@ -1273,10 +1315,26 @@ class SessionBrain(Brain):
         scope, table = self.gate.scope, self.table
         if scope is None or table is None:
             return False
-        effect, el = effect_of(cmd, targets, self.gate.pending.pending(), self.gate.held_keys())
+        effect, el = effect_of(cmd, targets, self.gate.counted().pending(), self.gate.held_keys())
+        chosen = self._chosen
+        if el is None and cmd.verb == "press" and set(cmd.args["keys"]) & ERASES and chosen is not None:
+            effect, el = DELETE, chosen  # the client did not say what has the keyboard
         if effect not in CONSEQUENTIAL or el is None:
             return False
-        names = scope.rivals(el, table.elements.values())
+        shown = list(table.elements.values())
+        names = scope.rivals(el, shown)
+        if not names:
+            # "Delete" alone is about the row that was chosen before it.
+            row = el if str(el.get("role") or "") in LISTED_ROLES else chosen
+            if row is None or el is not row and scope.says_which(element_name(el)):
+                return False
+            if instead := scope.named_instead(row, shown, chosen=True):
+                self._not_run(cmd)
+                self._failure(failures.WHICH_ONE, True, verb=cmd.verb, effect=effect)
+                why = f"{element_describe(row)} is chosen, and the user means {quote(instead)}: press that row first"
+                self._soft_skip(cmd, timing, assessment, why)
+                return True
+            names = scope.rivals(row, shown)
         if not names:
             return False
         self._not_run(cmd)
@@ -1334,6 +1392,9 @@ class SessionBrain(Brain):
                 cmd, timing, assessment, f"{why}. Empty the field (press it, press ctrl+a) and write it again"
             )
             return True
+        if cmd.verb in ("type", "el_type") and (again := [n for n in self._doubted if n in cmd.args["text"]]):
+            # Told of it once, and it writes it again: the user knows whether it is right.
+            self.gate.miswritten = f"{again[0]} is not in your request, and I have not seen it anywhere"
         if not self._old_number_told and self._presses_a_button(cmd) and (why := self._old_number()):
             self._old_number_told = True
             self._not_run(cmd)
@@ -1532,11 +1593,18 @@ class SessionBrain(Brain):
     def _note_done(self, cmd) -> None:
         """Remember the last consequential step, and what ran after it; and
         of every press, what the screen showed then."""
+        if cmd.verb in MUTATING:
+            self._chosen = self._row_under(cmd) if cmd.verb in ("click", "el_press") else None
         if cmd.verb in ("type", "el_type"):
             self._pressed.clear()  # something was entered: the same press now does something else
+            self._agreed.clear()
             self._pressed_as.clear()
         elif cmd.verb == "el_press" and self.table is not None:
             el = command_element(cmd)
+            if self._pressed_as and (name := element_name(el)) not in self._names_then:
+                asked = self._pressed_as[-1]
+                if AGREES.match(name) or element_name(asked).casefold() in name.casefold():
+                    self._agreed[element_describe(asked)] = 0
             self._pressed[element_describe(el)] = (self._names(self.table), str(el.get("value") or ""))
             self._pressed_as.append(el)
             self._names_then = self._names(self.table)
@@ -1687,9 +1755,19 @@ class SessionBrain(Brain):
             return True
         if not (came := self._pressed_before(cmd)):
             return False
-        del self._pressed[element_describe(command_element(cmd))]
+        on = element_describe(command_element(cmd))
+        if on in self._agreed:
+            # It asked, and got its yes: that was the whole of it. Measured with qwen3-vl:4b on
+            # Windows: told once that the tray was cleared, it cleared it again two answers later.
+            self._agreed[on] += 1
+            if self._agreed[on] > MAX_ALREADY_DONE:
+                self.killswitch.trigger(f"{on} was pressed once, and I could not confirm that this is all")
+            elif self._agreed[on] > 1:
+                self._done_summary = f"{on} was pressed once, and its question was answered"
+        else:
+            del self._pressed[on]
         self._not_run(cmd)
-        self._failure(failures.ALREADY_DONE, True, verb=cmd.verb)
+        self._failure(failures.ALREADY_DONE, self._agreed.get(on, 1) <= 1, verb=cmd.verb)
         self._soft_skip(
             cmd,
             timing,
@@ -1857,10 +1935,13 @@ class SessionBrain(Brain):
             self.gate.stranger = f'the window "{title}"' if title else "the window in front"
         if cmd.verb in MUTATING:
             self._held_before()
+        self.gate.chosen = self._chosen
+        self.gate.about = self._files.about if self._files is not None else ""
         try:
             await super()._dispatch(cmd, timing, frame, assessment, plan)
         finally:
-            self.gate.stranger = None
+            self.gate.stranger = self.gate.chosen = None
+            self.gate.about = ""
             if preview and s.sent_cmd_id != cmd_id:
                 # It showed where it would act but never went out (blocked,
                 # declined, stale target, repeat guard, stopped): the client
@@ -1883,6 +1964,18 @@ class SessionBrain(Brain):
             # decides what happens next.
             return
         error = timing.extra.get("error")
+        if cmd.verb == "press":
+            entered = self._naming and cmd.args["keys"] == ["return"]
+            self._naming = set(cmd.args["keys"]) in NAME_BOXES or self._naming and keeps_window(cmd)
+            if entered and not error and timing.extra.get("verdict") == "deny":
+                # Measured on Windows: the box still holds the name, and keeps it once it loses the keyboard.
+                now = self.clock.now()
+                back = parse_line("press escape")
+                await self._dispatch(
+                    back, ActionTiming(timing.turn, timing.index, back.raw, frame.t, *[now] * 4), frame
+                )
+        elif cmd.verb not in ("type", "wait"):
+            self._naming = False
         worked_in = front or self._turn_front
         if error and (lost_the_front(error) or (FOCUS_CHANGED in error and worked_in)):
             # Still in front after all: `skips_unchosen_window` sees it and goes on.
@@ -2290,6 +2383,8 @@ class SessionBrain(Brain):
         return 1.0
 
     async def _verify_done(self, summary):
+        if self._files is not None and self._files.finished and not self._app_check():
+            return self._confirmed("; ".join(self._files.seen))
         if (seen := self._shown_done() or self._said_done()) and not self._app_check():
             return self._confirmed(seen)
         await self._await_plan()
@@ -2395,7 +2490,9 @@ class SessionBrain(Brain):
             self._files.give_up()  # refused, or cut short
             return None
         modifier = "cmd" if self.gate.platform == "macos" else "ctrl"
-        return self._files.next(table, modifier) or None
+        lines = self._files.next(table, modifier)
+        self._which = self._which or self._files.asks
+        return lines or None
 
     async def _glided_out(self, turn: int) -> None:
         at = getattr(self.executor, "scrolled_at", 0.0)

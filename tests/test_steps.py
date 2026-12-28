@@ -905,3 +905,97 @@ def test_a_press_on_the_file_that_is_to_be_moved_moves_it(task, moved):
 def test_a_folder_that_is_there_is_not_made_again():
     assert "folder" not in kinds(FOLDERS, TIDY) and "folder" in kinds(FOLDERS, "make a folder called Oak here")
     assert "folder" in kinds(FOLDERS, "make folders for Cedar and Oak")
+
+
+BILL_PAGE = table(
+    dict(role="text", title="Bill for Noor", x=100, y=100, w=200, h=18),
+    dict(role="cell", title="orange lantern", x=100, y=200, w=200, h=18),
+    dict(role="cell", title="60.00", x=400, y=200, w=60, h=18),
+    dict(role="cell", title="Total due", x=100, y=240, w=200, h=18),
+    dict(role="cell", title="886.94", x=400, y=240, w=60, h=18),
+    dict(role="button", title="Pay 12.50", x=100, y=300, w=100, h=30),
+)
+OPEN_NOTE = dict(role="field", title="Text Editor", value="Paid this month:", x=100, y=100, w=600, h=400)
+
+
+def test_what_the_window_before_showed_is_not_forgotten():
+    assert steps.says(BILL_PAGE) == ["Bill for Noor", "orange lantern | 60.00", "Total due | 886.94"]
+    windows = {"Bill - Edge": steps.says(BILL_PAGE), "birch.txt - Notepad": steps.says(table(OPEN_NOTE))}
+    task = "write the total from this page at the end of my note birch"
+    seen = steps.seen_before(windows, "birch.txt - Notepad", task)
+    assert seen == "Seen before, in Bill - Edge:\nTotal due | 886.94"  # what the request speaks of
+    text = steps.messages(task, table(OPEN_NOTE), before=seen)[1].content
+    assert text.index("Seen before") < text.index("On the screen now")
+    assert steps.seen_before({"Bill - Edge": ["x"]}, "Bill - Edge", task) == ""
+    long = steps.seen_before({"A": [f"line {i} total" for i in range(99)]}, "B", task)
+    assert len(long) < steps.SEEN_CHARS + 60
+
+
+@pytest.mark.parametrize(
+    "text, made_up_",
+    [
+        ("Total: 150", "150"),
+        ("Total: 886.94", ""),
+        ("Total: 886,94 €", ""),  # written the way it is done here
+        ("call 0171 234567", "0171 234567"),
+        ("call 0171-234 568", ""),  # as in the request, however it is spaced
+        ("on 3 May, 2 of them", ""),
+        ("Bill 7-48213", ""),
+        ("no number", ""),
+    ],
+)
+def test_a_number_from_nowhere_is_noticed(text, made_up_):
+    known = ["Total due", "886.94", "Bill 7-48213", "ring them on 0171234568"]
+    assert steps.invented(text, known) == made_up_
+
+
+def test_a_number_from_nowhere_is_not_written_the_first_time():
+    # Measured with qwen3-vl:4b on Windows: "write the total from this page", and it wrote 150.
+    doubted, how = set(), dict(task="write the total in my note", known=["Total due", "886.94"])
+    answer = {"steps": [dict(do="write", n=1, text="Total: 150"), dict(do="key", text="ctrl+s")]}
+    out, left = steps.lines(answer, table(OPEN_NOTE), 1024, 768, doubted=doubted, **how)
+    assert out == [] and "150 is neither in the request nor on a screen" in left[0]
+    out, _ = steps.lines(answer, table(OPEN_NOTE), 1024, 768, doubted=doubted, **how)  # worked out, it says
+    assert any("150" in line for line in out) and out[-1] == "press ctrl+s"
+
+
+@pytest.mark.parametrize(
+    "number, seen, follows",
+    [
+        ("946.94", ["orange lantern | 60.00", "Total due | 886.94"], True),  # both together
+        ("826,94", ["orange lantern | 60.00", "Total due | 886.94"], True),  # without the lantern
+        ("37.50", ["blue cups | 3 | 12.50"], True),  # three of them
+        ("210", ["Bridge | 40", "Market | 80", "Orchard | 90"], True),  # all three
+        ("1.234,50", ["1,000.00", "234.50"], True),
+        ("150", ["orange lantern | 60.00", "Total due | 886.94"], False),
+        ("125.50", ["blue cups | 3 | 12.50", "Total due | 886.94"], False),
+        ("175", ["blue cups | 14", "lantern | 12.50"], False),  # of two things that have nothing to do with each other
+        ("99", [], False),
+    ],
+)
+def test_a_number_may_follow_from_those_that_were_seen(number, seen, follows):
+    assert steps.worked_out(number, seen) is follows
+    assert bool(steps.invented(f"Total: {number}", seen)) is not follows
+
+
+@pytest.mark.parametrize("yes", [True, False])
+def test_a_number_from_nowhere_that_the_model_insists_on_is_the_users_to_judge(monkeypatch, yes):
+    """Measured with qwen3-vl:4b: told that 125.50 was on no screen, it wrote it again."""
+    note = [dict(role="field", title="Text Editor", value="Paid this month:", x=4, y=4, w=100, h=60, n=1)]
+    write = json.dumps({"left": "", "steps": [dict(do="write", n=1, text="Total: 125.50")]})
+    done = json.dumps({"left": "", "steps": [dict(do="done")]})
+    noted = [dict(note[0], value="Total: 125.50")]
+    ran, asked, _, prompts = asyncio.run(
+        session(
+            monkeypatch,
+            "write the total in this note",
+            [[write], [write], [done]],
+            [note, note, noted],
+            way="steps",
+            step_done=0.0,
+            answer=lambda q: yes,
+        )
+    )
+    assert "125.50 is neither in the request nor on a screen" in prompts[1], prompts[1]
+    assert "125.50 is not in your request, and I have not seen it anywhere" in asked[0], asked
+    assert any("125.50" in line for line in ran) is yes, ran

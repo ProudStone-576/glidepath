@@ -427,6 +427,8 @@ def match_one(
         name = re.sub(r"^(the|my)\s+", "", rest, flags=re.I).strip()
         name = re.sub(r"\s(app|application)$", "", name, flags=re.I).strip()
         name = re.sub(r"\sfolder$", "", name, flags=re.I).strip()
+        if re.match(r"(?:file|folder|document)\s+(?!explorer$|manager$)", name, re.I):
+            return None  # "open the file heron": one in the window in front, not an app called "file heron"
         if (
             not name
             or len(name) > MAX_OPEN_CHARS

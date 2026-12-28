@@ -185,6 +185,7 @@ mod host {
             win::monitor::ignore_windows_of(&win::own_processes());
             client.set_window_events(Box::new(win::monitor::window_event_count));
         }
+        let asking = stop.clone();
         client.set_user_monitor(Box::new(move || {
             if stop.load(Ordering::Acquire) {
                 return vec![
@@ -198,9 +199,17 @@ mod host {
             }
             monitor.as_ref().map(|m| m.drain()).unwrap_or_default()
         }));
-        client.confirmation = Some(Box::new(|request| {
+        client.confirmation = Some(Box::new(move |request| {
             emit(json!({"state":"Waiting"}));
-            approve(&format!("Allow this action?\n\n{}", request.summary))
+            let question = format!("Allow this action?\n\n{}", request.summary);
+            let before = win::launch::front_window();
+            let Some(yes) = win::ask::ask(&question, &asking) else {
+                return approve(&question);
+            };
+            if yes {
+                win::launch::give_back(before); // should the user have looked elsewhere meanwhile
+            }
+            yes
         }));
         client.observer = Some(Box::new(|line, point| {
             let verb = line.split_whitespace().next().unwrap_or("");

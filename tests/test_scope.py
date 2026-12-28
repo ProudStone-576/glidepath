@@ -383,6 +383,19 @@ def test_a_press_that_did_its_work_is_pointed_out_before_it_is_done_again(monkey
     assert ran.count("press #2") == 1 and "Nothing is waiting." in prompts[2] and "pressed it already" in prompts[2]
 
 
+@pytest.mark.parametrize("yes", ["OK", "Yes, all of them", "Clear the tray now"])
+def test_what_was_asked_about_and_agreed_to_is_not_done_a_second_time(monkeypatch, yes):
+    """Measured with qwen3-vl:4b on Windows: told once that the tray was
+    cleared, it tried another button, and then cleared the tray again."""
+    before, after = page(*TRAY), page(*TRAY, ("text", "Nothing is waiting.", None))
+    question = page(("text", "Mark all 34 messages as read?", None), ("button", yes, None), ("button", "Cancel", None))
+    turns = [["press #2"], ["press #2"], ["press #2"], ["wait 1"], ["press #2"], ["press #2"]]
+    ran, *_ = asyncio.run(
+        session(monkeypatch, "tidy the message tray", turns, [before, question, after], step_done=0.0)
+    )
+    assert ran.count("press #2") == 2, ran  # the button, and yes to its question
+
+
 def test_a_button_for_pressing_again_is_pressed_again(monkeypatch):
     one, two = (page(("text", f"Copies: {n}", None), ("button", "More", None)) for n in (1, 2))
     turns = [["press #2"], ["press #2"], ['done "three"']]

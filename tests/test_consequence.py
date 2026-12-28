@@ -141,3 +141,58 @@ def test_the_question_does_not_say_this_task_wrote_what_an_earlier_one_did():
     older.new_task()
     own = commit_reason(cmd("type", text="hi\n"), older, [FIELD])
     assert own.startswith("submits content typed or pasted in this task")
+
+
+def left_behind(text="Wanda", window="w1", app="msedge", agreed=False, now=False):
+    p = PendingContent()
+    p.add(window, text, "field", app)
+    if agreed:
+        p.agreed(window)
+        p.settled()
+    if not now:
+        p.new_task()
+    return p
+
+
+@pytest.mark.parametrize(
+    "left, window, app, shown, counts",
+    [
+        # "Sort" in Explorer, and "Wanda" was typed into a web form by an earlier task.
+        (left_behind(), "w2", "explorer", ["Sort", "cedar"], False),
+        # The same browser window, and the user agreed to the button that sent it: the page is another now.
+        (left_behind(agreed=True), "w1", "msedge", ["Bridge", "Market"], False),
+        # Everything else counts as before.
+        (left_behind(agreed=True), "w1", "msedge", ["Bridge", "Name", " Wanda "], True),  # it is still in a field
+        (left_behind(), "w1", "msedge", ["Bridge"], True),  # nobody agreed to anything
+        (left_behind(), "w3", "MSEdge", ["Send it?", "OK"], True),  # a box of the same program
+        (left_behind(agreed=True), "w3", "msedge", ["Send it?", "OK"], True),
+        (left_behind(now=True), "w2", "explorer", ["Sort"], True),  # this task's own
+        (left_behind(agreed=True, now=True), "w1", "msedge", ["Bridge"], True),
+        (left_behind(PASTED), "w2", "explorer", ["Sort"], True),  # what it was is not known
+        (left_behind(app=None), "w2", "explorer", ["Sort"], True),
+        (left_behind(window=None), "w2", "explorer", ["Sort"], True),
+        (left_behind(), "w2", None, ["Sort"], True),
+        (left_behind(), None, "explorer", ["Sort"], True),
+        (left_behind(), "w2", "explorer", None, True),  # not all of the window was read
+    ],
+)
+def test_what_an_earlier_task_left_counts_only_where_a_line_can_submit_it(left, window, app, shown, counts):
+    why = commit_reason(cmd("click", x=1, y=1), left.counted(window, app, shown), [BUTTON])
+    assert bool(why) is counts
+    assert commit_reason(cmd("click", x=1, y=1), left, [BUTTON])  # nothing is forgotten by looking
+
+
+def test_a_yes_to_a_click_that_did_not_run_is_no_yes():
+    p = left_behind(now=True)
+    p.agreed("w1")
+    p.not_run()
+    p.new_task()
+    assert p.counted("w1", "msedge", ["Bridge"]).pending()
+
+
+def test_more_text_than_is_kept_track_of_always_counts():
+    p = PendingContent()
+    for i in range(PENDING_CAP + 1):
+        p.add("w1", f"x{i}", "field", "msedge")
+    p.new_task()
+    assert p.counted("w2", "explorer", ["Sort"]).pending()
