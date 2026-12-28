@@ -267,7 +267,10 @@ And the runs after that, fixed as well:
   anything seen, and does not follow from them, is now refused once and then asked about.
 - Right results ended as "Not confirmed" while the page said "Reserved 9" or the note was
   there and saved. Code now reads that (`src/glidepath/brain/proof.py`); on the runs above it
-  confirms 25 right results and none of the 101 wrong ones.
+  confirms 26 right results and none of the 104 wrong ones.
+- Two lines and "save it" in Notepad asked up to four times. Return in a note, and the menu's
+  Save, no longer ask there; a value is picked in a closed list, without the Return that could
+  send the form and so asked.
 - "The user also said 20, 07" for "from 20:00 until 07:00" named neither the time nor the list
   that was still at 00:00.
 - The tokens and the model's time were missing for answers that were not read to their end,

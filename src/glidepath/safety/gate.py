@@ -1020,7 +1020,9 @@ class SafetyGate:
                 "confirm", "a key or mouse button is held (fast path withdrawn)", None, v.decision_ms, v.backend
             )
         pending = self.counted()
-        commit = None if self.dictated else commit_reason(cmd, pending, v.targets, self.held_keys(), self.mouse_held())
+        at, commit = self.placed(v.targets), None
+        if not self.dictated:
+            commit = commit_reason(cmd, pending, at, self.held_keys(), self.mouse_held(), self.app())
         if commit and commit_digests(cmd, pending, self.held_keys()) & self.submitted:
             commit = f"{commit}; {REPEATED}"
         if commit and v.action != "deny" and not v.commit:
@@ -1120,6 +1122,10 @@ class SafetyGate:
     def counted(self) -> PendingContent:
         """The typed content that a line could submit now. Here: all of it."""
         return self.pending
+
+    def placed(self, targets):
+        """These controls with their size, where the list of controls knows it."""
+        return targets
 
     def app(self) -> str | None:
         """The program in front, when the client names it."""

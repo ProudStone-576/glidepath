@@ -136,13 +136,15 @@ async def session(
     models=None,
     plan='{"subgoals": []}',
     direct=False,
+    state=None,
 ):
     """Run `request` with a planner that writes `turns`. `screens[i]`: what the
     screen shows once i lines ran, with a window title as (title, elements).
     `while_asked`: what it shows after the first
     question, before the yes. `direct`: what the request says word for word is
     pressed without the planner; off here, as most tests are about what it
-    writes. Returns (lines run, questions, final update, prompts, log)."""
+    writes. `state`: what the client says of the window in front, all the time.
+    Returns (lines run, questions, final update, prompts, log)."""
     from test_server import frame
 
     prompts, ran, asked, seq = [], [], [], 17
@@ -179,6 +181,9 @@ async def session(
             title, els = els if isinstance(els, tuple) else (None, els)
             await send(ws, "ax.elements", **payload(*els, seq=seq), **({"window": title} if title else {}))
 
+        if state:
+            s.target_app = state["frontmost_app"]
+            await send(ws, "client.state", held=[], pointer={"x": 0, "y": 0}, **state)
         await show(screens[0])
         await asyncio.sleep(0.05)
         await send(ws, "input.text.append", text=request)
@@ -190,6 +195,10 @@ async def session(
                     for c in data["cmds"]:
                         ran.append(c["line"])
                         await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+                        if state:
+                            focus = dict(state["ax_focus"], after_cmd=c["cmd_id"], settled_ms=500)
+                            now = dict(state, ax_focus=focus)
+                            await send(ws, "client.state", held=[], pointer={"x": 0, "y": 0}, **now)
                         await show(screens[min(len(ran), len(screens) - 1)])
                 elif kind == "confirm.request":
                     asked.append(data["summary"])

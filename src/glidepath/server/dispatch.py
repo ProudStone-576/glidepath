@@ -234,6 +234,18 @@ class WireGate(SafetyGate):
         # Not `frontmost_app`: just after an `open` that is still the program from before.
         return self.s.target_app or self.s.apps.get(self.s.state.get("front") or "") or None
 
+    def placed(self, targets):
+        # The client's word on the focus is a role and a name, no size.
+        table = self.s.elements.latest if self.s.elements is not None else None
+        out = []
+        for t in targets:
+            if table is not None and isinstance(t, dict) and not t.get("h"):
+                same = [e for e in table.elements.values() if e.get("role") == t.get("role")]
+                same = [e for e in same if element_name(e) == element_name(t)]
+                t = same[0] if len(same) == 1 else t
+            out.append(t)
+        return out
+
     def counted(self):
         elements = self.s.elements
         table = elements.latest if elements is not None else None
@@ -1012,6 +1024,7 @@ WIND_DOWN_TURNS = 5
 MAX_OUTCOME_RETRIES = 2  # `done` proposals a fresh read contradicts before the run ends unverified
 TRIED_KEPT = 8
 # What is set beside such a button may count only once it is pressed.
+ADDRESS_BAR = "Address and search bar"  # of Edge and Chrome, where the list does not say what is the page
 MARKS_UNSAVED = re.compile(r"notepad(?:\+\+)?(?:\.exe)?$", re.I)  # editors that put a mark in the title
 KEEPS_IT = re.compile(r"^\W*(?:save|apply|update|confirm|submit|ok|done|set)\b", re.I)
 WENT_WRONG = re.compile(
@@ -1155,6 +1168,7 @@ class SessionBrain(Brain):
         self._agreed: dict[str, int] = {}  # controls whose question got a yes: how often they were tried again since
         self._pressed_as: list[dict] = []  # the same controls, as they were listed then
         self._names_then: set[str] = set()  # what the screen showed at the last press
+        self._values_then: list[str] = []  # what its fields held then
         self._notes: dict[str, str | None] = {}  # window title: its text when this task came to it
         self._marked: set[str] = set()  # titles whose editor marked them as unsaved
         self._saved = False  # saving was the last thing done to what was typed
@@ -1640,6 +1654,10 @@ class SessionBrain(Brain):
             self._pressed[element_describe(el)] = (self._names(self.table), str(el.get("value") or ""))
             self._pressed_as.append(el)
             self._names_then = self._names(self.table)
+            wrote = getattr(self.executor, "wrote", {})  # since that list of controls was read
+            fields = [e for _, e in steps.shown(self.table, self.task) if e.get("role") in TEXT_ROLES]
+            fields = [e for e in fields if element_name(e) != ADDRESS_BAR]
+            self._values_then = [wrote.get(field_key(e), ("",))[0] or str(e.get("value") or "") for e in fields]
             if self.gate.scope is not None and self.gate.scope.names(element_name(el)):
                 self._asked_press = element_describe(el), self._names(self.table)
         if self.gate.weighty is not None and self.gate.weighty[0] is cmd:
@@ -2632,6 +2650,7 @@ class SessionBrain(Brain):
             [element_name(e) for e in news if e in plain],
             table.window or "",
             [element_name(e) for e in plain],
+            self._values_then,
         )
         return f"“{said}” came on the screen after {element_describe(was)} was pressed" if said else ""
 

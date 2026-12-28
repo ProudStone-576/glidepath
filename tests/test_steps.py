@@ -93,7 +93,7 @@ def allowed_without(barred):
         # What a field holds is replaced, never added to.
         ([dict(do="write", n=BRANCH, text="Station")], ["press #6", "press ctrl+a", 'type "Station"']),
         ([dict(do="write", n=BRANCH, text="Harbour")], []),
-        ([dict(do="pick", n=LANGUAGE, text="Welsh")], ["press #7", 'type "Welsh"', "press enter"]),
+        ([dict(do="pick", n=LANGUAGE, text="Welsh")], ["focus #7", 'type "Welsh"']),
         ([dict(do="press", n=MONDAY), dict(do="press", n=GO)], ["press #9", "press #10"]),
         # What follows a button is seen before anything else is done.
         ([dict(do="press", n=GO), dict(do="press", n=OFFERS), dict(do="done")], ["press #10"]),

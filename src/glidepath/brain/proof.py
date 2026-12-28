@@ -6,7 +6,7 @@ ended as "not confirmed", while the page said "Reserved 9", "Signed. Thank
 you." or "Noor is on the list.", or the note was there and saved.
 
 Both rules were tried on every Windows run recorded until then before they
-were used: they confirm 25 right results and none of the 101 wrong ones. Only
+were used: they confirm 26 right results and none of the 104 wrong ones. Only
 what came after the last press or was not in the note before counts. What they
 cannot tell stays "not confirmed".
 """
@@ -16,7 +16,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Sequence
 
-from ..safety.scope import _CLAUSE, _LEAVE, _NOT, _same_word, DEED_WORDS, MEANWHILE, PAST_FORMS, Scope
+from ..safety.scope import _CLAUSE, _LEAVE, _NOT, _same_word, DEED_WORDS, MEANWHILE, ON_ASKING, PAST_FORMS, Scope
 from ..safety.scope import content_words, named, says_done
 
 WENT_WRONG = re.compile(
@@ -30,6 +30,7 @@ ASKS = re.compile(
 )
 FINISHED = re.compile(r"\b(?:done|completed?|success\w*)\b", re.I)  # "Thank you." alone says nothing of it
 SAYS_CHARS = 90
+SAYS_MORE = re.compile(r"(?:it|that|this|they|these|those)(?:'s|\s+(?:is|are|was|were))\b", re.I)
 SAVES = re.compile(r"\b(?:sav(?:e|es|ing)|keep)\b", re.I)
 PLACES = re.compile(
     r"\b(?:above|below|before|between|top|start|beginning|second|third|fourth|middle|\d+(?:st|nd|rd|th))\b", re.I
@@ -47,6 +48,18 @@ KINDS = (
 )
 
 
+def _parts(request: str) -> list[str]:
+    """The clauses of a request; one that only says more of the one before it
+    ("record the meter reading, it is 2791") belongs to that."""
+    out: list[str] = []
+    for clause in _CLAUSE.split(request.replace(MEANWHILE, ". ").replace(ON_ASKING, ". ")):
+        if out and SAYS_MORE.match(clause.strip()):
+            out[-1] += f" {clause}"
+        else:
+            out.append(clause)
+    return out
+
+
 def _unsaid(text: str, known: set[str]) -> bool:
     return any(not any(_same_word(a, b) for b in known) for a in content_words(text))
 
@@ -59,12 +72,14 @@ def page_says(
     news: Iterable[str],
     window: str,
     around: Iterable[str] = (),
+    fields: Sequence[str] = (),
 ) -> str:
     """The new text that says the request was carried out, once the last of
     `pressed`, a button, was pressed: it names the deed as done or repeats who
     or what it was about, and all that the user named was entered, chosen or
     pressed. `news`: the plain texts that came since;
-    `around`: the others, which only say what the page is about. "" when none does."""
+    `around`: the others, which only say what the page is about; `fields`: what
+    the fields of the form held when it was sent. "" when none does."""
     request, typed, news = scope.text, list(typed), list(news)
     if not scope.known or not scope.permitted or scope.again or scope.reads_only or _NOT.search(request.casefold()):
         return ""
@@ -73,7 +88,7 @@ def page_says(
     said = content_words(request)
     if any(_unsaid(t, said) for t in typed) or any(WENT_WRONG.search(t) or _NOT.search(t.casefold()) for t in news):
         return ""
-    had = [*typed, *pressed, *chosen, window]
+    had = [*typed, *pressed, *chosen, *fields, window]
     first, _, then = request.rpartition(MEANWHILE)
     names = [*named(then), *(n for n in named(first) if not n.isdigit())]  # "4 for Wanda", then "make that 9"
     have = {w for t in [*had, *news] for w in re.findall(r"[^\W_]+", t.casefold())}
@@ -81,10 +96,12 @@ def page_says(
         return ""
     # "Reserve 5 for Emeka and log out": nothing of the second half was done or said.
     known = content_words(" ".join([*had, *news, *around]))
-    for clause in _CLAUSE.split(request.replace(MEANWHILE, ". ")):
+    for clause in _parts(request):
         about_it = set() if _LEAVE.match(clause.strip()) else content_words(clause)
         if about_it and not any(_same_word(a, b) for a in about_it for b in known):
             return ""
+    if any(not f.strip() or _unsaid(f, said) for f in fields) and _unsaid(request, known | DEED_WORDS):
+        return ""  # "6 lanterns for Oskar", and what it is about was left empty, or says something else
     numbers = {n for t in [request, *had] for n in re.findall(r"\d+", t)}
     about = {n.casefold() for n in named(request)}
     for text in news:

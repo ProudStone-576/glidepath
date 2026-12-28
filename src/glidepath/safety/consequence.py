@@ -36,16 +36,21 @@ closely (`PendingContent.counted`): it no longer counts for a line that cannot
 submit it. Measured on Windows (benchmarks/eval): a name typed into a web form
 that was sent long ago made every button of every program ask, "Sort" in
 Explorer too, and who is asked all day says yes without reading.
+
+A plain text editor (`NOTE_EDITORS`) has nowhere to send anything: Return in its
+text is a new line, and its menu item for Ctrl+S does what Ctrl+S does, which
+never asked. Measured there: up to four questions for two lines and "save it".
 """
 
 from __future__ import annotations
 
 import hashlib
+import re
 import unicodedata
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
-from ..commands import Command, command_element, element_describe
+from ..commands import Command, command_element, element_describe, element_dialog, element_name
 
 # Roles that take text: a press or click there moves the caret, it submits
 # nothing. Not "document": Windows reports a whole web page as one, and an
@@ -66,6 +71,12 @@ POINTER_VERBS = frozenset({"click", "double", "drag", "el_press"})
 TEXT_VERBS = frozenset({"type", "el_type"})
 LINE_BREAKS = frozenset("\n\r\x03\x0b\x0c\x1c\x1d\x1e\x85  ")
 PASTED = "[pasted from the clipboard]"
+# By the program's own name, as the client reads it from Windows: nothing a page
+# or a document says can put a window among them. Not chat programs, mail or
+# code editors: there Return in a field of many lines may send.
+NOTE_EDITORS = frozenset({"notepad", "notepad.exe"})
+NOTE_H = 60  # its text is at least this high (frame pixels); a box for a file name or a search is not
+SAVES = re.compile(r"\bctrl\s?\+\s?s$", re.I)  # "Save Ctrl+S", not "Save as Ctrl+Shift+S"
 PENDING_CAP = 32
 PREVIEW_CHARS = 60
 
@@ -126,12 +137,15 @@ class PendingContent:
         value in the window's complete list of controls, None when there is no
         such list. Left out is only what an earlier task typed, is in none of
         them, and was typed into another program, or in this window and the
-        user agreed to a click that sent it. Anything unknown counts."""
+        user agreed to a click that sent it; and what stands in a note, for
+        every other program. Anything unknown counts."""
         if shown is None or not window or not app or self.overflow:
             return self
         texts = [" ".join(t.split()) for t in shown]
 
         def gone(e: Entry) -> bool:
+            if _editor(e.app) and not _editor(app) and e.preview != PASTED:
+                return True
             if not e.earlier or not e.window or not e.app or e.preview == PASTED:
                 return False
             if e.app.casefold() == app.casefold() and not (e.window == window and e.agreed):
@@ -219,6 +233,20 @@ def content_added(cmd: Command, held: Iterable[str] = ()) -> str | None:
 
 # What the Windows client says of a program's own menu item that opens a menu
 # (clients/windows/src/uia.rs). It never says so of an item in a web page.
+def _editor(app: str | None) -> bool:
+    return bool(app) and app.casefold() in NOTE_EDITORS
+
+
+def stays_here(cmd: Command, el: object, app: str | None) -> bool:
+    """A new line in a note, or its Save: nothing leaves this computer."""
+    if not _editor(app) or not isinstance(el, dict) or element_dialog(el):
+        return False
+    role = str(el.get("role") or "")
+    if cmd.verb in POINTER_VERBS:
+        return role == "menuitem" and bool(SAVES.search(element_name(el).strip()))
+    return role in ("field", "document") and float(el.get("h") or 0) >= NOTE_H
+
+
 MENU_STATES = frozenset({"opens a menu", "its menu is open"})
 
 
@@ -256,6 +284,7 @@ def commit_reason(
     targets: Sequence[dict] = (),
     held: Iterable[str] = (),
     mouse_held: bool = False,
+    app: str | None = None,
 ) -> str | None:
     """Why this line commits content, or None. `targets`: what the line
     lands on as the brain sees it (the focused element for keys, the hit
@@ -285,6 +314,8 @@ def commit_reason(
     if not submits or not (pending.pending() or own):
         return None
     receiver = command_element(cmd) or (targets[0] if targets else None)
+    if not held and all(stays_here(cmd, t, app) for t in ([receiver] if command_element(cmd) else targets or [None])):
+        return None
     if cmd.verb not in POINTER_VERBS and isinstance(receiver, dict) and receiver.get("role") in SEARCH_ROLES:
         return None  # Return in a search field runs the search
     what = pending.describe() if pending.pending() else f'"{own[:PREVIEW_CHARS]}"'

@@ -196,3 +196,47 @@ def test_more_text_than_is_kept_track_of_always_counts():
         p.add("w1", f"x{i}", "field", "msedge")
     p.new_task()
     assert p.counted("w2", "explorer", ["Sort"]).pending()
+
+
+NOTE = {"role": "field", "title": "Text Editor", "h": 500}
+SAVE = {"role": "menuitem", "title": "Save Ctrl+S"}
+ENTER = cmd("press", keys=["return"])
+
+
+def presses(el):
+    return cmd("el_press", el=7, element=el)
+
+
+@pytest.mark.parametrize(
+    "line, el, app, asks",
+    [
+        (ENTER, NOTE, "notepad", False),  # a new line
+        (cmd("type", text="milk\neggs\n"), NOTE, "Notepad.exe", False),
+        (presses(SAVE), SAVE, "notepad", False),  # as ctrl+s, which never asked
+        # The same in any other program, or in one the client does not name.
+        (ENTER, NOTE, "msedge", True),
+        (ENTER, NOTE, "slack", True),
+        (ENTER, NOTE, None, True),
+        (presses(SAVE), SAVE, "msedge", True),
+        # In the editor, but not in the note: its file name box, a dialog, something nobody can name.
+        (ENTER, dict(NOTE, h=24), "notepad", True),
+        (ENTER, dict(NOTE, dialog="Save as"), "notepad", True),
+        (ENTER, None, "notepad", True),
+        (ENTER, {"role": "field", "title": "Text Editor"}, "notepad", True),
+        (presses(dict(SAVE, title="Save as Ctrl+Shift+S")), None, "notepad", True),
+        (presses(dict(SAVE, title="Print Ctrl+P")), None, "notepad", True),
+        (presses(dict(SAVE, role="button")), None, "notepad", True),
+        (presses(dict(SAVE, dialog="Overwrite?")), None, "notepad", True),
+    ],
+)
+def test_a_new_line_in_a_note_and_its_save_send_nothing(line, el, app, asks):
+    assert bool(commit_reason(line, typed(), [el] if el else [], app=app)) is asks
+
+
+@pytest.mark.parametrize("app, counts", [("msedge", False), ("notepad", True), (None, True)])
+def test_what_stands_in_a_note_is_not_sent_by_another_program(app, counts):
+    left = PendingContent()
+    left.add("w1", "milk", "field", app="notepad")
+    assert left.counted("w2", app, ["Send", "milk"]).pending() is counts
+    left.add("w1", PASTED, "field", app="notepad")
+    assert left.counted("w2", app, ["Send"]).pending()  # what was on the clipboard may be anywhere

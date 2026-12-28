@@ -18,6 +18,9 @@ RESERVED = ["compass", "5", "Emeka"]
         ("write hello in the guest book", ["Sign the book"], ["hello"], ["Signed. Thank you."], True),
         ("reserve 5 compasses for Emeka", ["Go on"], RESERVED, ["Reserved 5"], True),
         ("reserve 4 for Emeka; then, while that was being done: make that 5", ["Go on"], ["5", "Emeka"], ["Reserved 5"], True),
+        ("record today's meter reading, it is 2791", ["File it"], ["2791"], ["Filed 2791"], True),
+        ("invite Sam; then, asked what they meant: Sam Okafor, please", ["Invite Sam Okafor"], [], ["Invited Sam Okafor"], True),
+        ("invite Sam; then, asked what they meant: Sam Okafor, please", ["Invite Sam Castell"], [], ["Invited Sam Castell"], False),
         # The page wants something, refuses, or speaks of something else.
         ("write hello in the guest book", ["Sign the book"], ["hello"], ["Thank you. Please add your name"], False),
         ("write hello in the guest book", ["Sign the book"], ["hello"], ["Signed.", "It could not be sent"], False),
@@ -114,6 +117,45 @@ def test_a_saved_note_is_confirmed_by_its_editor(monkeypatch, turns, titles, ver
     assert final["receipt"]["verdict"] == verdict
     if verdict == "verified":
         assert LINE in final["receipt"]["evidence"] and "saved" in final["receipt"]["evidence"]
+
+
+@pytest.mark.parametrize(
+    "item, who, verdict",
+    [
+        ("lanterns", "Oskar", "verified"),  # written before the user changed the amount
+        ("", "Oskar", "unconfirmed"),
+        ("kettles", "Oskar", "unconfirmed"),
+        ("lanterns", "", "unconfirmed"),
+    ],
+)
+def test_what_the_form_held_when_it_was_sent_counts(monkeypatch, item, who, verdict):
+    def form(n, *more):
+        els = page(("field", "Item", item), ("field", "How many", n), ("field", "For", who), ("button", "Go on", None))
+        return [{**e, "y": 4 + 15 * i, "h": 11} for i, e in enumerate([*els, *page(*more)])]
+
+    screens = [[dict(e, n=i) for i, e in enumerate(s, 1)] for s in (form("4"), form("6"))]
+    screens.append([dict(e, n=i) for i, e in enumerate(form("6", ("text", "Reserved 6", None)), 1)])
+    turns = [['type #2 "6"', "press #4"], ["press #4"], ['done "reserved"']]
+    task = "reserve 6 lanterns for Oskar"
+    *_, final, _ = asyncio.run(session(monkeypatch, task, turns, screens, step_done=0.0))
+    assert final["receipt"]["verdict"] == verdict
+
+
+@pytest.mark.parametrize("app, questions", [("notepad", 0), ("slack", 2)])
+def test_two_lines_and_save_in_a_note_ask_nothing(monkeypatch, app, questions):
+    """Measured on Windows: two questions for the lines and one for "Save Ctrl+S", which was asked for."""
+    first, second = "the red kite goes to Mara", "the tin whistle goes to Ilse"
+    lines = ["press #1", "press ctrl+end", "press enter", f'type "{first}"', "press enter", f'type "{second}"']
+    turns = [[*lines, "press #2"], ['done "added"']]
+    steps = ["Milk"] * 4 + [f"Milk\n{first}"] * 2 + [f"Milk\n{first}\n{second}"]
+    screens = [note("birch.txt - Notepad" if s == "Milk" else "*birch.txt - Notepad", s) for s in steps]
+    screens.append(note("birch.txt - Notepad", steps[-1]))
+    for _, els in screens:
+        els[1]["title"] = "Save Ctrl+S"
+    state = dict(front="w1", frontmost_app=app, ax_focus=dict(role="field", title="Text Editor"))
+    ran, asked, final, _ = asyncio.run(session(monkeypatch, TWO, turns, screens, step_done=0.0, state=state))
+    assert ran[: len(turns[0])] == turns[0] and len(asked) == questions, asked
+    assert final["receipt"]["verdict"] == "verified"
 
 
 @pytest.mark.parametrize("more, verdict", [([], "verified"), ([("field", "Which day", "")], "unconfirmed")])

@@ -641,7 +641,9 @@ def lines(
             if str(e.get("value") or "").strip().casefold() == text.strip().casefold():
                 left.append(f'{element_name(e)} is on "{_cut(text)}" already.')
                 continue
-            out += [f"press #{n}", f"type {quote(text)}", "press enter"]
+            # Typed into the closed list, which takes it at once. Opened, it needs Return as well, and
+            # Return can send the form, so the user was asked about it. Measured on Windows, in Edge.
+            out += [f"focus #{n}", f"type {quote(text)}"]
         elif do == "press":
             file = dict(shown(table, task)).get(n, {}).get("file") if e.get("role") == "row" else None
             if file and re.search(OPENS.format(re.escape(element_name(e))), task):
