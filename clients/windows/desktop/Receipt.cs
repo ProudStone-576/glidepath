@@ -10,7 +10,7 @@ static class ReceiptText {
             case "verified": return "✓  Confirmed on screen";
             case "unchecked": return "✓  Done (nothing on screen could confirm it)";
             case "answered": return "✓  Answered (nothing on the screen was changed)";
-            case "unconfirmed": return "?  Not confirmed: the screen did not show it";
+            case "unconfirmed": return "?  Not confirmed: nothing on the screen proves it";
             default: return "×  Not finished";
         }
     }
@@ -34,6 +34,8 @@ static class ReceiptText {
         }
         string evidence = Text(receipt, "evidence");
         if (evidence.Length > 0) lines.Add("    " + evidence);
+        var after = receipt.ContainsKey("after") ? receipt["after"] as IList : null;
+        if (after != null) foreach (var said in after) lines.Add("    The screen then said: “" + said + "”");
         lines.Add("    " + Number(receipt, "steps") + " steps" + (local ? "" : ", " + Number(receipt, "turns") + " model turns"));
         return lines;
     }

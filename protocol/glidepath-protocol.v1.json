@@ -580,7 +580,7 @@
       "examples": [{"code": "dry_run_only", "message": "a scripted model plans in dry-run only"}]
     },
     "Receipt": {
-      "description": "Proof of done (src/glidepath/receipt.py): the verdict, each planned check and whether a screen read saw it, and the last check's detail. Only goals and texts the check plan named, never typed text or screen content.",
+      "description": "Proof of done (src/glidepath/receipt.py): the verdict, each planned check and whether a screen read saw it, and the last check's detail. Only goals and texts the check plan named, never typed text; screen content only in `after`.",
       "type": "object", "required": ["verdict", "checks", "turns", "steps"], "additionalProperties": false,
       "properties": {
         "verdict": {"enum": ["verified", "unchecked", "answered", "unconfirmed", "not_done"]},
@@ -588,6 +588,7 @@
           "type": "object", "required": ["goal", "shows", "seen"], "additionalProperties": false,
           "properties": {"goal": {"type": "string", "maxLength": 120}, "shows": {"type": "array", "items": {"type": "string", "maxLength": 120}}, "seen": {"type": "boolean"}}}},
         "evidence": {"type": "string", "maxLength": 120},
+        "after": {"type": "array", "maxItems": 2, "items": {"type": "string", "maxLength": 120}, "description": "Only with unconfirmed: short lines that came on the screen after the last press, for the user to judge. No proof."},
         "local": {"type": "boolean", "description": "An instant command: it ran from the user's words with no model call."},
         "turns": {"type": "integer", "minimum": 0},
         "steps": {"type": "integer", "minimum": 0}

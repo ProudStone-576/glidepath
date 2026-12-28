@@ -924,6 +924,22 @@ def test_a_sent_form_is_done_when_the_page_says_so(monkeypatch, then, verdict):
     assert ran[:2] == turns[0]
     if verdict == "verified":
         assert len(prompts) == 1 and final["receipt"]["verdict"] == "verified"
-        assert "Reserved 5" in final["receipt"]["evidence"]
+        assert "Reserved 5" in final["receipt"]["evidence"] and "after" not in final["receipt"]
     else:
         assert len(prompts) > 1 and final["receipt"]["verdict"] != "verified"
+        assert final["receipt"].get("after", [then]) == [then]
+
+
+def test_what_no_check_can_confirm_ends_with_what_the_page_said(monkeypatch):
+    """The user reads it and knows. It is no proof: the verdict stays."""
+
+    def form(n, *more):
+        els = page(("text", "Basement log", None), ("field", "Counter", n), ("button", "Commit entry", None), *more)
+        return [{**e, "y": 4 + 18 * i, "h": 12} for i, e in enumerate(els)]  # all on the small frame
+
+    screens = [form(""), form("7968"), form("7968", ("text", "Filed 7968", None), ("text", "7968", None))]
+    turns = [['type #2 "7968"', "press #3"], ["wait 200"], ['done "recorded"']]
+    ran, _, final, _ = asyncio.run(session(monkeypatch, "record the meter reading 7968", turns, screens, step_done=0.0))
+    assert ran[:2] == turns[0]
+    assert final["receipt"]["verdict"] == "unconfirmed"
+    assert final["receipt"]["after"] == ["Filed 7968"]  # not what was there before, nor what was typed

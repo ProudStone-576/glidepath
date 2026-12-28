@@ -11,7 +11,7 @@ from io import BytesIO
 from urllib.parse import urlsplit
 
 from PIL import Image
-from .. import draw, failures
+from .. import draw, failures, receipt
 from ..app_names import opened_is_front
 from ..act.quartz import DryRunBackend
 from ..act.events import HeldState
@@ -39,6 +39,7 @@ from ..elements import _clean_text
 from ..instant import is_browser
 from ..open_links import SCHEME
 from ..platforms import resolve_platform
+from ..redact import redact
 from ..act.keys import KEY_CODES, normalize_key
 from ..safety.authority import Grants, binding, expectation
 from ..safety.consequence import digest, opens_menu
@@ -2317,6 +2318,25 @@ class SessionBrain(Brain):
         plain = [element_name(e) for e in news if e.get("role") not in ACTING_ROLES | SETTING_ROLES | TEXT_ROLES]
         text = scope.said_done(element_name(was), plain, entered)
         return f"“{text}” came on the screen after {element_describe(was)} was pressed" if text else ""
+
+    def came_after(self) -> list[str]:
+        """What the screen says since the last press, for the user to judge
+        when nothing here can: "Filed 7968". Never a proof, and never what
+        was typed. Measured with qwen3-vl:4b: 10 of 12 right results ended
+        with "the screen did not show it" while the page said it was done."""
+        table = self.elements.latest if self.elements is not None else None
+        if table is None or not self._pressed_as or self.cfg.dry_run:
+            return []
+        typed = [t.casefold() for t in self._typed_in_task]
+        found = []
+        for e in table.elements.values():
+            text = " ".join(element_name(e).split())
+            if e.get("role") in ACTING_ROLES | SETTING_ROLES | TEXT_ROLES or not text or len(text) > receipt.TEXT_CHARS:
+                continue
+            if text in self._names_then or text in found or any(text.casefold() in t for t in typed):
+                continue
+            found.append(text)
+        return [redact(t) for t in found[: receipt.MAX_AFTER]]
 
     def _nothing_done(self) -> bool:
         """The user wants something done, and no step so far could have done

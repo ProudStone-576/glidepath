@@ -58,6 +58,16 @@ def test_unverified_and_unfinished_runs_say_so_and_name_what_was_not_seen():
         assert receipt.build(result(status), brain())["verdict"] == "not_done"
 
 
+def test_only_an_unconfirmed_result_quotes_the_screen():
+    b = brain()
+    b.came_after = lambda: ["Filed 7968", "x" * 200]
+    r = receipt.build(result("unverified"), b)
+    RECEIPT.validate(r)
+    assert r["verdict"] == "unconfirmed" and r["after"][0] == "Filed 7968"
+    for status in ("done", "stopped", "stuck"):
+        assert "after" not in receipt.build(result(status), b)
+
+
 def test_an_answer_that_changed_nothing_says_that():
     r = result("unverified")
     r.answered = True
