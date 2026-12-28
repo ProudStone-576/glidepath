@@ -25,6 +25,10 @@ on:
         type: choice
         options: [all, dev, unseen]
         default: all
+      seed:
+        description: "eval: another seed gives the tasks other names, numbers and labels. The fixes were made with those of seed 1."
+        type: string
+        default: "1"
       compare:
         description: "A commit whose Windows client the reaction benchmark also times, on the same machine (it must hold clients/windows/tests/realtime_windows.rs)."
         type: string
@@ -373,11 +377,12 @@ jobs:
           SETUP: ${{ matrix.setup }}
           PART: ${{ matrix.part }}
           TASKS: ${{ inputs.tasks }}
+          SEED: ${{ inputs.seed || '1' }}
         run: |
           read -r model planner stronger <<< "$SETUP"
           python benchmarks/eval/run.py --yes --host .scratch/host/desktop.exe --out .scratch/eval \
             --model "ollama:$model" --planner "$planner" ${stronger:+--stronger "ollama:$stronger"} \
-            --tasks "$TASKS" --shard "$PART/4" --task-seconds 600
+            --tasks "$TASKS" --seed "$SEED" --shard "$PART/4" --task-seconds 600
       - name: Name the files after the setup
         id: name
         if: ${{ !cancelled() }}

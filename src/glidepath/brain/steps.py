@@ -720,6 +720,9 @@ async def stream(
         async for part in parts:
             answer += part
             if "}" in part and _enough(answer, table):
+                if (timing := getattr(provider, "timing", None)) is not None:
+                    timing.mark_done()
+                    timing.cut = True
                 break
     got = read(answer) or _so_far(answer)
     if got:

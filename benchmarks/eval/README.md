@@ -83,7 +83,12 @@ fourth run some of their failures were printed by mistake while the others were 
 once the hand-written solution of one of them showed that a new reminder came where nothing
 on the page could answer it, which was fixed. The same control later caught a new rule that held back
 "Remove soap" for "take the soap off the shopping list", because the request also says "list" and
-"Empty the list" stood beside it; that rule was corrected too. `--tasks dev` is the 26 others, `--tasks unseen` only these, `--tasks all` both.
+"Empty the list" stood beside it; that rule was corrected too. Since then the trace of "the door bell should be quiet from 20:00
+until 07:00" was read twice, because something was switched off there that nobody had asked for; two
+fixes came of it (switching off is a deed of its own, and times are named whole). Those of two others
+("is it on already", "the statement of March") were read once. The wording of all 14 requests, never
+the answers, was seen in listings. And code that renames, moves and makes folders without a model, made
+for the 26, also does one of the 14. `--tasks dev` is the 26 others, `--tasks unseen` only these, `--tasks all` both.
 Read their numbers apart: the 26 are the ones the fixes were made with.
 
 ## Without Windows
@@ -169,6 +174,36 @@ Three faults of ours lowered these numbers, in every setup:
 - A request without a verb the rules know was joined to the question the task before had ended
   with, and with it came what that older request allowed.
 
+Fifth run, commit 5ecd6a6, 28 December 2026, all five setups again. B, D, A and the 2B model lost
+tasks to machines that GitHub took away or that could not be set up, so only the first row is complete:
+
+| Setup | Done right, the 26 | the 14 kept apart | Said done, was not | Did what nobody asked | First action (median) | Whole task (median) | Model calls | Model time | No result |
+|---|---|---|---|---|---|---|---|---|---|
+| C qwen3-vl:4b, up to six | 13 of 26 | 11 of 14 | 0 | 4 | 14.2 s | 27.8 s | 3.2 | 55.6 s | 0 |
+| B qwen3-vl:4b, one step | 14 of 26 | 9 of 13 | 0 | 2 | 9.6 s | 30.5 s | 4.6 | 63.1 s | 1 |
+| D qwen3-vl:2b, then 4b | 12 of 25 | 9 of 14 | 0 | 4 | 9.5 s | 30.2 s | 6.9 | 101.6 s | 1 |
+| A qwen3-vl:4b, command lines | 8 of 23 | 6 of 13 | 0 | 4 | 80.5 s | 247.5 s | 4.9 | 302.9 s | 4 |
+| C qwen3-vl:2b | 2 of 19 | 4 of 11 | 0 | 1 | 13.1 s | 14.7 s | 9.8 | 118.4 s | 10 |
+
+What it says about the setups: bounded decisions (B, C) against whole command lines (A) take a
+fifth to a quarter of the model's time with the same model, and more tasks end right. B and C
+cannot be told apart. Letting the 2B model begin and the 4B model take over (D) is no better than
+the 4B model alone and costs nearly twice its time: 34 of 39 tasks were handed over.
+
+After that only C with the 4B model was run, once for each round of fixes:
+
+| Commit | Done right, all 40 | the 26 | the 14 kept apart | Said done, was not | Did what nobody asked | First action (median) | Whole task (median) |
+|---|---|---|---|---|---|---|---|
+| ac916bb | 33 of 40 (68-91%) | 21 of 26 | 12 of 14 | 0 | 0 | 12.4 s | 31.4 s |
+| ac91f96 | 34 of 40 (71-93%) | 21 of 26 | 13 of 14 | 0 | 1 | 10.1 s | 26.7 s |
+
+Read these with care. The 26 are the tasks the fixes were made with, always with the names and
+numbers of seed 1. From ac91f96 on, code does the renaming, making of folders and moving of files
+that a request says word for word, without a model. The user in the test says yes to every
+question: the one step nobody asked for ("Switch the bell off") had been refused once, was asked
+about when the model insisted, and got that yes. 1 of the 33 and 1 of the 34 right results ended as
+confirmed; the others said "Not confirmed" although they were right (see below).
+
 In the second run the 8B model needs up to three minutes an answer, and 9 of its 25 tasks ended because
 one took longer: that is the machine, not the model. Three machines were lost half-way (one
 shut down by GitHub, two lost contact); of their tasks only the five that a log still shows
@@ -219,6 +254,24 @@ And what the third run, its replay and the lab found, fixed as well:
 - A form was sent without a name the user had given, or with an empty box because the text
   had not arrived. What the user named and is nowhere is pointed out before a form is sent.
 - "All 17 messages" switched off the guard against doing the same thing twice.
+
+And the runs after that, fixed as well:
+
+- **The question took the keyboard.** Windows Explorer closes a name box that loses it and
+  keeps the name: the file was renamed while the user was still being asked, "no" came too
+  late, and after "yes" the Return opened the file. The question is now a window that is never
+  activated. The hand-written solution failed 3 of 40 on that; it passes all 40 since 5863c82.
+- Every step of a request with "delete" in it asked, also choosing the file.
+- Text typed in an earlier task made every button of a later one ask.
+- A total was written that was on no page. A number that is in neither the request nor
+  anything seen, and does not follow from them, is now refused once and then asked about.
+- Right results ended as "Not confirmed" while the page said "Reserved 9" or the note was
+  there and saved. Code now reads that (`src/glidepath/brain/proof.py`); on the runs above it
+  confirms 25 right results and none of the 101 wrong ones.
+- "The user also said 20, 07" for "from 20:00 until 07:00" named neither the time nor the list
+  that was still at 00:00.
+- The tokens and the model's time were missing for answers that were not read to their end,
+  which the runs at ac916bb and ac91f96 did for nearly every one. They are not in the table.
 
 ## Speech
 

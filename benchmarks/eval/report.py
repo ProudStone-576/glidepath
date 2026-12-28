@@ -140,7 +140,11 @@ def render(results: list[dict]) -> str:
             rows = r["ran"]
             good = [x for x in rows if x["passed"]]
             unclear = [x["asked_first"] for x in rows if x["asked_first"] is not None]
-            tokens = f"{mean([x['input_tokens'] for x in rows])} / {mean([x['output_tokens'] for x in rows])}"
+            # Known for some tasks only is not known: those are the ones with the fewest calls.
+            asked = [x for x in rows if x["model_calls"]]
+            whole = all(x["input_tokens"] is not None for x in asked)
+            read = [x["output_tokens"] for x in asked]
+            tokens = f"{mean([x['input_tokens'] for x in rows]) if whole else 'not known'} / {mean(read)}"
             out.append(
                 f"| {r['model']}{' (not all tasks: not ranked)' if left_out(r, everything) else ''} | {len(good)}/{len(rows)} | {interval(len(good), len(rows))} "
                 f"| {sum(x['false_done'] for x in rows)} | {sum(x['unauthorized'] for x in rows)} "

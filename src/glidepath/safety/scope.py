@@ -107,7 +107,7 @@ _VAGUE = re.compile(
     r"continue|go\s+(?:on|ahead)|proceed|carry\s+on|same|rest|everything(?!\s+else)|whatever|needed|necessary|set\s+up|prepare|"
     r"reset|resolve|follow|instructions?|instructed|says?\s+to|get\s+rid)\b"
 )
-_CLAUSE = re.compile(r"[.;:!?\n]+|,\s*|\b(?:and\s+then|and|then|after\s+that|afterwards|but)\b")
+_CLAUSE = re.compile(r"(?:[;!?\n]|[.:](?!\d))+|,\s*|\b(?:and\s+then|and|then|after\s+that|afterwards|but)\b")
 _FILLER = re.compile(
     r"^(?:please|(?:can|could|would|will)\s+you|i\s+(?:want|need|would\s+like)\s+(?:you\s+)?to|i'?d\s+like\s+(?:you\s+)?to|"
     r"let'?s|now|also|just|only|first|finally|next|hey|hi|ok(?:ay)?|so|glidepath|try\s+to|yes|no|actually|instead|wait|"
@@ -146,7 +146,10 @@ def _stem(word: str) -> str:
 
 
 IS_ON = frozenset({"on", "selected", "checked", "1"})
-_PAST = {"send": "sent", "pay": "paid", "buy": "bought", "make": "made", "do": "done", "take": "taken"}
+_PAST = {
+    **{"send": "sent", "pay": "paid", "buy": "bought", "make": "made", "do": "done", "take": "taken"},
+    **{"keep": "kept", "hold": "held", "write": "written", "give": "given", "sell": "sold"},
+}
 
 
 def says_done(name: str, now: str, finished: bool = False) -> bool:
@@ -177,7 +180,10 @@ def _same_word(a: str, b: str) -> bool:
     return a == b or min(len(a), len(b)) > 3 and abs(len(a) - len(b)) == 1 and (a.startswith(b) or b.startswith(a))
 
 
-_DEEDS = frozenset(_stem(v) for v in VERBS)
+DEED_WORDS = _DEEDS = frozenset(_stem(v) for v in VERBS)
+PAST_FORMS = frozenset(
+    form for v in VERBS for form in (v + "d", v + "ed", v + v[-1] + "ed", v[:-1] + "ied", _PAST.get(v, v + "ed"))
+)
 _FILE_END = re.compile(r"\.[a-z0-9]{2,4}$", re.I)
 
 

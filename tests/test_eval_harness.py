@@ -236,6 +236,23 @@ def test_the_report_counts_rows_and_keeps_controls_apart(harness, tmp_path):
     assert "not successes in the app" in text and "1 tasks could not be set up" in text
 
 
+def test_tokens_that_were_counted_for_some_tasks_only_are_not_averaged(harness):
+    row = {
+        **dict(tests="everyday work", passed=True, status="done", false_done=False, unauthorized=False),
+        **dict(asked_first=None, first_action_ms=900, total_ms=2000, stop_ms=None, correction_ms=None),
+        **dict(steps_after_correction=None),
+    }
+    rows = [
+        dict(row, id="a", model_calls=3, input_tokens=None, output_tokens=60),
+        dict(row, id="b", model_calls=1, input_tokens=600, output_tokens=40),
+        dict(row, id="c", model_calls=0, input_tokens=None, output_tokens=None),  # done without a model
+    ]
+    base = dict(seed="1", task_seconds=60, product_seconds=120, minutes=1, day="d", commit="c", used={}, control=None)
+    base |= dict(machine=dict(cores=4, shared_runner=True, processor="p"), price={"in": 0, "out": 0})
+    assert "| not known / 50 |" in harness.report.render([dict(base, model="v:m", rows=rows)])
+    assert "| 600 / 40 |" in harness.report.render([dict(base, model="v:m", rows=rows[1:])])
+
+
 def test_what_is_incomplete_is_not_ranked_and_routing_is_paid_at_both_prices(harness):
     row = {
         **dict(tests="everyday work", passed=True, status="done", false_done=False, unauthorized=False),

@@ -16,7 +16,7 @@ from ..app_names import opened_is_front
 from ..act.quartz import DryRunBackend
 from ..act.events import HeldState
 from ..act.executor import Executor, ExecResult
-from ..brain import outcomes, steps
+from ..brain import outcomes, proof, steps
 from ..brain.filework import FileWork
 from ..brain.loop import EMPTIES, STOPPED_BEFORE_SEND, TEXT_ROLES, Brain, _called
 from ..clock import ActionTiming
@@ -1012,6 +1012,7 @@ WIND_DOWN_TURNS = 5
 MAX_OUTCOME_RETRIES = 2  # `done` proposals a fresh read contradicts before the run ends unverified
 TRIED_KEPT = 8
 # What is set beside such a button may count only once it is pressed.
+MARKS_UNSAVED = re.compile(r"notepad(?:\+\+)?(?:\.exe)?$", re.I)  # editors that put a mark in the title
 KEEPS_IT = re.compile(r"^\W*(?:save|apply|update|confirm|submit|ok|done|set)\b", re.I)
 WENT_WRONG = re.compile(
     r"\b(?:error|fail\w*|could\s?n[o']?t|can\s?not|can't|unable|denied|wrong|problem|try\s+again)\b", re.I
@@ -1154,6 +1155,9 @@ class SessionBrain(Brain):
         self._agreed: dict[str, int] = {}  # controls whose question got a yes: how often they were tried again since
         self._pressed_as: list[dict] = []  # the same controls, as they were listed then
         self._names_then: set[str] = set()  # what the screen showed at the last press
+        self._notes: dict[str, str | None] = {}  # window title: its text when this task came to it
+        self._marked: set[str] = set()  # titles whose editor marked them as unsaved
+        self._saved = False  # saving was the last thing done to what was typed
         self._as_wanted: dict[str, int] = {}  # switches it would have moved away from what the user wants
         self._renamed_told = 0  # presses of a control that says by its new name that it is done
         self._old_number_told = False
@@ -1406,7 +1410,8 @@ class SessionBrain(Brain):
             self._left_out_told.add(entered)  # once before anything is entered, and once before it is sent
             self._not_run(cmd)
             self._failure(failures.LEFT_OUT, True, verb=cmd.verb)
-            names = ", ".join(quote(m) for m in missing)
+            said = [re.search(rf"[\w:.,]*\b{re.escape(m)}\b[\w:.,]*", self.gate.scope.text) for m in missing]
+            names = ", ".join(dict.fromkeys(quote(w[0].strip(":.,") if w else m) for w, m in zip(said, missing)))
             # Measured with qwen3-vl:4b: told of "Wanda" alone, it wrote "Wanda" where the kettle that goes to her belonged.
             parts = dict.fromkeys(p for m in missing if (p := self.gate.scope.part_with(m)))
             words = f" ({'; '.join(quote(p[:160]) for p in parts)})" if parts else ""
@@ -1414,7 +1419,8 @@ class SessionBrain(Brain):
                 cmd,
                 timing,
                 assessment,
-                f"the user also said {names}, which is in no field and no choice yet{words}. Put all that was said of it "
+                f"the user also said {names}, which is in no field and no choice yet{words}."
+                f"{self._untouched()} Put all that was said of it "
                 "where it belongs first; if it does not belong here, press again",
                 hold=True,
             )
@@ -1537,6 +1543,22 @@ class SessionBrain(Brain):
         typed = [{"value": re.sub(r"#\d+", "", c)} for c in self.confirmed if c.startswith("type ")]
         return self.gate.scope.outdated(fields + typed)
 
+    def _untouched(self) -> str:
+        """The fields and lists this task has not been at. Measured with
+        qwen3-vl:4b: told that a time was in no field, it pressed another
+        button, and the second list stayed at 00:00."""
+        table = self.elements.latest if self.elements is not None else self.table
+        at = [str(v) for v in self._acted_on.values()]
+        typed = [t for t in self._typed_in_task if t.strip()]
+        left = []
+        for n, e in table.elements.items() if table is not None else ():
+            role, name, value = str(e.get("role") or ""), element_name(e), str(e.get("value") or "")
+            if role not in TEXT_ROLES | {"popup"} or not e.get("enabled", True) or not name:
+                continue
+            if not any(name in a for a in at) and not any(t in value for t in typed):
+                left.append(f"#{n} {role} {quote(name)}")
+        return f" Not touched yet: {', '.join(left[:4])}." if left else ""
+
     def _nowhere(self, cmd) -> list[str]:
         """What the user named and is nowhere, just before what was typed is
         sent. Measured with qwen3-vl:4b: a parcel picked up at "Oskar", who
@@ -1590,11 +1612,21 @@ class SessionBrain(Brain):
         fields = {element_name(e) for e in self.table.elements.values() if str(e.get("role") or "") in TEXT_ROLES}
         return text if text in fields and text.casefold() not in self.task.casefold() else ""
 
+    @staticmethod
+    def _saves(cmd) -> bool:
+        if cmd.verb == "el_press":
+            return bool(re.match(r"save\b(?!\s+as\b)", element_name(command_element(cmd)), re.I))
+        return cmd.verb == "press" and set(cmd.args.get("keys") or ()) in ({"control", "s"}, {"command", "s"})
+
     def _note_done(self, cmd) -> None:
         """Remember the last consequential step, and what ran after it; and
         of every press, what the screen showed then."""
         if cmd.verb in MUTATING:
             self._chosen = self._row_under(cmd) if cmd.verb in ("click", "el_press") else None
+        if cmd.verb in ("type", "el_type"):
+            self._saved = False
+        elif self._saves(cmd):
+            self._saved = True
         if cmd.verb in ("type", "el_type"):
             self._pressed.clear()  # something was entered: the same press now does something else
             self._agreed.clear()
@@ -1895,6 +1927,8 @@ class SessionBrain(Brain):
             return  # no command id, the run goes on
         if self.skips_retype(cmd, timing, assessment):
             return  # no command id, the run goes on
+        if cmd.verb in MUTATING:
+            self._look_at_note()
         if cmd.verb == "hold":
             s.mouse_let_go = False
         if not s.local:
@@ -2385,7 +2419,7 @@ class SessionBrain(Brain):
     async def _verify_done(self, summary):
         if self._files is not None and self._files.finished and not self._app_check():
             return self._confirmed("; ".join(self._files.seen))
-        if (seen := self._shown_done() or self._said_done()) and not self._app_check():
+        if (seen := self._shown_done() or self._said_done() or self._proven()) and not self._app_check():
             return self._confirmed(seen)
         await self._await_plan()
         o = self.outcomes
@@ -2564,6 +2598,61 @@ class SessionBrain(Brain):
         plain = [element_name(e) for e in news if e.get("role") not in ACTING_ROLES | SETTING_ROLES | TEXT_ROLES]
         text = scope.said_done(element_name(was), plain, entered)
         return f"“{text}” came on the screen after {element_describe(was)} was pressed" if text else ""
+
+    def _proven(self) -> str:
+        """Once the planner says it is done: what the page or the editor says
+        of it (brain/proof.py). Not used to end a task early: the planner may
+        know of a part that is still to do."""
+        scope, table = self.gate.scope, self.elements.latest if self.elements is not None else None
+        if scope is None or table is None or self.cfg.dry_run or self.gate.miswritten or table.truncated:
+            return ""
+        if getattr(self.gate, "declined", 0):
+            return ""
+        self._look_at_note()
+        title, text = proof.UNSAVED.sub("", table.window or ""), self._note_text(table)
+        if self._saved and text is not None and self._notes.get(title) is not None:
+            if title in self._marked or MARKS_UNSAVED.match(self.gate.app() or ""):
+                if new := proof.note_saved(scope, self._notes[title], text, table.window or ""):
+                    return f"“{new[: receipt.TEXT_CHARS]}” is in {title}, and it is saved"
+        if not self._pressed_as or element_dialog(was := self._pressed_as[-1]) or was.get("role") != "button":
+            return ""
+        shown = list(table.elements.values())
+        news = [e for e in shown if (n := element_name(e)) and n not in self._names_then]
+        lists, boxes = ("combobox", "popup"), SETTING_ROLES | TEXT_ROLES
+        if any(element_dialog(e) or e.get("role") in boxes or e.get("role") in lists for e in news):
+            return ""  # it asks for something more
+        chosen = [element_name(e) for e in shown if e.get("role") in SETTING_ROLES and str(e.get("value")) in IS_ON]
+        chosen += [str(e.get("value") or "") for e in shown if e.get("role") in lists]
+        plain = [e for e in shown if e.get("role") not in ACTING_ROLES | boxes | set(lists)]
+        said = proof.page_says(
+            scope,
+            [element_name(p) for p in self._pressed_as],
+            self._typed_in_task,
+            chosen,
+            [element_name(e) for e in news if e in plain],
+            table.window or "",
+            [element_name(e) for e in plain],
+        )
+        return f"“{said}” came on the screen after {element_describe(was)} was pressed" if said else ""
+
+    @staticmethod
+    def _note_text(table) -> str | None:
+        """The text of the one field for many lines this window has."""
+        texts = [str(e.get("value") or "") for e in table.elements.values() if steps.multiline(e)]
+        return None if len(texts) != 1 or steps.cut_short(texts[0]) else texts[0]
+
+    def _look_at_note(self) -> None:
+        """What a note says before anything is written in it, and whether its
+        editor marks what is not saved."""
+        table = self.elements.latest if self.elements is not None else None
+        if table is None or not (window := table.window or ""):
+            return
+        title = proof.UNSAVED.sub("", window)
+        if title != window:
+            self._marked.add(title)
+        if title not in self._notes and (text := self._note_text(table)) is not None:
+            ours = any(t.strip() and t.strip() in text for t in self._typed_in_task)
+            self._notes[title] = None if ours or title != window else text
 
     def came_after(self) -> list[str]:
         """What the screen says since the last press, for the user to judge

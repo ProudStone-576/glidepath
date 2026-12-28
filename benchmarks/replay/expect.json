@@ -247,9 +247,9 @@
   ],
   "oracle-other-amount": [
    {
-    "status": "unverified",
-    "verdict": "unverified",
-    "receipt": "unconfirmed",
+    "status": "done",
+    "verdict": "verified",
+    "receipt": "verified",
     "diverged": null,
     "cannot_replay": null,
     "no_longer_asked": [],
@@ -271,9 +271,9 @@
   ],
   "oracle-pickup-form": [
    {
-    "status": "unverified",
-    "verdict": "unverified",
-    "receipt": "unconfirmed",
+    "status": "done",
+    "verdict": "verified",
+    "receipt": "verified",
     "diverged": null,
     "cannot_replay": null,
     "no_longer_asked": [],
@@ -398,9 +398,9 @@
   ],
   "stopped-then-go-on": [
    {
-    "status": "unverified",
-    "verdict": "unverified",
-    "receipt": "unconfirmed",
+    "status": "done",
+    "verdict": "verified",
+    "receipt": "verified",
     "diverged": null,
     "cannot_replay": null,
     "no_longer_asked": [],

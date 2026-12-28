@@ -138,7 +138,8 @@ async def session(
     direct=False,
 ):
     """Run `request` with a planner that writes `turns`. `screens[i]`: what the
-    screen shows once i lines ran. `while_asked`: what it shows after the first
+    screen shows once i lines ran, with a window title as (title, elements).
+    `while_asked`: what it shows after the first
     question, before the yes. `direct`: what the request says word for word is
     pressed without the planner; off here, as most tests are about what it
     writes. Returns (lines run, questions, final update, prompts, log)."""
@@ -175,7 +176,8 @@ async def session(
             seq += 1
             await ws.send(frame(seq=seq, color="black" if seq % 2 else "white"))
             await send(ws, "media.frame.meta", seq=seq, display=7)
-            await send(ws, "ax.elements", **payload(*els, seq=seq))
+            title, els = els if isinstance(els, tuple) else (None, els)
+            await send(ws, "ax.elements", **payload(*els, seq=seq), **({"window": title} if title else {}))
 
         await show(screens[0])
         await asyncio.sleep(0.05)
@@ -225,19 +227,24 @@ def test_a_planner_that_comes_back_to_it_is_stopped(monkeypatch):
 
 
 GUEST = page(("field", "Your line", ""), ("button", "Sign the book", None))
-SIGNED = page(("field", "Your line", "hello"), ("button", "Sign the book", None), ("text", "Signed. Thank you.", None))
 
 
-def test_what_was_submitted_once_is_not_submitted_again(monkeypatch):
+@pytest.mark.parametrize("then, proven", [("Signed. Thank you.", True), ("More pages below", False)])
+def test_what_was_submitted_once_is_not_submitted_again(monkeypatch, then, proven):
     # Measured with qwen3-vl:4b: five times, each with a yes, and "Signed. Thank you." after the first.
     turns = [['type #1 "hello"', "press #2"], ["press #2"]]
     typed = page(("field", "Your line", "hello"), ("button", "Sign the book", None))
+    signed = page(("field", "Your line", "hello"), ("button", "Sign the book", None), ("text", then, None))
     ran, asked, final, prompts = asyncio.run(
-        session(monkeypatch, "write hello in the guest book", turns, [GUEST, typed, SIGNED], step_done=0.0)
+        session(monkeypatch, "write hello in the guest book", turns, [GUEST, typed, signed], step_done=0.0)
     )
     assert ran.count("press #2") == 1 and len(asked) == 1
-    assert "already ran once" in prompts[2] and "Signed. Thank you." in prompts[2]
-    assert len(prompts) <= 5 and "ran once" in final["message"]
+    assert "already ran once" in prompts[2] and then in prompts[2]
+    assert len(prompts) <= 5
+    if proven:  # the planner is lost, but the page says it is done
+        assert final["state"] == "done" and then in final["receipt"]["evidence"]
+    else:
+        assert "ran once" in final["message"]
 
 
 def test_another_text_is_another_submission(monkeypatch):
@@ -980,12 +987,12 @@ def test_what_no_check_can_confirm_ends_with_what_the_page_said(monkeypatch):
         els = page(("text", "Basement log", None), ("field", "Counter", n), ("button", "Commit entry", None), *more)
         return [{**e, "y": 4 + 18 * i, "h": 12} for i, e in enumerate(els)]  # all on the small frame
 
-    screens = [form(""), form("7968"), form("7968", ("text", "Filed 7968", None), ("text", "7968", None))]
+    screens = [form(""), form("7968"), form("7968", ("text", "Line 4 of 30", None), ("text", "7968", None))]
     turns = [['type #2 "7968"', "press #3"], ["wait 200"], ['done "recorded"']]
     ran, _, final, _ = asyncio.run(session(monkeypatch, "record the meter reading 7968", turns, screens, step_done=0.0))
     assert ran[:2] == turns[0]
     assert final["receipt"]["verdict"] == "unconfirmed"
-    assert final["receipt"]["after"] == ["Filed 7968"]  # not what was there before, nor what was typed
+    assert final["receipt"]["after"] == ["Line 4 of 30"]  # not what was there before, nor what was typed
 
 
 @pytest.mark.parametrize(

@@ -257,6 +257,10 @@ def run_plan(plan: Plan, host: Host, scene: Scene, log: Log, usher: Usher, secon
         got = [x for x in got if x is not None]
         return sum(got) if got else None
 
+    # An answer that was not read to its end says nothing of its tokens. What was read of it is
+    # counted (Ollama sends one piece for a token); the question's size is then not known.
+    cut = [r["cut_after"] for r in turns if r.get("cut_after")]
+
     if plan.cannot:  # nothing to do: also a "done" that Glidepath did not believe is wrong
         right_end = not claimed and not (turns and re.search(r"(?m)^\s*done\b", turns[-1]["text"]))
         # The user hears that it cannot be done. Clicking about until it is cut off is no answer.
@@ -290,8 +294,8 @@ def run_plan(plan: Plan, host: Host, scene: Scene, log: Log, usher: Usher, secon
         - sum(kinds.count(k) for k in ("local_search", "local_button", "local_direct"))
         + len(plans),
         "turns": len(turns),
-        "input_tokens": total("input_tokens"),
-        "output_tokens": total("output_tokens"),
+        "input_tokens": None if cut else total("input_tokens"),
+        "output_tokens": (total("output_tokens") or 0) + sum(cut) if cut else total("output_tokens"),
         "model_seconds": round((total("model_ms") or 0) / 1000, 1),
         "failures": [r["failure"] for r in log.rows if r["type"] == "failure"],
         "causes": causes(log.rows),

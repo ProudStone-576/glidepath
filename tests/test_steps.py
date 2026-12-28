@@ -204,6 +204,26 @@ def test_the_schema_goes_to_a_model_that_takes_one(monkeypatch):
     assert asyncio.run(run()) == ['done "That is done."\n'] and seen["required"] == ["left", "steps"]
 
 
+def test_an_answer_that_is_cut_short_still_says_what_it_took():
+    # Measured with qwen3-vl:4b: the time and the tokens of nearly every answer were missing in the evaluation.
+    from glidepath.providers.base import StreamTiming
+
+    class Long(FakeProvider):
+        async def stream(self, messages, **kw):
+            self.timing = StreamTiming()
+            for piece in ('{"left": "", "steps": [', '{"do": "done"}', ', {"do": "done"}', "]}"):
+                self.timing.mark_token()
+                yield piece
+
+    async def run(model):
+        out = steps.stream(model, steps.messages("x", T), T, 1024, 768, log=lambda **f: None, tell=lambda *_: None)
+        return [line async for line in out]
+
+    model = Long()
+    assert asyncio.run(run(model)) == ['done "That is done."\n']
+    assert model.timing.cut and model.timing.pieces == 2 and model.timing.done_at is not None
+
+
 # ---------------------------------------------------------------- when the model gets nowhere
 
 
@@ -351,6 +371,19 @@ def test_a_name_that_is_nowhere_is_pointed_out_once_before_it_is_sent(monkeypatc
     # Not the name alone: qwen3-vl:4b wrote only that where the whole message belonged.
     assert '("arrange a pickup for Mara on Wednesday")' in prompts[1]
     assert ran[:4] == ['type #1 "Oskar"', "press #2", 'type #1 "Mara"', "press #3"]
+
+
+def test_the_fields_that_are_still_untouched_are_named(monkeypatch):
+    # Measured with qwen3-vl:4b: told of "20" and "07", it pressed another button; the second time stayed at 00:00.
+    bell = [("combobox", "Silent from", "00:00"), ("combobox", "Rings again at", "00:00"), ("button", "Save", None)]
+    half = [("combobox", "Silent from", "20:00"), *bell[1:]]
+    first = answer(dict(do="write", n=1, text="20:00"), dict(do="press", n=3))
+    task = "make the bell quiet from 20:00 until 07:00 and save it"
+    _, _, _, prompts = asyncio.run(
+        session(monkeypatch, task, [first, ENOUGH], [page(*bell), page(*half)], way="steps", step_done=0.0)
+    )
+    assert 'the user also said "07:00", which is in no field' in prompts[1]
+    assert 'Not touched yet: #2 combobox "Rings again at".' in prompts[1]
 
 
 def test_a_planner_that_insists_may_send_it(monkeypatch):

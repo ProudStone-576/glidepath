@@ -2088,6 +2088,7 @@ class Brain:
             model_ms=round(took) if took else None,
             input_tokens=getattr(pt, "input_tokens", None),
             output_tokens=getattr(pt, "output_tokens", None),
+            cut_after=pt.pieces if getattr(pt, "cut", False) else None,
             repeated_chunks=guard.repeats,
             reordered_chunks=guard.reordered,
             restarts=guard.restarts,
