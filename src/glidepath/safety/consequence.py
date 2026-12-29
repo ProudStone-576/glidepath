@@ -231,8 +231,6 @@ def content_added(cmd: Command, held: Iterable[str] = ()) -> str | None:
     return None
 
 
-# What the Windows client says of a program's own menu item that opens a menu
-# (clients/windows/src/uia.rs). It never says so of an item in a web page.
 def _editor(app: str | None) -> bool:
     return bool(app) and app.casefold() in NOTE_EDITORS
 
@@ -247,6 +245,8 @@ def stays_here(cmd: Command, el: object, app: str | None) -> bool:
     return role in ("field", "document") and float(el.get("h") or 0) >= NOTE_H
 
 
+# What the Windows client says of a program's own menu item that opens a menu
+# (clients/windows/src/uia.rs). It never says so of an item in a web page.
 MENU_OPEN = "its menu is open"
 MENU_STATES = frozenset({"opens a menu", MENU_OPEN})
 

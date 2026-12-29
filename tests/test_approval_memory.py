@@ -575,6 +575,66 @@ def test_a_line_cut_off_as_another_window_came_up_is_finished_and_not_written_tw
     assert asyncio.run(go()) == whole + rest
 
 
+CUT = ["click 40 20", "press ctrl+x"]
+
+
+@pytest.mark.parametrize(
+    "cut, into, asks",
+    [
+        (CUT, "explorer", False),
+        (["click 40 20", "press left", "press ctrl+x"], "explorer", True),  # who knows what was chosen then
+        ([*CUT, "press ctrl+c"], "explorer", True),  # and what is on the clipboard now
+        (CUT, "msedge", True),  # a page takes the file, and its button sends it
+    ],
+)
+def test_a_file_that_was_moved_is_no_text_that_a_button_could_send(monkeypatch, cut, into, asks):
+    """Measured on Windows (benchmarks/eval): one file was moved, and every button of every program asked for the
+    rest of the session."""
+    as_brain_host(monkeypatch, "windows")
+    planner(monkeypatch, [[*cut, "press ctrl+v"], ["press #1"], ['say "ok"']], [])
+
+    async def go():
+        sent, asked, seq = [], [], 20
+        how = dict(platform="windows", drive_consent=True, capabilities=["ax.elements"])
+        async with client("drive", **how) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+
+            async def show(front, app, el):
+                nonlocal seq
+                seq += 1
+                await send(ws, "client.state", held=[], pointer={"x": 0, "y": 0}, front=front, frontmost_app=app)
+                await ws.send(frame(seq=seq, color="black" if seq % 2 else "white"))
+                await send(ws, "media.frame.meta", seq=seq, display=7)
+                await send(ws, "ax.elements", **payload(dict(n=1, x=4, y=10, w=90, h=20, **el), seq=seq), window=app)
+
+            files, page = dict(role="row", title="amber"), dict(role="button", title="Continue")
+            await show("w1", "explorer", files)
+            await asyncio.sleep(0.2)
+            await send(
+                ws, "input.text.append", text="move the file amber into Cedar, then press Continue in the browser"
+            )
+            async with asyncio.timeout(15):
+                while "press #1" not in sent:
+                    event = json.loads(await ws.recv())
+                    kind, data = event["type"], event["data"]
+                    if kind == "confirm.request":
+                        asked.append(data["summary"])
+                        await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=True)
+                    if kind == "computer.commands":
+                        for c in data["cmds"]:
+                            sent.append(c["line"])
+                            await ack(ws, c)
+                            if sent == cut:
+                                await show("w1", into, files)
+                            if c["line"] == "press ctrl+v":
+                                await show("w2", "msedge", page)
+        return sent, asked
+
+    sent, asked = asyncio.run(go())
+    assert sent == [*cut, "press ctrl+v", "press #1"]
+    assert any("[pasted from the clipboard]" in q for q in asked) is asks, asked
+
+
 def test_typing_goes_on_when_its_own_window_is_back(monkeypatch):
     sent, _ = switched(monkeypatch, [[LINE], [LINE], ['say "added"']], back_after=2)
     assert sent[:2] == [LINE, LINE]

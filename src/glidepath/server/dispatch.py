@@ -197,6 +197,7 @@ class WireGate(SafetyGate):
         self.about = ""  # what the line is part of, said for the user (brain/filework.py)
         self.exact = False  # it names a file or a new folder as the user said, word for word
         self.chosen: dict | None = None  # the row, a file for one, that was chosen just before
+        self.carries_files = False  # what this task cut or copied last was the row of a file
         self.weighty: tuple | None = None  # the last consequential line let through, and its control
         self.context = ""  # the latest assessment's context: the task, for the focus re-check
         cfg = session.cfg
@@ -240,6 +241,24 @@ class WireGate(SafetyGate):
             return False
         boxes = all(isinstance(t, dict) and t.get("role") == "field" and not element_dialog(t) for t in targets)
         return boxes and (self.app() or "").casefold() in FILE_LISTS
+
+    def pastes_files(self, cmd) -> bool:
+        """Measured on Windows (benchmarks/eval): one file was moved, and every
+        button of every program asked for the rest of the session, as it may
+        submit what was pasted."""
+        return (
+            self.carries_files
+            and cmd.verb == "press"
+            and set(cmd.args["keys"]) == {"control", "v"}
+            and not self.held_keys()
+            and (self.app() or "").casefold() in FILE_LISTS
+        )
+
+    def track_content(self, cmd, v):
+        super().track_content(cmd, v)
+        if cmd.verb == "press" and set(cmd.args["keys"]) in ({"control", "x"}, {"control", "c"}):
+            in_list = (self.app() or "").casefold() in FILE_LISTS and not self.held_keys()
+            self.carries_files = in_list and (self.chosen or {}).get("role") == "row"
 
     def placed(self, targets):
         # The client's word on the focus is a role and a name, no size.

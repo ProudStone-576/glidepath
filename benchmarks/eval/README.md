@@ -306,6 +306,10 @@ And the runs after that, fixed as well:
   took the window in front after the first character for the right one. Now what follows a press into a
   text field is held to that field's window, before the first character and before each one after it. In
   the run where it happened (seed 2, "did what nobody asked") the line was typed there and not saved.
+- **One moved file made everything ask.** Ctrl+V in File Explorer was kept as pasted text that a button
+  might send, so each button of each program asked until the session was over ("Continue", "Rename",
+  "Apply changes" in seed 3). A file that was cut from its row and pasted in Explorer no longer counts;
+  one pasted into a page does.
 - Of a line that was cut off so, only the rest is typed. And a menu left open took the keys: refused, the
   model tried the same until its answers ran out. The menu is closed first.
 - `open "the page of the branch that has the most kettles left"`: which one is meant, and no name.

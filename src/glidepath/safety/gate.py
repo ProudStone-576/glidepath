@@ -1137,6 +1137,10 @@ class SafetyGate:
         """The Return that gives a file the name the user said, sent by code and not by a model."""
         return False
 
+    def pastes_files(self, cmd: Command) -> bool:
+        """A file goes into a folder by this line: no text that a later button could submit."""
+        return False
+
     def track_content(self, cmd: Command, v: Verdict) -> None:
         """Pending content after a line that runs (command order)."""
         window = self.window()
@@ -1150,7 +1154,7 @@ class SafetyGate:
             if v.commit:
                 self.pending.agreed(window)
         added = content_added(cmd, self.held_keys())
-        if added:
+        if added and not self.pastes_files(cmd):
             el = command_element(cmd) or (v.targets[0] if v.targets else None)
             self.pending.add(window, added, str(el.get("role") or "") if isinstance(el, dict) else "", self.app())
 
