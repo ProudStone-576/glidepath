@@ -1156,6 +1156,7 @@ class SessionBrain(Brain):
         self.last_check: tuple[str, str] | None = None  # the last outcome check on a done: (verdict, detail)
         self._turn_no = 0
         self._turn_t: float | None = None  # when this turn began, until its first acting line
+        self._half_typed: tuple = ("", None)  # a text that was cut off as another window came up, and its own window
         self._front_kept: str | None = None  # the window the line before this one acted in and left in front
         self._front_entered: str | None = None  # the window the line before this one pressed Return in
         self._turn_cap = self.cfg.max_turns
@@ -1987,6 +1988,10 @@ class SessionBrain(Brain):
         window, now = getattr(self.executor, "opened_front", {}).get(name), self.executor.s.state.get("front")
         return bool(window and now and now != window)
 
+    def _cut_off(self) -> str:
+        text, window = self._half_typed
+        return text if window and window == self.executor.s.state.get("front") else ""
+
     def _stays_in(self, cmd) -> bool:
         """No other window comes up by this line, so the next one is meant for
         the same. Measured on Windows (benchmarks/eval): the planner pressed
@@ -2180,7 +2185,7 @@ class SessionBrain(Brain):
             self._lost_front = self._lost_front or worked_in or ""
             began = len(self.confirmed) > 1 and re.match(r"press (?:enter|return) \(ok\)", self.confirmed[-2])
             if cmd.verb == "type" and ("while typing" in error or began):
-                self._half_typed = cmd.args["text"]
+                self._half_typed = cmd.args["text"], worked_in
         elif not error and timing.extra.get("verdict") != "deny" and picks_window(cmd):
             self._lost_front = None
         if error:
@@ -2234,8 +2239,8 @@ class SessionBrain(Brain):
                 self.feedback.append(note)
             if cmd.verb in ("type", "el_type"):
                 self._typed_in_task.append(cmd.args["text"])
-                if self._half_typed.endswith(cmd.args["text"]):
-                    self._half_typed = ""
+                if self._half_typed[0].endswith(cmd.args["text"]):
+                    self._half_typed = "", None
             if self.recording is not None and timing.extra.get("verdict") in ("allow", "confirm"):
                 hit = None
                 if cmd.verb in COORD_VERBS:

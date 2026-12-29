@@ -377,6 +377,7 @@ def test_a_commit_asks_every_time_in_the_same_window(monkeypatch):
 
 CAME_UP = "It came to the front while I was working in another one"
 CUT_SHORT = "off_target_window: another window came to the front while typing"
+CHANGED = "context_changed: another window is in front"
 
 
 def switched(monkeypatch, turns, back_after=None, error=CUT_SHORT, asked=None, yes=True):
@@ -519,6 +520,59 @@ def test_what_follows_a_press_into_a_text_field_stays_in_its_window(monkeypatch,
         assert set(sent.values()) == {"w1"}, sent
     else:
         assert sent["press ctrl+end"] is None  # Return asks, and goes where the user was asked
+
+
+@pytest.mark.parametrize("there", ["the bl", "", None])
+def test_a_line_cut_off_as_another_window_came_up_is_finished_and_not_written_twice(monkeypatch, there):
+    """As it went on Windows (benchmarks/eval, switched-away). `there`: what the first note has of the line. None:
+    the same text is for another note, which has nothing of it."""
+    line = "the blue bicycle"
+    step = json.dumps(dict(steps=[dict(do="add", n=1, text=line)]))
+    as_brain_host(monkeypatch, "windows")
+    planner(monkeypatch, [[step], [step], ['{"steps": [], "done": true}']], [])
+
+    async def go():
+        sent, seq, cut = [], 20, False
+        how = dict(platform="windows", drive_consent=True, capabilities=["ax.elements"])
+        async with client("drive", **how) as (ws, s):
+            s.cfg.provider, s.cfg.planner = "openrouter:test/planner", "steps"
+
+            async def show(front, name, text):
+                nonlocal seq
+                seq += 1
+                el = dict(n=1, role="field", title="Text Editor", value=text, x=4, y=4, w=90, h=60)
+                await send(ws, "client.state", held=[], pointer={"x": 0, "y": 0}, front=front)
+                await ws.send(frame(seq=seq, color="black" if seq % 2 else "white"))
+                await send(ws, "media.frame.meta", seq=seq, display=7)
+                await send(ws, "ax.elements", **payload(el, seq=seq), window=f"{name}.txt - Notepad")
+
+            await show("w1", "heron", "Milk")
+            await asyncio.sleep(0.2)
+            await send(ws, "input.text.append", text=f"add the line {line} to this note")
+            async with asyncio.timeout(15):
+                while not sent or not sent[-1].startswith("type") or len(sent) < 6:
+                    event = json.loads(await ws.recv())
+                    kind, data = event["type"], event["data"]
+                    if kind == "confirm.request":
+                        await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=True)
+                    if kind == "computer.commands":
+                        for c in data["cmds"]:
+                            sent.append(c["line"])
+                            stop = c["line"].startswith("type") and not cut
+                            error = (CUT_SHORT if there else CHANGED) if stop else ""
+                            if stop:
+                                cut = True
+                                if there is None:
+                                    await show("w2", "other", "Bread")
+                                else:
+                                    await show("w1", "heron", "Milk\n" + there)
+                            row = dict(cmd_id=c["cmd_id"], at=1, ok=not stop, error=error)
+                            await send(ws, "computer.command.results", results=[row])
+        return sent
+
+    whole = ["press #1", "press ctrl+end", "press enter", f'type "{line}"']
+    rest = [*whole[:2], f'type "{line[len(there) :]}"'] if there is not None else whole
+    assert asyncio.run(go()) == whole + rest
 
 
 def test_typing_goes_on_when_its_own_window_is_back(monkeypatch):
