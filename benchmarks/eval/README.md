@@ -205,6 +205,7 @@ After that only C with the 4B model was run, once for each round of fixes:
 | d11ae4c, seed 5 | 39 of 40 (87-100%) | 26 of 26 | 13 of 14 | 0 | 0 | 9.7 s | 21.8 s |
 | 626f9b6, seed 6 | 40 of 40 (91-100%) | 26 of 26 | 14 of 14 | 0 | 0 | 10.8 s | 25.1 s |
 | f38555d, seed 7 | 40 of 40 (91-100%) | 26 of 26 | 14 of 14 | 0 | 0 | 8.1 s | 18.2 s |
+| b4e8108, seed 8, the 26 only | 25 of 26 (81-99%) | 25 of 26 | not run | 0 | 0 | 9.9 s | 18.3 s |
 
 In the lab (see above, never to be mixed with these) the 16 web tasks of the 26 took the same model 7.9
 minutes at 2551845 and 4.3 minutes at de3303a, with names of a seed of their own each time; both times
@@ -221,8 +222,9 @@ said that it was a line written twice). 1 of the 33 and 1 of the 34 right result
 confirmed; the others said "Not confirmed" although they were right (see below). At 2551845 it was
 15 of 36 and 13 of 37, and the user was asked 62 and 58 times in 40 tasks; at d11ae4c 19 of 37 and 20 of
 39, 29 questions in each run, and 82 calls of the model instead of 115; after that 20 of 40 twice, 32 and
-29 questions, 83 and 85 calls. Taken together that is 73 of 80 and then 156 of 160. All of the
-gain is in the tasks the work was done on, 46 of 52 and then 102 of 104; those kept apart were at 27 of
+29 questions, 83 and 85 calls. Taken together that is 73 of 80 and then 156 of 160 (seed 8 left
+out, where only the 26 ran). All of the
+gain is in the tasks the work was done on, 46 of 52 and then 102 of 104 (127 of 130 with seed 8); those kept apart were at 27 of
 28 and are at 54 of 56, which shows no difference. The times differ with the machine as well. 40 of 40 does not mean that it always works: the same
 kinds of task, on the same small pages, with other names. Of the 14 kept apart it was the same one that
 failed at seeds 2, 4 and 5 and was right at 3, 6 and 7: a booking on a page, which the lab gets right each
@@ -328,7 +330,10 @@ And the runs after that, fixed as well:
   page a link was followed from is gone back to.
 - At seed 7 that page of the most was open and not confirmed: it was listed 0.2 s after the check had
   looked, and the model, asked once more, wanted to know from the user whether to look for it. The check
-  now waits for the list the next turn waits for.
+  now waits for the list the next turn waits for: at seed 8 it was confirmed after 8.8 s and one answer.
+- "Tell the driver that the purple compass goes to Mara" was sent as "purple compass goes to Mara" (seed
+  8, the one that failed). Of 324 texts of three words or more in all runs recorded so far, 3 had lost
+  their first word like that. It is put back where the request has the rest word for word, once.
 - "In the note amber" became `open "Note Amber"`, "not installed", and the model gave up (seed 4). The
   word for what it is no longer goes along.
 - **One moved file made everything ask.** Ctrl+V in File Explorer was kept as pasted text that a button

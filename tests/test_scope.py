@@ -190,7 +190,8 @@ async def session(
             await ws.send(frame(seq=seq, color="black" if seq % 2 else "white", **times))
             await send(ws, "media.frame.meta", seq=seq, display=7, **(dict(captured=float(seq)) if late else {}))
             title, els = els if isinstance(els, tuple) else (None, els)
-            await asyncio.sleep(late if ran else 0)
+            if late and ran:  # not even sleep(0) otherwise: the brain would run on between a picture and its controls
+                await asyncio.sleep(late)
             await send(ws, "ax.elements", **payload(*els, seq=seq), **({"window": title} if title else {}))
 
         if state:

@@ -337,6 +337,33 @@ def test_a_change_of_mind_is_shown_as_one():
     assert asked.startswith("The user's request: reserve 3 teapots\nMeanwhile the user changed it: make that 9\n")
 
 
+TELL = "arrange a pickup and tell the driver that the green ladder belongs to Oskar"
+
+
+@pytest.mark.parametrize(
+    "task, text, written",
+    [
+        (TELL, "green ladder belongs to Oskar", "the green ladder belongs to Oskar"),
+        (TELL, "Green ladder belongs to Oskar.", "The green ladder belongs to Oskar."),
+        (TELL, "the green ladder belongs to Oskar", "the green ladder belongs to Oskar"),
+        (TELL, "green ladder belongs to Emeka", "green ladder belongs to Emeka"),  # not what was said
+        ("write: my bus leaves at nine", "bus leaves at nine", "my bus leaves at nine"),
+        ("sag ihm, dass die Leiter im Keller steht", "Leiter im Keller steht", "die Leiter im Keller steht"),
+        # A name or a thing to look for, and no dictated sentence.
+        ("search the green ladder with wheels", "green ladder with wheels", "green ladder with wheels"),
+        ("write that the ladder", "ladder", "ladder"),
+        # Which of the two was meant?
+        (f"{TELL}, and write a green ladder belongs to Oskar", *["green ladder belongs to Oskar"] * 2),
+    ],
+)
+def test_a_dictated_sentence_keeps_the_word_it_began_with(task, text, written):
+    """Measured with qwen3-vl:4b: "tell the driver that the purple compass goes to Mara" was sent as "purple compass
+    goes to Mara"."""
+    page_ = table(dict(role="textfield", title="Anything to know", value="", x=40, y=100, w=200, h=30))
+    out, _ = steps.lines({"steps": [dict(do="write", n=1, text=text)]}, page_, 1024, 768, task=task)
+    assert out == [f"type #1 {json.dumps(written, ensure_ascii=False)}"]
+
+
 def test_the_screens_own_colon_is_not_written():
     todo = [dict(do="write", n=HOLDER, text=": 3"), dict(do="pick", n=LANGUAGE, text=": Finnish")]
     out, _ = steps.lines({"steps": todo}, T, 1024, 768, task="reserve 3")

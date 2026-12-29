@@ -635,6 +635,27 @@ PAGE_END = (
 LOOKED = "Nothing was done yet. The user wants it done, not explained, so the page was scrolled down first."
 
 
+DICTATES = frozenset("that say says saying write writes note type dass schreib schreibe sag sage notiere".split())
+ARTICLES = "the|a|an|my|our|der|die|das|ein|eine|mein|meine"
+
+
+def _with_its_first_word(text: str, task: str) -> str:
+    """What the user dictated, whole. Measured with qwen3-vl:4b and :2b: of 324 texts it wrote, 3 had lost the word
+    they began with, as "purple compass goes to Mara" of "tell the driver that the purple compass goes to Mara".
+    Only where the request has it word for word, once, and dictation begins with that word."""
+    words = text.split()
+    if len(words) < 3 or "\n" in text.strip():
+        return text
+    said = r"\s+".join(map(re.escape, [*words[:-1], words[-1].rstrip(".!") or words[-1]]))
+    found = re.findall(rf"(\w+)\s*[:,]?\s+({ARTICLES})\s+({said})(?!\w)", task, re.I)
+    if len(found) != 1 or found[0][0].casefold() not in DICTATES or len(re.findall(rf"(?i)\b{said}(?!\w)", task)) > 1:
+        return text
+    first, begins = found[0][1], text.lstrip()
+    if begins[0].isupper() and found[0][2][0].islower():  # it began its own sentence there
+        return f"{first.capitalize()} {begins[0].lower()}{begins[1:]}"
+    return f"{first} {begins}"
+
+
 def _rest(has: str, text: str) -> str:
     """What is missing of a text whose beginning may be the end of what is there."""
     return text[next((k for k in range(len(text) - 1, 0, -1) if has.endswith(text[:k])), 0) :]
@@ -762,6 +783,8 @@ def lines(
             continue
         if do in ("write", "add", "pick") and text.lstrip().startswith(":") and ":" not in task:
             text = text.lstrip(" :")  # copied from "How many: empty"
+        if do in ("write", "add"):
+            text = _with_its_first_word(text, task)
         if do in ("write", "add", "type") and known is not None and doubted is not None:
             number = invented(text, known)
             if number and number not in doubted:
