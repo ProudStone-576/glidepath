@@ -108,14 +108,20 @@ def web_page(name, *els):
 
 
 @pytest.mark.parametrize(
-    "went, app, ran_",
+    "platform, went, app, ran_",
     [
-        ("link", "msedge", ["press #1", "press cmd+[", "press #2"]),
-        ("button", "msedge", ["press #1", 'open "Stock list"', "press #2"]),  # a button may have done anything
-        ("link", "excel", ["press #1", 'open "Stock list"', "press #2"]),
+        ("windows", "link", "msedge", ["press #1", "press alt+left", "press #2"]),
+        ("macos", "link", "msedge", ["press #1", "press cmd+[", "press #2"]),
+        (
+            "windows",
+            "button",
+            "msedge",
+            ["press #1", 'open "Stock list"', "press #2"],
+        ),  # a button may have done anything
+        ("windows", "link", "excel", ["press #1", 'open "Stock list"', "press #2"]),
     ],
 )
-def test_opening_the_page_it_came_from_is_going_back(monkeypatch, went, app, ran_):
+def test_opening_the_page_it_came_from_is_going_back(monkeypatch, platform, went, app, ran_):
     """Measured with qwen3-vl:4b: it followed the wrong link, wanted the list again, was told that "Stock list" is not
     installed, and asked the user what to do."""
     a, b = (dict(role=went, title=t, x=4, y=y) for t, y in (("Harbour", 20), ("Market", 40)))
@@ -141,6 +147,8 @@ def test_opening_the_page_it_came_from_is_going_back(monkeypatch, went, app, ran
             way="steps",
             state=dict(front="w1", frontmost_app=app, ax_focus=dict(role="document", title="")),
             step_done=0.0,
+            platform=platform,
+            late=0.01,
         )
     )
     assert ran[:3] == ran_
@@ -179,6 +187,21 @@ def test_the_one_with_the_most_is_open(monkeypatch, request_, press, more, title
     state = dict(front="w1", frontmost_app="msedge", ax_focus=dict(role="document", title=""))
     _, _, final, _ = asyncio.run(session(monkeypatch, request_, turns, screens, state=state, step_done=0.0))
     assert final["receipt"]["verdict"] == verdict, final["receipt"]
+
+
+def test_what_a_press_brought_is_waited_for(monkeypatch):
+    """Measured on Windows with qwen3-vl:4b: the page was listed 0.2 s after the check had looked, and the model, asked
+    once more, wanted to know from the user whether to look for it."""
+    els = [dict(role="text", title=t, x=x, y=4) for t, x in (("Shelf", 4), ("Boxes left", 64))]
+    els += [dict(role="link", title=t, x=4, y=y) for t, y in (("North", 18), ("East", 32))]
+    els += [dict(role="text", title=t, x=64, y=y) for t, y in (("42", 18), ("50", 32))]
+    screens = [web_page("Depot", *els), web_page("East shelf", dict(role="text", title="Open from 8 to 6.", x=4, y=20))]
+    turns = [["press #4"], ['say "Do you want to check the stock list?"']]
+    state = dict(front="w1", frontmost_app="msedge", ax_focus=dict(role="document", title=""))
+    ran, _, final, _ = asyncio.run(
+        session(monkeypatch, MOST, turns, screens, state=state, step_done=0.0, late=0.2, platform="windows")
+    )
+    assert (ran, final["receipt"]["verdict"]) == (["press #4"], "verified"), final
 
 
 LINE = "the silver ladder goes to Noor"

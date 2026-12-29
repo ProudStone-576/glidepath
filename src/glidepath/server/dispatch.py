@@ -2630,7 +2630,7 @@ class SessionBrain(Brain):
     async def _verify_done(self, summary):
         if self._files is not None and self._files.finished and not self._app_check():
             return self._confirmed("; ".join(self._files.seen))
-        if (seen := self._shown_done() or self._said_done() or self._proven()) and not self._app_check():
+        if seen := self._proof():
             return self._confirmed(seen)
         await self._await_plan()
         o = self.outcomes
@@ -2896,10 +2896,23 @@ class SessionBrain(Brain):
         scope = self.gate.scope
         return scope is not None and scope.to_do and not self._did_something and not self.cfg.dry_run
 
+    def _proof(self) -> str:
+        """What the screen itself says of the result, read by code: "" when it does not."""
+        seen = self._shown_done() or self._said_done() or self._proven()
+        return "" if not seen or self._app_check() else seen
+
     async def _early_done(self):
         if self._nothing_done():
             return 0.0
-        if (seen := self._shown_done() or self._said_done() or self._proven()) and not self._app_check():
+        if not (seen := self._proof()) and self._pressed_as and self.elements is not None:
+            # What came of a press is listed a moment later, and the next turn waits for that list too.
+            # Measured on Windows: the right page was open 0.2 s after this had looked, and the model,
+            # asked once more, wanted to know from the user whether to look for it.
+            await self._page_listed()
+            if (frame := self.ring.newest()) is not None:
+                await self.elements.wait_for(frame.seq, frame.width, frame.height)
+            seen = self._proof()
+        if seen:
             return self._confirmed(seen, early=True)
         if self._plan_first and self._outcome_task is not None:
             # The next turn's call waits behind this one anyway, and may turn out not to be needed.

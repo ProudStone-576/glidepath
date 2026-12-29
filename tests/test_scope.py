@@ -3,6 +3,7 @@
 import asyncio
 import json
 
+import brain_host
 import pytest
 from test_elements import client, payload
 from test_server import send
@@ -139,6 +140,8 @@ async def session(
     state=None,
     stop_after=0,
     then="",
+    late=0.0,
+    platform="",
 ):
     """Run `request` with a planner that writes `turns`. `screens[i]`: what the
     screen shows once i lines ran, with a window title as (title, elements).
@@ -147,10 +150,14 @@ async def session(
     pressed without the planner; off here, as most tests are about what it
     writes. `state`: what the client says of the window in front, all the time.
     `stop_after`: the user stops it once so many lines ran. `then`: what they say when it is over.
+    `late`: how long after the picture that came of a line its controls are listed.
+    `platform`: what the client runs on, if not the same as this.
     Returns (lines run, questions, final update, prompts, log)."""
     from test_server import frame
 
     prompts, ran, asked, seq, over = [], [], [], 17, None
+    if platform:
+        brain_host.as_brain_host(monkeypatch, platform)
 
     class Planner(FakeProvider):
         async def stream(self, messages, *a, **kw):
@@ -171,7 +178,7 @@ async def session(
     monkeypatch.setattr("glidepath.server.session.get_provider", planner)
     monkeypatch.setenv("GLIDEPATH_FAKE_ANSWERS", json.dumps({"risk": 0.1, "step_done": step_done}))
 
-    async with client(decider="fake") as (ws, s):
+    async with client(decider="fake", **({"platform": platform} if platform else {})) as (ws, s):
         s.cfg.planner, s.cfg.direct_steps = way, direct
         if models:
             s.cfg.provider, s.cfg.stronger_provider = [*models, ""][:2]
@@ -179,9 +186,11 @@ async def session(
         async def show(els):
             nonlocal seq
             seq += 1
-            await ws.send(frame(seq=seq, color="black" if seq % 2 else "white"))
-            await send(ws, "media.frame.meta", seq=seq, display=7)
+            times = dict(ts=float(seq)) if late else {}
+            await ws.send(frame(seq=seq, color="black" if seq % 2 else "white", **times))
+            await send(ws, "media.frame.meta", seq=seq, display=7, **(dict(captured=float(seq)) if late else {}))
             title, els = els if isinstance(els, tuple) else (None, els)
+            await asyncio.sleep(late if ran else 0)
             await send(ws, "ax.elements", **payload(*els, seq=seq), **({"window": title} if title else {}))
 
         if state:
