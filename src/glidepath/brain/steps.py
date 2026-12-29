@@ -283,6 +283,64 @@ def worked_out(number: str, known: Iterable[str]) -> bool:
     return any(want == total for run in sums for total in islice(run, 1, None))
 
 
+# "The branch that has the most ladders left", "the cheapest plan". Not "at least two", nor "the second largest".
+RANKS = re.compile(
+    r"(?i)(?<!\bat )(?<!\bnot )(?<!second )(?<!third )(?<!next )(?<!zweit)(?<!dritt)\b(?:"
+    r"(?P<price>(?P<dear>most expensive|dearest|teuerste[nrs]?)|least expensive|cheapest|(?:billig|günstig)ste[nrs]?)|"
+    r"(?P<up>most|highest|largest|biggest|greatest|meisten|größte[nrs]?|höchste[nrs]?)|"
+    r"fewest|least|lowest|smallest|wenigsten|(?:niedrig|klein)ste[nrs]?)\b(?!\s+of\b)(?P<of>(?:\s+[^\W\d_][\w-]*){0,3})"
+)
+PRICE = re.compile(r"(?i)price|cost|amount|preis|kosten|betrag|[€$£]|\b(?:eur|euros?|usd|dollars?|gbp|pounds?)\b")
+QUANTITY = re.compile(  # "54", "1,250 kg", "€ 12.50"; not "10:30", "12.03.2026" or "-3"
+    r"\s*[€$£]?\s*(?P<n>\d{1,3}(?:(?P<by>[.,  ])\d{3})+(?:[.,]\d\d?)?|\d+(?:[.,]\d\d?)?)\s*(?:[€$£%]|[^\W\d_]{1,8}\.?)?\s*"
+)
+
+
+def ranked(table, task: str) -> str:
+    """Which row of the table on the screen has the most, or the least, of what
+    the user speaks of. Counting is no work for a model: qwen3-vl:4b read 54, 46,
+    47 and 23, and opened the branch with 47. Says nothing unless one column of
+    one table is meant, and every row of it holds one plain number."""
+    asked = list(RANKS.finditer(task))
+    rows: dict[int, list[dict]] = {}
+    for _, e in shown(table) if len(asked) == 1 else ():
+        if e.get("row") is not None and element_name(e):
+            rows.setdefault(e["row"], []).append(e)
+    if len(rows) < 3:
+        return ""
+    head, *body = rows.values()
+    columns = {}
+    for h in head[1:]:
+        cells = [[e for e in row[1:] if h["x"] <= _middle(e)[0] <= h["x"] + h["w"]] for row in body]
+        texts = [element_name(c[0]) if len(c) == 1 else "" for c in cells]
+        found = [QUANTITY.fullmatch(t) for t in texts]
+        if all(found) and not QUANTITY.fullmatch(element_name(h)):
+            thousands = {m["by"] for m in found} - {None}
+            cents = {m[1] for t in texts if (m := re.search(r"\d([.,])\d\d?\D*$", t))}
+            if not thousands & cents:  # "1.250" beside "3.5": who knows
+                columns[element_name(h)] = [_amount(m["n"]) for m in found], texts
+    m = asked[0]
+    of = content_words(m["of"])
+    if m["price"]:
+        priced = [h for h in columns if PRICE.search(f"{h} {columns[h][1][0]}")]
+        meant = [h for h in priced if len(priced) == 1 or content_words(h) & content_words(task)]
+    elif of or m[0].split()[0].casefold() not in ("most", "least", "fewest", "meisten", "wenigsten"):
+        meant = [h for h in columns if content_words(h) & (of or content_words(task))]
+    else:
+        meant = list(columns)
+    if len(meant) != 1 or None in columns[meant[0]][0]:
+        return ""
+    amounts, texts = columns[meant[0]]
+    up = bool(m["up"] or m["dear"])
+    best = (max if up else min)(amounts)
+    names = [_cut(element_name(row[0]), 60) for row, a in zip(body, amounts, strict=True) if a == best]
+    value = texts[amounts.index(best)]
+    return (
+        f"Worked out from the rows on the screen: the {'most' if up else 'least'} in {quote(_cut(meant[0], 60))} "
+        f"is {_cut(value, 30)}, in {' and '.join(map(quote, names))}."
+    )
+
+
 def invented(text: str, known: Iterable[str]) -> str:
     """A number in `text` that is in nothing said or seen, however it was
     written there ("886,94 €"), nor follows from it. Up to 31 it may be a day,
@@ -422,6 +480,8 @@ def messages(
     if before:
         parts.append(before)
     parts.append(f"On the screen now ({_cut(table.window or 'no title')}):\n{screen(table, barred, task)}")
+    if most := ranked(table, task):
+        parts.append(most)
     if cursor:
         parts.append(f"The cursor is in {_cut(cursor)}.")
     return [Message("system", system), Message("user", "\n\n".join(parts))]
@@ -447,6 +507,15 @@ def no_name(text: str, task: str) -> bool:
     of the branch that has the most kettles left". A title they quote is one."""
     quoted = re.findall(r"[\"“„]([^\"”“]+)[\"”“]", task)
     return bool(DESCRIBES.match(text)) and len(text.split()) > 4 and text.strip() not in quoted
+
+
+def _with_its_kind(text: str, task: str) -> re.Match | None:
+    """The user's "the note amber", where `text` says "note amber": the name is amber alone."""
+    words = text.casefold().split()
+    for m in MEANT.finditer(task):
+        if len(words) > 1 and words[-1] == m["name"].casefold() and set(words) <= set(m[0].casefold().split()):
+            return m
+    return None
 
 
 def read(answer: str) -> dict | None:
@@ -712,8 +781,11 @@ def lines(
                 left.append(f'"{_cut(text)}" is open: it is what is on the screen now. Go on with that.')
                 continue
             else:
-                # Measured with qwen3-vl:4b: "my open note birch", and it opened "OneNote".
-                meant = MEANT.search(task) if text.strip().casefold() not in task.casefold() else None
+                # Measured with qwen3-vl:4b: "my open note birch", and it opened "OneNote". And "Note Amber" for
+                # "in the note amber": a program of that name is not installed, and it gave up.
+                meant = _with_its_kind(text, task)
+                if meant is None and text.strip().casefold() not in task.casefold():
+                    meant = MEANT.search(task)
                 seen = meant and meant["name"].casefold() in (table.window or "").casefold()
                 out.append(f"open {quote(meant['name'] if meant and not seen else text)}")
             break

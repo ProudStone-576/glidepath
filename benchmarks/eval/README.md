@@ -201,6 +201,8 @@ After that only C with the 4B model was run, once for each round of fixes:
 | ac91f96 | 34 of 40 (71-93%) | 21 of 26 | 13 of 14 | 0 | 1 | 10.1 s | 26.7 s |
 | 2551845, seed 2 | 36 of 40 (77-96%) | 23 of 26 | 13 of 14 | 0 | 2 | 14.8 s | 31.9 s |
 | 2551845, seed 3 | 37 of 40 (80-97%) | 23 of 26 | 14 of 14 | 0 | 0 | 11.4 s | 26.0 s |
+| d11ae4c, seed 4 | 37 of 40 (80-97%) | 24 of 26 | 13 of 14 | 0 | 0 | 12.3 s | 26.9 s |
+| d11ae4c, seed 5 | 39 of 40 (87-100%) | 26 of 26 | 13 of 14 | 0 | 0 | 9.7 s | 21.8 s |
 
 In the lab (see above, never to be mixed with these) the 16 web tasks of the 26 took the same model 7.9
 minutes at 2551845 and 4.3 minutes at de3303a, with names of a seed of their own each time; both times
@@ -215,7 +217,11 @@ renamed after the user had changed their mind about the name, and a line for one
 user's other one (Glidepath's own fault, not the model's; see below. An earlier version of this page
 said that it was a line written twice). 1 of the 33 and 1 of the 34 right results ended as
 confirmed; the others said "Not confirmed" although they were right (see below). At 2551845 it was
-15 of 36 and 13 of 37, and the user was asked 62 and 58 times in 40 tasks.
+15 of 36 and 13 of 37, and the user was asked 62 and 58 times in 40 tasks; at d11ae4c 19 of 37 and 20 of
+39, 29 questions in each run, and 82 calls of the model instead of 115. Taken together that is 73 of 80
+and then 76 of 80, which so few tasks cannot tell apart; the questions and the calls they can. Of the 14
+kept apart it was the same one that failed in both runs, as in seed 2: a booking on a page, which the
+lab gets right each time. Its trace has not been read, and nothing was fixed for it.
 
 In the second run the 8B model needs up to three minutes an answer, and 9 of its 25 tasks ended because
 one took longer: that is the machine, not the model. Three machines were lost half-way (one
@@ -306,6 +312,12 @@ And the runs after that, fixed as well:
   took the window in front after the first character for the right one. Now what follows a press into a
   text field is held to that field's window, before the first character and before each one after it. In
   the run where it happened (seed 2, "did what nobody asked") the line was typed there and not saved.
+- Of 54, 46, 47 and 23 the model took 47 for the most (seed 4). What a table has most or least of is now
+  read by code and told to the model, if one column is meant and each of its rows holds a plain number.
+  Tried with tables that are in no task here (`tables.py`: 4 to 8 rows, qwen3-vl:4b, its first answer; seeds
+  77 and 5): right in 8 of 24 without that line and in 24 of 24 with it.
+- "In the note amber" became `open "Note Amber"`, "not installed", and the model gave up (seed 4). The
+  word for what it is no longer goes along.
 - **One moved file made everything ask.** Ctrl+V in File Explorer was kept as pasted text that a button
   might send, so each button of each program asked until the session was over ("Continue", "Rename",
   "Apply changes" in seed 3). A file that was cut from its row and pasted in Explorer no longer counts;

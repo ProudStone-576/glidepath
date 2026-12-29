@@ -711,6 +711,54 @@ def test_a_line_break_is_no_enter_in_a_field_of_one_line():
     assert put("write", "Noor\\nAdebayo", "write Noor Adebayo", field)[0] == ['type #1 "Noor Adebayo"']
 
 
+def grid(*rows, link=True):
+    """A table as Windows gives it: a cell for the row, the cells in it, and the link in the first."""
+    els = []
+    for r, row in enumerate(rows):
+        y = 200 + 30 * r
+        els.append(dict(role="cell", x=90, y=y, w=600, h=20))
+        for c, text in enumerate(row):
+            els.append(dict(role="cell", title=text, x=90 + 150 * c, y=y, w=140, h=20))
+            if link and c == 0 and r:
+                els.append(dict(role="link", title=text, x=92, y=y, w=50, h=20))
+    return table(*els, window="Depot - Edge")
+
+
+SHELVES = grid(("Shelf", "Boxes left"), ("North", "1,250"), ("South", "980"), ("East", "1,250"), ("West", "12"))
+PLANS = grid(("Plan", "A month", "A year"), ("Basic", "24 euros", "264 euros"), ("Plus", "7 €", "77 €"), link=False)
+
+
+@pytest.mark.parametrize(
+    "table_, request_, says",
+    [
+        (SHELVES, "open the shelf with the most boxes", 'the most in "Boxes left" is 1,250, in "North" and "East".'),
+        (SHELVES, "open the shelf that has the fewest boxes", 'the least in "Boxes left" is 12, in "West".'),
+        (SHELVES, "which shelf has the highest number of boxes?", 'the most in "Boxes left" is 1,250'),
+        (PLANS, "which one costs the least per month?", 'the least in "A month" is 7 €, in "Plus".'),
+        (PLANS, "take the cheapest one per year", 'the least in "A year" is 77 €, in "Plus".'),
+        (PLANS, "take the most expensive one per month", 'the most in "A month" is 24 euros, in "Basic".'),
+        # Not asked, or it cannot be known which column is meant.
+        (PLANS, "take the cheapest one", ""),
+        (SHELVES, "put at least two boxes on the shelf", ""),
+        (SHELVES, "open the shelf with the second most boxes", ""),
+        (SHELVES, "open the most recent shelf", ""),
+        (SHELVES, "open the shelf with the most boxes and the one with the fewest boxes", ""),
+        (SHELVES, "most of the boxes go to the shelf North", ""),
+        # Not every row holds one plain number.
+        (grid(("Bus", "Leaves"), ("4", "10:30"), ("7", "9:15")), "which bus leaves lowest", ""),
+        (grid(("Shelf", "Boxes"), ("North", "12"), ("South", "none")), "the shelf with the most boxes", ""),
+        (grid(("Shelf", "Boxes"), ("North", "-12"), ("South", "3")), "the shelf with the fewest boxes", ""),
+        (grid(("Shelf", "Boxes"), ("North", "1.250"), ("South", "3.5")), "the shelf with the most boxes", ""),
+        (grid(("Shelf", "Boxes"), ("North", "12.03.2026"), ("South", "3")), "the shelf with the most boxes", ""),
+    ],
+)
+def test_the_most_and_the_least_of_a_table_are_worked_out_by_code(table_, request_, says):
+    """Measured on Windows with qwen3-vl:4b: of 54, 46, 47 and 23 it took 47 for the most."""
+    got = steps.ranked(table_, request_)
+    assert (says in got) if says else got == ""
+    assert (got or "Worked out") in steps.messages(request_, table_)[-1].content or not got
+
+
 def test_a_row_of_a_table_is_one_line():
     """Measured with qwen3-vl:4b on Windows: it pressed the cell with the number, which does nothing."""
     row = lambda y, *els: [dict(role="cell", x=90, y=y, w=400, h=20)] + [dict(e, y=y, h=20) for e in els]  # noqa: E731
@@ -794,6 +842,11 @@ def test_a_name_that_is_being_written_can_be_written():
         ("open the calculator, then the note birch", "calculator", "calculator"),  # it is what the user said
         ("write a note that says hello", "Notepad", "Notepad"),
         ("write in the note buy milk", "Notepad", "Notepad"),
+        # The word for what it is came along: no program of that name is installed, and the model gave up.
+        ("in the note amber, add the line hello, and save it", "Note Amber", "amber"),
+        ("open the file amber, then the note birch", "the note birch", "birch"),
+        ("open the app Note Amber", "Note Amber", "Note Amber"),
+        ("write hello, then open my open note amber", "amber", "amber"),
     ],
 )
 def test_what_the_user_named_is_opened_and_not_what_the_model_makes_of_it(request_, name, opens):
