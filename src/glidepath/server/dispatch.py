@@ -17,7 +17,7 @@ from ..act.quartz import DryRunBackend
 from ..act.events import HeldState
 from ..act.executor import Executor, ExecResult
 from ..brain import outcomes, proof, steps
-from ..brain.filework import FileWork
+from ..brain.filework import another, FileWork
 from ..brain.loop import EMPTIES, STOPPED_BEFORE_SEND, TEXT_ROLES, Brain, _called
 from ..clock import ActionTiming
 from ..config import _is_loopback
@@ -195,6 +195,7 @@ class WireGate(SafetyGate):
         self.scope: Scope | None = None
         self.miswritten = ""  # a field that does not say what was written in it
         self.about = ""  # what the line is part of, said for the user (brain/filework.py)
+        self.exact = False  # it names a file or a new folder as the user said, word for word
         self.chosen: dict | None = None  # the row, a file for one, that was chosen just before
         self.weighty: tuple | None = None  # the last consequential line let through, and its control
         self.context = ""  # the latest assessment's context: the task, for the focus re-check
@@ -233,6 +234,12 @@ class WireGate(SafetyGate):
     def app(self) -> str | None:
         # Not `frontmost_app`: just after an `open` that is still the program from before.
         return self.s.target_app or self.s.apps.get(self.s.state.get("front") or "") or None
+
+    def as_told(self, cmd, targets):
+        if not self.exact or cmd.verb != "press" or set(cmd.args["keys"]) != {"return"} or self.held:
+            return False
+        boxes = all(isinstance(t, dict) and t.get("role") == "field" and not element_dialog(t) for t in targets)
+        return boxes and (self.app() or "").casefold() in FILE_LISTS
 
     def placed(self, targets):
         # The client's word on the focus is a role and a name, no size.
@@ -1025,6 +1032,7 @@ MAX_OUTCOME_RETRIES = 2  # `done` proposals a fresh read contradicts before the 
 TRIED_KEPT = 8
 # What is set beside such a button may count only once it is pressed.
 ADDRESS_BAR = "Address and search bar"  # of Edge and Chrome, where the list does not say what is the page
+FILE_LISTS = frozenset({"explorer", "explorer.exe"})  # by the program's own name, never by what a window says
 MARKS_UNSAVED = re.compile(r"notepad(?:\+\+)?(?:\.exe)?$", re.I)  # editors that put a mark in the title
 KEEPS_IT = re.compile(r"^\W*(?:save|apply|update|confirm|submit|ok|done|set)\b", re.I)
 WENT_WRONG = re.compile(
@@ -1184,6 +1192,41 @@ class SessionBrain(Brain):
         self._which = False  # the user was asked which of several controls they mean
         self._did: dict | None = None  # the last consequential step that ran (`_did_that_already`)
 
+    # What a run knows of its own steps, for the one that goes on with the same request.
+    CARRIED = (
+        "confirmed _acted_on _did_something _typed_in_task _commits _notes _marked _saved _names_then _values_then "
+        "_asked_press _left_out_told"
+    ).split()
+    PRESSED = "_did _came_of _pressed _agreed _pressed_as".split()  # what is not to be pressed a second time
+
+    def leaves(self) -> dict:
+        """This run, for the one that goes on where it was stopped."""
+        return {name: getattr(self, name) for name in (*self.CARRIED, *self.PRESSED)} | {
+            "submitted": set(self.gate.submitted)
+        }
+
+    def carry_on(self, left: dict) -> None:
+        """Go on where an earlier run of the same request was stopped. Measured
+        with qwen3-vl:8b: stopped after it had sent a form and told to go on, a
+        new run sent it again. What the user has entered by hand since makes
+        the same button a new step."""
+        table = self.elements.latest if self.elements is not None else None
+        fields = [e for e in table.elements.values() if e.get("role") in TEXT_ROLES] if table is not None else []
+        now = {v for e in fields if element_name(e) != ADDRESS_BAR and (v := str(e.get("value") or "").strip())}
+        by_hand = now - {v.strip() for v in (*left["_values_then"], *left["_typed_in_task"])}
+        for name in (*self.CARRIED, *(() if by_hand else self.PRESSED)):
+            setattr(self, name, left[name])
+        self.gate.submitted |= left["submitted"]
+        if (
+            self._did is not None
+            and self._did["cmd"].verb == "el_press"
+            and not self._did["came"]
+            and table is not None
+        ):
+            # It was stopped before it could look at what the last press led to.
+            new = [n for n in map(element_name, table.elements.values()) if n and n not in self._names_then]
+            self._did["came"] = ", ".join(quote(n[:80]) for n in new[:3])
+
     def skips_reopen(self, cmd, timing, assessment) -> bool:
         """An `open` of something this task already opened is not run again:
         every open of an app makes one more window or tab (the screen changes,
@@ -1325,11 +1368,34 @@ class SessionBrain(Brain):
             return None
         return min(rows, key=lambda e: e["w"] * e["h"], default=None)
 
+    def _another_file(self, cmd, timing, assessment) -> bool:
+        """A file other than the one the user named is not renamed or cut."""
+        keys = set(cmd.args["keys"]) if cmd.verb == "press" else set()
+        said = element_name(command_element(cmd)) if cmd.verb == "el_press" else ""
+        renames = keys == {"f2"} or keys == {"return"} and self.gate.platform == "macos"
+        do = "rename" if renames or re.match(r"(?i)rename\b", said) else ""
+        do = do or ("cut" if keys in ({"control", "x"}, {"cmd", "x"}) or re.match(r"(?i)cut\b", said) else "")
+        scope, chosen, table = self.gate.scope, self._chosen, self.table
+        if not do or scope is None or chosen is None or table is None:
+            return False
+        rows = [element_name(e) for e in table.elements.values() if e.get("role") == chosen.get("role")]
+        meant = another(scope.text, do, element_name(chosen), rows, self._typed_in_task)
+        if not meant:
+            return False
+        self._not_run(cmd)
+        self._failure(failures.WHICH_ONE, True, verb=cmd.verb, effect=do)
+        why = f"{element_describe(chosen)} is chosen, and the user means {quote(meant)}: press that row first"
+        self._soft_skip(cmd, timing, assessment, why)
+        self.interrupt("another file than the user named")  # the name that follows was for that one
+        return True
+
     async def _asks_which(self, cmd, timing, assessment, targets, frame) -> bool:
         """A consequential step on one of several controls the request fits
         equally well ("invite Sam", and there are two): the user is asked
         which, before anything is done. Measured in benchmarks/eval: every
         small model took the first one it saw."""
+        if self._another_file(cmd, timing, assessment):
+            return True
         scope, table = self.gate.scope, self.table
         if scope is None or table is None:
             return False
@@ -1747,6 +1813,7 @@ class SessionBrain(Brain):
             or el is None
             or element_describe(el) != did["on"]
             or effect not in CONSEQUENTIAL
+            or self._writes_anew(cmd)
             or not all(self._adds_nothing(c) for c in did["since"])
         ):
             return self._skips_pressed(cmd, timing, assessment)
@@ -1835,6 +1902,12 @@ class SessionBrain(Brain):
             return cmd.args["keys"] in (["control", "a"], ["cmd", "a"], ["tab"], ["home"], ["end"])
         el = command_element(cmd)
         return cmd.verb in ("el_press", "el_focus") and el is not None and str(el.get("role") or "") in TEXT_ROLES
+
+    def _writes_anew(self, cmd) -> bool:
+        """Text this task has not written yet: the next line of a note is not
+        the line before it once more, though both go into the same field."""
+        written = {t.strip() for t in self._typed_in_task}
+        return cmd.verb in ("type", "el_type") and cmd.args["text"].strip() not in written
 
     def _left_the_front(self, name: str) -> bool:
         """The client saw what `open "name"` brought up, ready and in front,
@@ -1989,11 +2062,12 @@ class SessionBrain(Brain):
             self._held_before()
         self.gate.chosen = self._chosen
         self.gate.about = self._files.about if self._files is not None else ""
+        self.gate.exact = self._files is not None and self._files.exact
         try:
             await super()._dispatch(cmd, timing, frame, assessment, plan)
         finally:
             self.gate.stranger = self.gate.chosen = None
-            self.gate.about = ""
+            self.gate.about, self.gate.exact = "", False
             if preview and s.sent_cmd_id != cmd_id:
                 # It showed where it would act but never went out (blocked,
                 # declined, stale target, repeat guard, stopped): the client
@@ -2618,9 +2692,8 @@ class SessionBrain(Brain):
         return f"“{text}” came on the screen after {element_describe(was)} was pressed" if text else ""
 
     def _proven(self) -> str:
-        """Once the planner says it is done: what the page or the editor says
-        of it (brain/proof.py). Not used to end a task early: the planner may
-        know of a part that is still to do."""
+        """What the page or the editor says of it (brain/proof.py), whether or
+        not the planner says it is done."""
         scope, table = self.gate.scope, self.elements.latest if self.elements is not None else None
         if scope is None or table is None or self.cfg.dry_run or self.gate.miswritten or table.truncated:
             return ""
@@ -2703,7 +2776,7 @@ class SessionBrain(Brain):
     async def _early_done(self):
         if self._nothing_done():
             return 0.0
-        if (seen := self._shown_done() or self._said_done()) and not self._app_check():
+        if (seen := self._shown_done() or self._said_done() or self._proven()) and not self._app_check():
             return self._confirmed(seen, early=True)
         if self._plan_first and self._outcome_task is not None:
             # The next turn's call waits behind this one anyway, and may turn out not to be needed.

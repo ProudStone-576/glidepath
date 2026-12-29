@@ -11,6 +11,7 @@ part is done is read from the list afterwards. Anything else is the planner's.""
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
 from ..commands import quote
@@ -34,6 +35,11 @@ OTHER_NAME = re.compile(
     rf"(?i)(?:(?:no|sorry|wait|actually|oh)[\s,.!-]+)*(?:(?:please\s+)?(?:call|name)\s+it|make\s+(?:that|it))\s+{TO}[\s.!]*$"
 )
 EXPLORER = re.compile(r"(?i)\bexplorer\s*$")
+# "rename the file indigo to cedar" somewhere in a request: which file is meant.
+MEANT = {
+    "rename": re.compile(rf"(?i)\brename\s+{THING}{WHAT}\s+(?:to|into|as)\s+{TO}(?=[\s.!,;]|$)"),
+    "cut": re.compile(rf"(?i)\b(?:move|cut)\s+{THING}{WHAT}\s+(?:in|into|to)\b"),
+}
 WORDS = 4  # more than that is a sentence, and no name
 
 
@@ -79,6 +85,21 @@ def read(request: str) -> list[Part]:
     return out
 
 
+def another(request: str, do: str, chosen: str, listed: Iterable[str], typed: Iterable[str] = ()) -> str:
+    """The file the user named, when `chosen` is another one and is to be
+    renamed or cut: "rename indigo to cedar", and "keep" is chosen. "" when it
+    is that one, or the request names none that is in the list ("the oldest").
+    `typed`: what was written in this task, which a file may be called since.
+    Measured with qwen3-vl:4b on Windows: the user changed the name while the
+    first was on its way, and the model gave the new one to the file below."""
+    listed, typed, changed = list(listed), list(typed), MEANWHILE in request
+    named = [m.groupdict() for m in MEANT[do].finditer(request)]
+    meant = [m["what"] for m in named] + [m["to"] for m in named if m.get("to") and (changed or m["to"] in typed)]
+    if not meant or any(same_file(chosen, m) or stem(chosen) == stem(m) for m in meant):
+        return ""
+    return next((name for name in listed for m in meant if same_file(name, m)), "")
+
+
 class FileWork:
     """One request's file work, a part at a time."""
 
@@ -91,10 +112,19 @@ class FileWork:
         self.seen: list[str] = []  # what the list showed after each part, and not before it
         self.finished = False
         self.now: dict[str, str] = {}  # what a file that was renamed is called since
+        # The user changed their mind: the box for the first name may still be open.
+        self.box = bool(self.parts) and MEANWHILE in request
+        self.before = [p for p in read(first.rpartition(MEANWHILE)[0]) if p.do == "rename"] if self.box else []
 
     def change(self, request: str) -> None:
         """The user said more. What was done already stays done."""
         self.request, self.parts, self.sent, self.waited = request, read(request), False, False
+        self.box = bool(self.parts)
+
+    @property
+    def exact(self) -> bool:
+        """The lines on their way give a file or a new folder the name the user said, and nothing else."""
+        return self.sent and self.at < len(self.parts) and self.parts[self.at].do in ("make", "rename")
 
     @property
     def about(self) -> str:
@@ -127,6 +157,19 @@ class FileWork:
         window = table.window or ""
         if not rows and not EXPLORER.search(window) and not self.sent:
             return self._not_here()
+        if self.box:
+            # Measured on Windows: "no, call it heron" came when "cedar" was in the box and not yet
+            # the name. Explorer keeps what is in the box once it loses the keyboard.
+            self.box, listed = False, steps.shown(table, self.request)
+            files = {element_name(e) for _, e in rows}
+            open_box = [e for _, e in listed if e.get("role") == "row" and element_name(e) not in files]
+            if any(same_file(element_name(e), p.what) for e in open_box for p in self.parts):
+                self.begun = True
+                return ["press escape", "wait 400"]
+        for p in self.before:  # the first name was given already
+            if not self._find(p.what, rows) and self._find(p.to, rows):
+                self.now[p.what.casefold()] = p.to
+        self.before = []
         if self.sent:
             if not self._is_done(self.parts[self.at], rows, window):
                 if self.waited:

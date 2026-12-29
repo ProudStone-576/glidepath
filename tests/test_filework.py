@@ -7,7 +7,7 @@ import pytest
 from brain_host import as_brain_host
 from test_scope import session
 
-from glidepath.brain.filework import FileWork, Part, read, same_file
+from glidepath.brain.filework import FileWork, Part, another, read, same_file
 from glidepath.elements import parse_table
 from glidepath.instant import match_one
 from glidepath.safety.scope import ON_ASKING, MEANWHILE
@@ -249,3 +249,83 @@ def test_a_no_to_the_new_name_takes_it_out_of_the_box_again(monkeypatch):
 def test_a_file_is_not_an_app_of_that_name(said):
     assert match_one(said) is None
     assert match_one("open file explorer").text == "file explorer" and match_one("open notepad").text == "notepad"
+
+
+def with_open_box(name, box, *others):
+    """Explorer while a file gets a new name: its row, and in it a box with what was typed."""
+    els = [
+        dict(role="row", title=name, x=4, y=10, w=110, h=20),
+        dict(role="field", title=box, value=box, x=6, y=12, w=50, h=16),
+    ]
+    for i, other in enumerate(others, 1):
+        els.append(dict(role="row", title=other, x=4, y=10 + 24 * i, w=110, h=20))
+        els.append(dict(role="field", title="Name", value=other, x=6, y=12 + 24 * i, w=50, h=16))
+    return [dict(e, n=n) for n, e in enumerate(els, 1)]
+
+
+def test_a_change_of_mind_while_the_box_was_open(monkeypatch):
+    """Measured on Windows: the box still held the first name, the model was asked, and it renamed another file."""
+    request = f"rename the file indigo to cedar{MEANWHILE}no, call it heron"
+    before, box = in_explorer("indigo", "keep"), with_open_box("indigo", "cedar", "keep")
+    screens = [box, before, before, before, before, before, in_explorer("heron", "keep")]
+    ran, _ = on_windows(monkeypatch, request, *screens)
+    assert ran[:6] == ["press escape", "wait 400", "click 31 20", "press f2", 'type "heron"', "press enter"], ran
+    # The first name was given already.
+    named = in_explorer("cedar", "keep")
+    ran, _ = on_windows(monkeypatch, request, named, named, named, named, in_explorer("heron", "keep"))
+    assert ran[:4] == ["click 31 20", "press f2", 'type "heron"', "press enter"], ran
+
+
+@pytest.mark.parametrize(
+    "request_, do, chosen, meant",
+    [
+        ("rename the file indigo to cedar", "rename", "keep", "indigo"),
+        ("rename the file indigo to cedar", "rename", "indigo", ""),
+        ("open the folder work and rename indigo.txt to cedar.txt, then tell me", "rename", "keep", "indigo"),
+        (
+            f"rename the file heron to indigo{MEANWHILE}no, call it fjord",
+            "rename",
+            "keep",
+            "indigo",
+        ),  # called that since
+        (f"rename the file heron to indigo{MEANWHILE}no, call it fjord", "rename", "indigo", ""),
+        ("rename the oldest file to cedar", "rename", "keep", ""),  # which one that is, no name says
+        ("rename the file fjord to cedar", "rename", "keep", ""),  # it is not in view
+        ("move the file indigo into the folder old", "cut", "keep", "indigo"),
+        ("move the file indigo into the folder old", "cut", "indigo", ""),
+        ("move the newest file into the folder indigo", "cut", "keep", ""),
+        ("write hello in the note indigo", "rename", "keep", ""),
+    ],
+)
+def test_the_file_the_user_named_is_known(request_, do, chosen, meant):
+    assert another(request_, do, chosen, ["indigo", "keep"]) == meant
+
+
+@pytest.mark.parametrize("first, lines", [("press f2", ['type "cedar"', "press enter"]), ("press ctrl+x", [])])
+def test_another_file_than_the_one_the_user_named_is_left_alone(monkeypatch, first, lines):
+    screen = in_explorer("indigo", "keep")
+    request = (
+        "rename the file indigo to cedar and say hello" if lines else "move the file indigo into old and say hello"
+    )
+    turns = [["click 31 44", first, *lines], ["wait 1"]]
+    ran, asked, _, prompts = asyncio.run(session(monkeypatch, request, turns, [screen], step_done=0.0))
+    assert first not in ran and not set(lines) & set(ran) and not asked, ran
+    assert 'the user means "indigo"' in prompts[1]
+    turns[0][0] = "click 31 20"
+    ran, *_ = asyncio.run(session(monkeypatch, request, turns, [screen], step_done=0.0))
+    assert first in ran, ran
+
+
+@pytest.mark.parametrize(
+    "app, direct, asks", [("explorer", True, False), ("slack", True, True), ("explorer", False, True)]
+)
+def test_a_name_the_user_dictated_is_given_without_a_question(monkeypatch, app, direct, asks):
+    """Only in Explorer, and only when code wrote the lines: a name that a model gives still asks."""
+    as_brain_host(monkeypatch, "windows")
+    before, after = in_explorer("old", "keep"), in_explorer("oak", "keep")
+    state = dict(frontmost_app=app, front="w1", ax_focus={"role": "field", "title": "oak"})
+    turns = [["click 31 20", "press f2", 'type "oak"', "press enter"], ["wait 1"]]
+    screens = [before, before, before, before, after]
+    run = session(monkeypatch, "rename the file old to oak", turns, screens, direct=direct, step_done=0.0, state=state)
+    ran, asked, *_ = asyncio.run(run)
+    assert ran[:4] == turns[0] and bool(asked) is asks, (ran, asked)

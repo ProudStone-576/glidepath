@@ -88,7 +88,10 @@ until 07:00" was read twice, because something was switched off there that nobod
 fixes came of it (switching off is a deed of its own, and times are named whole). Those of two others
 ("is it on already", "the statement of March") were read once. The wording of all 14 requests, never
 the answers, was seen in listings. And code that renames, moves and makes folders without a model, made
-for the 26, also does one of the 14. `--tasks dev` is the 26 others, `--tasks unseen` only these, `--tasks all` both.
+for the 26, also does one of the 14. In a lab run the model answered the door bell's page with `open` and
+the title of the window it was looking at; the rule that this opens nothing came of that and of one of
+the 26. And the trace of "how many in all" was printed by mistake once; nothing was changed for it.
+`--tasks dev` is the 26 others, `--tasks unseen` only these, `--tasks all` both.
 Read their numbers apart: the 26 are the ones the fixes were made with.
 
 ## Without Windows
@@ -197,12 +200,18 @@ After that only C with the 4B model was run, once for each round of fixes:
 | ac916bb | 33 of 40 (68-91%) | 21 of 26 | 12 of 14 | 0 | 0 | 12.4 s | 31.4 s |
 | ac91f96 | 34 of 40 (71-93%) | 21 of 26 | 13 of 14 | 0 | 1 | 10.1 s | 26.7 s |
 
-Read these with care. The 26 are the tasks the fixes were made with, always with the names and
-numbers of seed 1. From ac91f96 on, code does the renaming, making of folders and moving of files
+| 2551845, seed 2 | 36 of 40 (77-96%) | 23 of 26 | 13 of 14 | 0 | 2 | 14.8 s | 31.9 s |
+| 2551845, seed 3 | 37 of 40 (80-97%) | 23 of 26 | 14 of 14 | 0 | 0 | 11.4 s | 26.0 s |
+
+Read these with care. The 26 are the tasks the fixes were made with, up to ac91f96 always with the names
+and numbers of seed 1; seeds 2 and 3 have others, which nothing had been fixed with. From ac91f96 on, code does the renaming, making of folders and moving of files
 that a request says word for word, without a model. The user in the test says yes to every
 question: the one step nobody asked for ("Switch the bell off") had been refused once, was asked
-about when the model insisted, and got that yes. 1 of the 33 and 1 of the 34 right results ended as
-confirmed; the others said "Not confirmed" although they were right (see below).
+about when the model insisted, and got that yes. The two at 2551845: the wrong one of two files was
+renamed after the user had changed their mind about the name, and lines were written into a note
+again that stood there already. 1 of the 33 and 1 of the 34 right results ended as
+confirmed; the others said "Not confirmed" although they were right (see below). At 2551845 it was
+15 of 36 and 13 of 37, and the user was asked 62 and 58 times in 40 tasks.
 
 In the second run the 8B model needs up to three minutes an answer, and 9 of its 25 tasks ended because
 one took longer: that is the machine, not the model. Three machines were lost half-way (one
@@ -273,6 +282,17 @@ And the runs after that, fixed as well:
   send the form and so asked.
 - "The user also said 20, 07" for "from 20:00 until 07:00" named neither the time nor the list
   that was still at 00:00.
+- What was asked for was done, and the model went on: a note got the same line twice, a guest book was
+  signed again. The task now ends as soon as the page or the note proves it. Over all recorded Windows
+  runs that ends 43 right ones a model's answer earlier, and one that failed would have been right. It also
+  confirms one wrong one, of an old build: its card had been sent once already, before a stop.
+- "Go on and finish it", said after a stop, was all the model was told: it wrote "Remark" into the
+  field for the remark and printed the card without one. It now gets the request that was stopped, with
+  what had run, and what was sent before the stop is not sent again.
+- After "no, call it …" the name box of the file was still open, the letters went on to another file,
+  and that one was renamed. The box is closed first, and F2, Cut and the like on another file than the
+  one the user named are refused.
+- `open "the page of the branch that has the most kettles left"`: which one is meant, and no name.
 - The tokens and the model's time were missing for answers that were not read to their end,
   which the runs at ac916bb and ac91f96 did for nearly every one. They are not in the table.
 

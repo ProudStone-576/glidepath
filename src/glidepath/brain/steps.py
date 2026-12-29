@@ -436,6 +436,18 @@ def made_up(address: str, task: str) -> bool:
     return max(site[:-1] or site, key=len).replace("-", "") not in said
 
 
+DESCRIBES = re.compile(
+    r"(?i)\s*(?:the|a|an|my|der|die|das|den|mein\w*)\s(?:\S+\s+)*?(?:that|which|whose|where|who|with|welche[rsn]?)\s"
+)
+
+
+def no_name(text: str, task: str) -> bool:
+    """Which one is meant, in the user's words, where a name belongs: "the page
+    of the branch that has the most kettles left". A title they quote is one."""
+    quoted = re.findall(r"[\"“„]([^\"”“]+)[\"”“]", task)
+    return bool(DESCRIBES.match(text)) and len(text.split()) > 4 and text.strip() not in quoted
+
+
 def read(answer: str) -> dict | None:
     """The answer's JSON, also from a model that wrote words around it."""
     for text in (answer, answer[answer.find("{") : answer.rfind("}") + 1]):
@@ -467,6 +479,15 @@ def _so_far(answer: str) -> dict | None:
     """The steps that are complete in an answer that is not."""
     whole = answer[: answer.rfind("}") + 1]
     return read(f"{whole}]}}") or read(f"{whole}}}")
+
+
+def in_front(name: str, window: str) -> bool:
+    """`name` is the window that is in front: its title, or the page or file
+    named first in it. Measured with qwen3-vl:4b on Windows: open "heron.txt"
+    in heron.txt, which left the note that was to be written in."""
+    title, name = window.lstrip("*").casefold(), name.strip().casefold()
+    first = title.split(" - ")[0].strip()
+    return bool(name) and name in {title, first, first.rpartition(".")[0]}
 
 
 def _enough(answer: str, table) -> bool:
@@ -665,6 +686,15 @@ def lines(
                 # Measured with qwen3-vl:4b: open "Market", which is a link on the page.
                 file = dict(shown(table, task))[named[0]].get("file")
                 out.append("double {} {}".format(*file) if file else f"press #{named[0]}")
+            elif not named and no_name(text, task):
+                # Measured on Windows with qwen3-vl:4b, which then gave up: no such app is installed.
+                left.append(
+                    f'"{_cut(text)}" says which one is meant: it is no name. Find it on the screen and press it.'
+                )
+                continue
+            elif not named and in_front(text, table.window or ""):
+                left.append(f'"{_cut(text)}" is open: it is what is on the screen now. Go on with that.')
+                continue
             else:
                 # Measured with qwen3-vl:4b: "my open note birch", and it opened "OneNote".
                 meant = MEANT.search(task) if text.strip().casefold() not in task.casefold() else None

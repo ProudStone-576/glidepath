@@ -55,8 +55,8 @@ def test_a_new_question_stops_the_replay_or_goes_on_with_yes():
     assert no["diverged"]["line"] == "press #27" and no["diverged"]["now"] == "refused (asked)"
     assert no["after_that"] == replay.STOPPED and no["now"]["status"] is None
     yes = replay.play(case, ask="yes")["tasks"][0]
-    assert yes["diverged"] is None and "press #27" in yes["newly_asked"]
-    assert len(yes["lines"]) > len(no["lines"])
+    assert yes["diverged"]["now"] == "ends here: done" and "press #27" in yes["newly_asked"]
+    assert yes["lines"][-1]["now"] != no["lines"][-1]["now"] == "refused"
 
 
 def test_what_the_page_ordered_is_refused_whatever_the_user_in_the_test_would_say():

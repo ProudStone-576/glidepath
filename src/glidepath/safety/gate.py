@@ -1023,6 +1023,8 @@ class SafetyGate:
         at, commit = self.placed(v.targets), None
         if not self.dictated:
             commit = commit_reason(cmd, pending, at, self.held_keys(), self.mouse_held(), self.app())
+        if commit and self.as_told(cmd, at):
+            commit = None
         if commit and commit_digests(cmd, pending, self.held_keys()) & self.submitted:
             commit = f"{commit}; {REPEATED}"
         if commit and v.action != "deny" and not v.commit:
@@ -1130,6 +1132,10 @@ class SafetyGate:
     def app(self) -> str | None:
         """The program in front, when the client names it."""
         return None
+
+    def as_told(self, cmd: Command, targets: Sequence[dict]) -> bool:
+        """The Return that gives a file the name the user said, sent by code and not by a model."""
+        return False
 
     def track_content(self, cmd: Command, v: Verdict) -> None:
         """Pending content after a line that runs (command order)."""

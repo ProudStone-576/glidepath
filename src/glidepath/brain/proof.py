@@ -6,9 +6,13 @@ ended as "not confirmed", while the page said "Reserved 9", "Signed. Thank
 you." or "Noor is on the list.", or the note was there and saved.
 
 Both rules were tried on every Windows run recorded until then before they
-were used: they confirm 26 right results and none of the 104 wrong ones. Only
-what came after the last press or was not in the note before counts. What they
-cannot tell stays "not confirmed".
+were used, at every step and not only the last one. Only what came after the
+last press or was not in the note before counts. What they cannot tell stays
+"not confirmed".
+
+A task ends at the proof, whether or not the planner says so. Measured on
+Windows: two lines were in the note and saved after 60 s, and the model went on
+for 5 minutes, saved it nine times and wrote both lines again.
 """
 
 from __future__ import annotations
@@ -37,8 +41,8 @@ PLACES = re.compile(
 )
 UNSAVED = re.compile(r"^[*•●]\s*|\s*[*•●]$")  # how editors mark a title: "*birch.txt - Notepad"
 ABOUT_NOTES = frozenset(
-    "add append another bottom change correct end file first fix keep last line lines more move moved name new note notes "
-    "one open put save say saying says text then three two under update write".split()
+    "add append another bottom change correct edit end enter file first fix insert keep last line lines more move moved "
+    "name new note notes one open put replace save say saying says text then three two type under update write".split()
 )
 KINDS = (
     frozenset("monday tuesday wednesday thursday friday saturday sunday".split()),
@@ -64,6 +68,13 @@ def _unsaid(text: str, known: set[str]) -> bool:
     return any(not any(_same_word(a, b) for b in known) for a in content_words(text))
 
 
+def _cut_short(typed: str, request: str) -> bool:
+    """What was dictated without the "the" it began with."""
+    words, said = _plain(typed), _plain(request)
+    at = [i for i in range(len(said)) if said[i : i + len(words)] == words]
+    return len(words) > 2 and bool(at) and all(i and said[i - 1] in ("the", "a", "an", "my") for i in at)
+
+
 def page_says(
     scope: Scope,
     pressed: Sequence[str],
@@ -86,7 +97,9 @@ def page_says(
     if not pressed or pressed.count(pressed[-1]) > 1:
         return ""  # what was sent twice is not what was asked for
     said = content_words(request)
-    if any(_unsaid(t, said) for t in typed) or any(WENT_WRONG.search(t) or _NOT.search(t.casefold()) for t in news):
+    if any(_unsaid(t, said) or _cut_short(t, request) for t in typed) or any(
+        WENT_WRONG.search(t) or _NOT.search(t.casefold()) for t in news
+    ):
         return ""
     had = [*typed, *pressed, *chosen, *fields, window]
     first, _, then = request.rpartition(MEANWHILE)
@@ -94,12 +107,16 @@ def page_says(
     have = {w for t in [*had, *news] for w in re.findall(r"[^\W_]+", t.casefold())}
     if any(n.casefold() not in have for n in names):
         return ""
-    # "Reserve 5 for Emeka and log out": nothing of the second half was done or said.
-    known = content_words(" ".join([*had, *news, *around]))
+    # "Reserve 5 for Emeka and log out", "the language to Danish and the theme to
+    # dark": nothing of the second half was done or said. That the page has a
+    # label "Theme" is no answer to it.
+    answered = content_words(" ".join([*typed, *pressed, *chosen, *fields, *news]))
     for clause in _parts(request):
-        about_it = set() if _LEAVE.match(clause.strip()) else content_words(clause)
-        if about_it and not any(_same_word(a, b) for a in about_it for b in known):
+        words = set() if _LEAVE.match(clause.strip()) else content_words(clause)
+        words = words - DEED_WORDS or words
+        if words and not any(_same_word(a, b) for a in words for b in answered):
             return ""
+    known = content_words(" ".join([*had, *news, *around]))
     if any(not f.strip() or _unsaid(f, said) for f in fields) and _unsaid(request, known | DEED_WORDS):
         return ""  # "6 lanterns for Oskar", and what it is about was left empty, or says something else
     numbers = {n for t in [request, *had] for n in re.findall(r"\d+", t)}
@@ -170,7 +187,7 @@ def note_saved(scope: Scope, before: str, now: str, title: str) -> str:
     else:
         new = [b for a, b in zip(was, there) if a != b]
         right = len(was) == len(there) and len(new) == 1 and _corrected(was[there.index(new[0])], new[0], request)
-    have = content_words(f"{now} {title}") | content_words(" ".join(ABOUT_NOTES)) | DEED_WORDS
+    have = content_words(f"{now} {title}") | content_words(" ".join(ABOUT_NOTES))
     if not right or _unsaid(request, have):
-        return ""  # something the user said is nowhere in it
+        return ""  # something the user said is nowhere in it, or is still to do: "and close it"
     return " / ".join(new)

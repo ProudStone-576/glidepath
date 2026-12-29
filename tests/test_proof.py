@@ -35,6 +35,10 @@ RESERVED = ["compass", "5", "Emeka"]
         ("reserve 4 for Emeka; then, while that was being done: make that 5", ["Go on"], ["4", "Emeka"], ["Reserved 4"], False),
         ("reserve 5 compasses for Emeka and log out", ["Go on"], RESERVED, ["Reserved 5"], False),
         ("reserve 5 compasses for Emeka", ["Go on", "Go on"], RESERVED, ["Reserved 5"], False),
+        ("tell the driver that the red kite goes to Mara", ["Send"], ["red kite goes to Mara"], ["Sent"], False),
+        ("tell the driver that the red kite goes to Mara", ["Send"], ["The red kite goes to Mara"], ["Sent"], True),
+        ("set the language to Danish and the theme to dark", ["Keep"], ["Danish"], ["Your changes were kept"], False),
+        ("reserve 5 compasses for Emeka and download the list", ["Go on"], RESERVED, ["Reserved 5"], False),
         # Not for a machine to judge.
         ("reserve 5 compasses for Emeka, but do not pay", ["Go on"], RESERVED, ["Reserved 5"], False),
         ("how many compasses are reserved for Emeka? just tell me", ["Go on"], [], ["Reserved 5 for Emeka"], False),
@@ -43,7 +47,8 @@ RESERVED = ["compass", "5", "Emeka"]
     ],
 )  # fmt: skip
 def test_the_page_says_what_became_of_it(request_, pressed, typed, news, says):
-    found = page_says(Scope.of(request_), pressed, typed, [], news, "Shop - Edge")
+    around = ["Theme", "Download the list"]  # what else the page shows is no answer to it
+    found = page_says(Scope.of(request_), pressed, typed, [], news, "Shop - Edge", around)
     assert bool(found) is says
     assert not found or found in news
 
@@ -61,6 +66,9 @@ DINNER = "Dinner with Oskar on Friday. Bring the green hammock."
         (ADD, "", "The silver ladder goes to Noor.", True),
         (TWO, "Milk", "Milk\nthe red kite goes to Mara\nthe tin whistle goes to Ilse", True),
         (MOVED, DINNER, DINNER.replace("Friday", "Thursday"), True),
+        # Something is still to be done.
+        (f"{ADD} and close it", "Milk", "Milk\nthe silver ladder goes to Noor", False),
+        (f"{ADD}, then print it", "Milk", "Milk\nthe silver ladder goes to Noor", False),
         # It was there before, or something else of the note is gone.
         (ADD, "the silver ladder goes to Noor", "the silver ladder goes to Noor", False),
         (ADD, "Milk", "the silver ladder goes to Noor", False),
@@ -156,6 +164,22 @@ def test_two_lines_and_save_in_a_note_ask_nothing(monkeypatch, app, questions):
     ran, asked, final, _ = asyncio.run(session(monkeypatch, TWO, turns, screens, step_done=0.0, state=state))
     assert ran[: len(turns[0])] == turns[0] and len(asked) == questions, asked
     assert final["receipt"]["verdict"] == "verified"
+
+
+def test_a_task_ends_where_the_note_proves_it(monkeypatch):
+    """Measured on Windows: both lines were there and saved, and qwen3-vl:4b saved it nine times more and wrote
+    them again, until the turns ran out."""
+    line = "the silver ladder goes to Noor"
+    turns = [["press #1", "press ctrl+end", "press enter", f'type "{line}"', "press ctrl+s"]]
+    turns.append(["press #1", "press ctrl+end", "press enter", f'type "{line}"', "press ctrl+s"])  # once more
+    screens = [note("birch.txt - Notepad", "Milk")] * 4 + [note("*birch.txt - Notepad", f"Milk\n{line}")]
+    screens.append(note("birch.txt - Notepad", f"Milk\n{line}"))
+    ran, _, final, prompts = asyncio.run(session(monkeypatch, ADD, turns, screens, step_done=0.0))
+    assert ran == turns[0] and len(prompts) <= 2, ran
+    assert final["state"] == "done" and final["receipt"]["verdict"] == "verified"
+    # Not while something of it is missing.
+    ran, *_ = asyncio.run(session(monkeypatch, f"{ADD} and close it", [*turns, ["wait 1"]], screens, step_done=0.0))
+    assert len(ran) > len(turns[0])
 
 
 @pytest.mark.parametrize("more, verdict", [([], "verified"), ([("field", "Which day", "")], "unconfirmed")])

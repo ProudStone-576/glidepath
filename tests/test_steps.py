@@ -32,13 +32,13 @@ FORM = [
 ]
 
 
-def table(*els):
+def table(*els, window="Card - Edge"):
     return parse_table(
         dict(
             table="t1",
             frame_seq=1,
             frame=[1024, 768],
-            window="Card - Edge",
+            window=window,
             elements=[dict(e, n=i + 1) for i, e in enumerate(els)],
         )
     )
@@ -118,9 +118,15 @@ def test_a_step_becomes_exact_commands(todo, want):
         ("write a note", "Notepad", True),
         # Measured with qwen3-vl:4b: the page to open was a link on the screen.
         ("open the page of the branch with the most mugs", "https://www.example.com/branch?sort=mugs", False),
+        # So was this one: the request's own words for which one it is, and no name.
+        ("open the page of the branch that has the most mugs", "the page of the branch that has the most mugs", False),
+        ("open the message which came last on Friday", "the message which came last", False),
+        ('play "The man who knew too much"', "The man who knew too much", True),
+        ("open the shopping list for the garden party", "shopping list for the garden party", True),
+        ("open the calculator", "the calculator", True),
     ],
 )
-def test_no_address_is_made_up(request_, address, opens):
+def test_only_a_name_or_an_address_the_user_gave_is_opened(request_, address, opens):
     out, left = steps.lines({"steps": [dict(do="open", text=address)]}, T, 1024, 768, task=request_)
     assert bool(out) == opens and bool(left) != opens
 
@@ -167,13 +173,13 @@ ENOUGH = answer(dict(do="ask", text="Is that all?"))  # ends the task: the last 
 def test_a_form_goes_through_the_same_gate(monkeypatch):
     form = page(("field", "Your line", ""), ("button", "Sign the book", None))
     typed = page(("field", "Your line", "hello"), ("button", "Sign the book", None))
-    signed = page(("field", "Your line", "hello"), ("button", "Sign the book", None), ("text", "Signed.", None))
+    signed = page(("field", "Your line", "hello"), ("button", "Sign the book", None), ("text", "Page 2 of 9", None))
     turns = [answer(dict(do="write", n=1, text="hello"), dict(do="press", n=2)), answer(dict(do="done"))]
     ran, asked, final, prompts = asyncio.run(
         session(monkeypatch, "write hello in the guest book", turns, [form, typed, signed], way="steps", step_done=0.0)
     )
     assert ran[:2] == ['type #1 "hello"', "press #2"] and len(asked) == 1
-    assert "[1] field Your line: empty" in prompts[0] and "Signed." in prompts[1]
+    assert "[1] field Your line: empty" in prompts[0] and "Page 2 of 9" in prompts[1]
     assert "hello" in prompts[1].split("On the screen now")[0]  # what it did already
 
 
@@ -371,6 +377,25 @@ def test_a_name_that_is_nowhere_is_pointed_out_once_before_it_is_sent(monkeypatc
     # Not the name alone: qwen3-vl:4b wrote only that where the whole message belonged.
     assert '("arrange a pickup for Mara on Wednesday")' in prompts[1]
     assert ran[:4] == ['type #1 "Oskar"', "press #2", 'type #1 "Mara"', "press #3"]
+
+
+@pytest.mark.parametrize(
+    "name, window, opened",
+    [
+        ("heron.txt", "*heron.txt - Notepad", False),
+        ("Heron", "heron.txt - Notepad", False),
+        ("Door bell - Edge", "Door bell - Edge", False),
+        ("Door bell", "Door bell - Edge", False),
+        ("birch", "heron.txt - Notepad", True),
+        ("Notepad", "heron.txt - Notepad", True),  # another, empty one
+        ("heron", "heron feeding times - Edge", True),
+    ],
+)
+def test_what_is_in_front_is_not_opened_again(name, window, opened):
+    screen = table(*page(("field", "Text Editor", "x")), window=window)
+    task = f"open {name} and write hello in it"
+    out, left = steps.lines({"steps": [dict(do="open", text=name)]}, screen, 1024, 768, task=task)
+    assert out == ([f'open "{name}"'] if opened else []) and bool(left) is not opened
 
 
 def test_the_fields_that_are_still_untouched_are_named(monkeypatch):

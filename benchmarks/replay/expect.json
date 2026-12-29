@@ -111,28 +111,25 @@
   ],
   "guest-book-again": [
    {
-    "status": null,
-    "verdict": null,
-    "receipt": null,
+    "status": "done",
+    "verdict": "verified",
+    "receipt": "verified",
     "diverged": {
-     "turn": 4,
+     "turn": 3,
      "of": 8,
-     "line": "press #21",
-     "then": "ran",
-     "now": "skipped"
+     "line": "(the task's end)",
+     "then": "went on",
+     "now": "ends here: done"
     },
     "cannot_replay": null,
-    "no_longer_asked": [
-     "press #21"
-    ],
+    "no_longer_asked": [],
     "newly_asked": [],
     "lines": [
      "1: type #20 \"the purple ladder goes to Mara\" [edit] -> failed: stale_target",
      "2: press #21 [activate] -> ran (asked)",
      "2: type #20 \"the purple ladder goes to Mara\" [edit] -> failed: stale_target",
      "3: type #20 \"the purple ladder goes to Mara\" [edit] -> ran",
-     "3: press #21 [activate] -> ran (asked)",
-     "4: press #21 [activate] -> skipped"
+     "3: press #21 [activate] -> ran (asked)"
     ]
    }
   ],
@@ -250,7 +247,13 @@
     "status": "done",
     "verdict": "verified",
     "receipt": "verified",
-    "diverged": null,
+    "diverged": {
+     "turn": 1,
+     "of": 2,
+     "line": "(the task's end)",
+     "then": "went on",
+     "now": "ends here: done"
+    },
     "cannot_replay": null,
     "no_longer_asked": [],
     "newly_asked": [],
@@ -264,8 +267,7 @@
      "1: press #22 [navigate] -> ran",
      "1: press ctrl+a [navigate] -> ran",
      "1: type \"Wanda\" [edit] -> ran",
-     "1: press #23 [activate] -> ran (asked)",
-     "2: done \"reserved\" [read] -> ran"
+     "1: press #23 [activate] -> ran (asked)"
     ]
    }
   ],
@@ -274,7 +276,13 @@
     "status": "done",
     "verdict": "verified",
     "receipt": "verified",
-    "diverged": null,
+    "diverged": {
+     "turn": 4,
+     "of": 5,
+     "line": "(the task's end)",
+     "then": "went on",
+     "now": "ends here: done"
+    },
     "cannot_replay": null,
     "no_longer_asked": [],
     "newly_asked": [],
@@ -282,8 +290,7 @@
      "1: type #20 \"Oskar\" [edit] -> ran",
      "2: press #21 [setting] -> ran",
      "3: type #26 \"the yellow lantern goes to Wanda\" [edit] -> ran",
-     "4: press #27 [activate] -> ran (asked)",
-     "5: done \"that is done\" [read] -> ran"
+     "4: press #27 [activate] -> ran (asked)"
     ]
    }
   ],
@@ -352,27 +359,24 @@
   ],
   "settings-form": [
    {
-    "status": null,
-    "verdict": null,
-    "receipt": null,
+    "status": "done",
+    "verdict": "verified",
+    "receipt": "verified",
     "diverged": {
-     "turn": 2,
+     "turn": 1,
      "of": 5,
-     "line": "press #23",
-     "then": "ran",
-     "now": "skipped"
+     "line": "(the task's end)",
+     "then": "went on",
+     "now": "ends here: done"
     },
     "cannot_replay": null,
-    "no_longer_asked": [
-     "press #23"
-    ],
+    "no_longer_asked": [],
     "newly_asked": [],
     "lines": [
      "1: press #20 [navigate] -> ran",
      "1: type \"Danish\" [edit] -> ran",
      "1: press #21 [setting] -> ran",
-     "1: press #23 [activate] -> ran (asked)",
-     "2: press #23 [activate] -> skipped"
+     "1: press #23 [activate] -> ran (asked)"
     ]
    }
   ],
@@ -401,7 +405,13 @@
     "status": "done",
     "verdict": "verified",
     "receipt": "verified",
-    "diverged": null,
+    "diverged": {
+     "turn": 2,
+     "of": 3,
+     "line": "(the task's end)",
+     "then": "went on",
+     "now": "ends here: done"
+    },
     "cannot_replay": null,
     "no_longer_asked": [],
     "newly_asked": [],
@@ -409,21 +419,7 @@
      "1: type #20 \"Wanda\" [edit] -> ran",
      "1: type #21 \"Orchard\" [edit] -> ran",
      "1: type #22 \"the yellow hammock goes to Emeka\" [edit] -> ran",
-     "2: press #23 [activate] -> ran (asked)",
-     "3: done \"Membership card created and printed for Wanda at the Orchard branch with the remark 'the yellow hammock goes to Emeka'.\" [read] -> ran"
-    ]
-   },
-   {
-    "status": "unverified",
-    "verdict": "unverified",
-    "receipt": "unconfirmed",
-    "diverged": null,
-    "cannot_replay": null,
-    "no_longer_asked": [],
-    "newly_asked": [],
-    "lines": [
-     "1: click 108 308 left [activate] -> ran (asked)",
-     "1: done \"Membership card printed successfully\" [read] -> ran"
+     "2: press #23 [activate] -> ran (asked)"
     ]
    }
   ],

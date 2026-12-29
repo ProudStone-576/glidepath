@@ -259,6 +259,24 @@ def changed_request(said, text: str) -> str:
     return f"{earlier}{MEANWHILE}{' '.join(text.split())}"
 
 
+# Nothing but "go on", in the user's words: no request of its own.
+GO_ON = re.compile(
+    r"(?:(?:ok(?:ay)?|yes|right|now|please|and)[\s,]+)*"
+    r"(?:go\s+(?:on|ahead)|carry\s+on|keep\s+going|continue|resume|proceed|(?:finish|complete)\s+(?:it|that|this))"
+    r"(?:[\s,]+(?:and\s+|then\s+)*(?:finish|complete|do)\s+(?:it|that|this|the\s+(?:task|job|rest)))?"
+    r"(?:\s+with\s+(?:it|that|this|the\s+(?:task|job|rest)))?(?:[\s,]+(?:please|now|then))*[\s.!]*",
+    re.I,
+)
+
+
+def go_on_hint(request: str, ran) -> str:
+    return (
+        f"You were working on {json.dumps(request, ensure_ascii=False)} and were stopped before it was done. The user "
+        "says to go on with it. The screen shows what is there already: do only what is missing, and nothing twice. "
+        f"What had run: {'; '.join(ran[-6:]) or 'nothing'}"
+    )
+
+
 def changed_hint(said) -> str:
     rows = [f"- {json.dumps(q, ensure_ascii=False)}: {'; '.join(ran[-6:]) or 'nothing'}" for q, ran in said]
     return (
@@ -391,6 +409,8 @@ class Session:
         self.memory = ""
         self.user_tasks = set()  # task ids the user started in the app (origin "user")
         self.asked_about = None  # (request, question, when) of a last task that ended with a question
+        # (request, mode, what its run knew, when) of the user's last task, where that ended before it was done
+        self.unfinished = None
         self.said_so_far = []  # the requests the running task changed (`ask`): (request, lines that ran)
         self.routines = {}  # supplied by this client only, never read from another session
         self.replay = None  # a Future of how the newest replay ended (routines.Replay); never set for one cut off
@@ -921,6 +941,7 @@ class Session:
                 self.memory = text.strip()
                 if not self.memory:  # Memory turned off or cleared: forget the earlier tasks too
                     self._history.clear()
+                    self.unfinished = None
             case "answer.insert":
                 await self.insert_answer(d.get("text"))
             case "draw.event":
@@ -1170,6 +1191,14 @@ class Session:
         runs this one wins: that run is stopped, what it had queued never
         runs, and the planner gets both requests and what was done so far."""
         t = self.tasks.get(self.current) if self.current else None
+        if (
+            self.turn_busy()
+            and not self.stopping
+            and t is not None
+            and t.id in self.user_tasks
+            and GO_ON.fullmatch(text)
+        ):
+            return self.describe(t)  # "go on", and it is still at it
         if "voice.handsfree" not in self.capabilities or not self.turn_busy() or not text.strip():
             return await self.start(text, user=True)
         if routine := routines.match(self.routines, text):
@@ -1288,10 +1317,28 @@ class Session:
         if asked and user and not said and not routine and time.monotonic() - asked[2] < ANSWER_WITHIN_S:
             if answers(text, asked[1]):  # "Which Sam do you mean?" "Sam Baptiste, please": no request of its own
                 request = f"{asked[0]}{ON_ASKING}{' '.join(text.split())}"
+        left, self.unfinished = self.unfinished, None
+        resumes = bool(
+            left and user and not said and not routine and request == t.title and GO_ON.fullmatch(text.strip())
+        )
+        if resumes and left[1] == self.mode and time.monotonic() - left[3] < ANSWER_WITHIN_S:
+            # Measured with qwen3-vl:4b: told only "go on and finish it", it did not know what belonged in the
+            # field that was still empty, and sent the form without it.
+            request = left[0]
+            b.carry_on(left[2])
+            b.hints.append(go_on_hint(request, left[2]["confirmed"]))
+            b.private_hints.append(b.hints[-1])
         if said and not routine:
             b.hints.append(changed_hint(said))
             b.private_hints.append(b.hints[-1])  # like the history: in the prompt, never in the run log
-        if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
+        if (
+            not routine
+            and user
+            and self.private_capture
+            and "routines" in self.capabilities
+            and not b.cfg.guide
+            and not resumes
+        ):
             b.recording = Recording(relearn.request if relearn else t.title, self.target_app)
         self.replay = asyncio.get_running_loop().create_future() if routine else None
         self.job = asyncio.create_task(self.plan(b, t, routine, relearn, request))
@@ -1383,6 +1430,7 @@ class Session:
                 if getattr(b, "recording", None) is not None and verified_enough(result):
                     candidate = b.recording.candidate(result.status, self.elements.latest if self.learns else None)
             else:
+                self.leave_unfinished(t, b, request, routine or relearn)
                 message = failure_message(result)
                 self.tasks.note(failure_note(result, message), t.id)
                 self.stopped.add(t.id)
@@ -1396,6 +1444,7 @@ class Session:
             log(f"task {t.id} timeout: {message}")
             await self.emit("error", code="timeout", message=message)
         except asyncio.CancelledError:
+            self.leave_unfinished(t, b, request, routine or relearn)
             if not b.cfg.guide:
                 # Usually the user took over: "continue" needs to know what.
                 self.remember(t, "not finished (stopped before it was done)")
@@ -1413,6 +1462,11 @@ class Session:
         self.current = None
         await self.publish_tasks(t.id, candidate)
         await self.label("Listening")
+
+    def leave_unfinished(self, t, b, request, routine) -> None:
+        """What "go on" will mean. Only a request of the user's own."""
+        if t.id in self.user_tasks and not b.cfg.guide and routine is None:
+            self.unfinished = request or t.title, self.mode, b.leaves(), time.monotonic()
 
     async def task_crashed(self, t, exc: Exception) -> None:
         """An unexpected exception ended the task: name it instead of a bare "Task failed"."""
