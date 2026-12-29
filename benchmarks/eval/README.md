@@ -203,6 +203,10 @@ After that only C with the 4B model was run, once for each round of fixes:
 | 2551845, seed 2 | 36 of 40 (77-96%) | 23 of 26 | 13 of 14 | 0 | 2 | 14.8 s | 31.9 s |
 | 2551845, seed 3 | 37 of 40 (80-97%) | 23 of 26 | 14 of 14 | 0 | 0 | 11.4 s | 26.0 s |
 
+In the lab (see above, never to be mixed with these) the 16 web tasks of the 26 took the same model 7.9
+minutes at 2551845 and 4.3 minutes at de3303a, with names of a seed of their own each time; both times
+all 16 were right.
+
 Read these with care. The 26 are the tasks the fixes were made with, up to ac91f96 always with the names
 and numbers of seed 1; seeds 2 and 3 have others, which nothing had been fixed with. From ac91f96 on, code does the renaming, making of folders and moving of files
 that a request says word for word, without a model. The user in the test says yes to every
@@ -292,6 +296,11 @@ And the runs after that, fixed as well:
 - After "no, call it …" the name box of the file was still open, the letters went on to another file,
   and that one was renamed. The box is closed first, and F2, Cut and the like on another file than the
   one the user named are refused.
+- "Write the total from this page into my note" was written and saved after three answers, and the model
+  opened File and pressed Save again for up to nine more. It is now told as a fact that the note is saved,
+  which the editor's own mark shows, and what is saved is not saved again. In 16 of 396 recorded runs the
+  model made the same press on the same screen three times or more, with steps in between that led back
+  there, and none of them came to anything by it: the third time does not run, the fourth ends the task.
 - `open "the page of the branch that has the most kettles left"`: which one is meant, and no name.
 - The tokens and the model's time were missing for answers that were not read to their end,
   which the runs at ac916bb and ac91f96 did for nearly every one. They are not in the table.

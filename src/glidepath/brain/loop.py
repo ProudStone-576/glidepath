@@ -1775,6 +1775,7 @@ class Brain:
         fresh = self._new_on_screen(table)
         if fresh:  # the picture hardly changed, and yet something came
             self.feedback[:] = [f for f in self.feedback if not f.startswith(NO_CHANGE)]
+        self.feedback += self._facts()
         parts = dict(
             task=self.task,
             frame=frame,
@@ -2132,6 +2133,10 @@ class Brain:
         i = len(self._turn_actions)
         self._turn_actions.append(_action(cmd))
         return self._repeat_streak >= 1 and self._turn_actions == self._prev_actions[: i + 1]
+
+    def _facts(self) -> list[str]:
+        """What code knows of the state of the task, for the next answer."""
+        return []
 
     async def _let_it_load(self) -> None:
         """The same press twice, and nothing came of it: the page may still be

@@ -1107,6 +1107,7 @@ ONLY_LOOKED = re.compile(r"(?:open|scroll|wait|say)\b")
 BRING_BACK = 2  # how often the named document is put in front again before the user is asked
 OUTSIDE_STEPS = 1  # steps the user did not ask for, refused and gone on from; the next one ends the task
 AGREES = re.compile(r"(?i)^(ok|okay|yes|ja|oui|s[ií]|confirm|continue|proceed|sure|accept|agree)\b")  # to a question
+ROUNDS = 3  # the same press on the same screen, with other steps in between, does not run this time
 MAX_ALREADY_DONE = 3  # presses of what has been done already, before the task ends whatever the check says
 
 
@@ -1180,6 +1181,9 @@ class SessionBrain(Brain):
         self._notes: dict[str, str | None] = {}  # window title: its text when this task came to it
         self._marked: set[str] = set()  # titles whose editor marked them as unsaved
         self._saved = False  # saving was the last thing done to what was typed
+        self._saved_told = 0  # how often a note was to be saved again with nothing new in it
+        self._rounds: dict[tuple, int] = {}  # a press, and the whole screen it was made on: how often
+        self._round: tuple | None = None  # the last of them
         self._as_wanted: dict[str, int] = {}  # switches it would have moved away from what the user wants
         self._renamed_told = 0  # presses of a control that says by its new name that it is done
         self._old_number_told = False
@@ -1775,6 +1779,60 @@ class SessionBrain(Brain):
             else ""
         )
 
+    def _saved_as_written(self) -> str:
+        """The title of the note in front, when what this task wrote is in it
+        and its editor, which marks what is not saved, marks nothing."""
+        table = self.elements.latest if self.elements is not None else None
+        title = (table.window or "") if table is not None else ""
+        if not self._saved or title not in self._marked:
+            return ""
+        text = self._note_text(table) or ""
+        return title if any(t.strip() and t.strip() in text for t in self._typed_in_task) else ""
+
+    def _facts(self) -> list[str]:
+        if title := self._saved_as_written():
+            return [f"What you wrote is in {quote(title[:80])}, and it is saved. If nothing else is left, write done."]
+        return []
+
+    def _times_round(self, cmd) -> int:
+        """How often this press was made before on this very screen, with other
+        steps in between that led back to it. Measured on Windows: 16 of 396
+        runs did that three times or more, up to 15 answers long, and none of
+        them came to anything by it. At once again is `_repeats`."""
+        el = command_element(cmd)
+        if self._turn_actions or el is None or self.table is None or str(el.get("role") or "") in TEXT_ROLES:
+            return 0
+        screen = tuple(
+            (e.get("role"), element_name(e), str(e.get("value") or "")) for e in self.table.elements.values()
+        )
+        here = (cmd.verb, element_describe(el), self.table.window, screen)
+        if here == self._round and self._rounds[here] < ROUNDS:
+            return 0
+        self._round = here
+        self._rounds[here] = self._rounds.get(here, 0) + 1
+        return self._rounds[here] - 1
+
+    def _skips_round(self, cmd, timing, assessment) -> bool:
+        """What was saved is not saved again, and nobody walks in a circle."""
+        if self._saves(cmd) and (title := self._saved_as_written()):
+            self._saved_told += 1
+            times, end = self._saved_told, f"{quote(title[:80])} is saved"
+            why = f"{end} already, and nothing was written since. If nothing else is left, write done."
+        elif (times := self._times_round(cmd) - ROUNDS + 2) > 0:
+            end = "The same steps lead back to the same screen"
+            why = (
+                f"you did it {ROUNDS - 1} times on this same screen, and what came after led back here. "
+                "Do something else, or write done if nothing is left."
+            )
+        else:
+            return False
+        self._not_run(cmd)
+        self._failure(failures.ALREADY_DONE, times <= 1, verb=cmd.verb, attempt=times)
+        if times > 1:
+            self._done_summary = end
+        self._soft_skip(cmd, timing, assessment, why, hold=True)
+        return True
+
     def skips_done(self, cmd, timing, assessment, targets) -> bool:
         """The same consequential step once more, after the screen answered the
         first and with nothing new entered. Measured in benchmarks/eval: "Sign
@@ -1804,6 +1862,8 @@ class SessionBrain(Brain):
                 return True
         if scope.again:
             return False
+        if self._skips_round(cmd, timing, assessment):
+            return True
         if scope.many:
             return self._skips_pressed(cmd, timing, assessment)
         effect, el = effect_of(cmd, targets, True)

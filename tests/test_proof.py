@@ -182,6 +182,40 @@ def test_a_task_ends_where_the_note_proves_it(monkeypatch):
     assert len(ran) > len(turns[0])
 
 
+def test_what_is_saved_is_not_saved_again_and_again(monkeypatch):
+    """Measured on Windows with qwen3-vl:4b: "write the total from this page into my note" was written and saved after
+    three answers, and it went on to File and Save for nine more. No code can tell which number is the total."""
+    screens = [note("birch.txt - Notepad", "Milk"), note("*birch.txt - Notepad", "Milk\nTotal due: 751.94")]
+    screens.append(note("birch.txt - Notepad", "Milk\nTotal due: 751.94"))
+    save = ["press ctrl+s"]
+    turns = [['type #1 "Total due: 751.94"', *save], ["press #2", *save], ["press #2", *save], ["press #2", *save]]
+    task = "write the total from this page at the end of my open note birch and save the note"
+    ran, _, final, prompts = asyncio.run(session(monkeypatch, task, turns, screens, step_done=0.0))
+    assert ran.count("press ctrl+s") == 1, ran
+    assert "it is saved" not in prompts[0] and '"birch.txt - Notepad", and it is saved' in prompts[1]
+    assert final["receipt"]["verdict"] == "unconfirmed"  # it does not claim more than it knows
+
+
+def test_nothing_is_said_to_be_saved_that_is_not(monkeypatch):
+    screens = [note("birch.txt - Notepad", "Milk"), note("*birch.txt - Notepad", "Milk\nTotal due: 751.94")]
+    turns = [['type #1 "Total due: 751.94"', "press ctrl+s"], ["press ctrl+s"], ["wait 1"]]
+    task = "write the total from this page at the end of my open note birch and save the note"
+    ran, _, _, prompts = asyncio.run(session(monkeypatch, task, turns, screens, step_done=0.0))
+    assert ran.count("press ctrl+s") == 2 and "it is saved" not in prompts[1], ran
+
+
+@pytest.mark.parametrize("again, times", [("", 4), (", and open it again and again", 6)])
+def test_nobody_walks_in_a_circle(monkeypatch, again, times):
+    """The same press on the same screen, with others in between that lead back to it."""
+    shut = page(("button", "Options", None), ("text", "Nothing is chosen here", None))
+    wide = page(("button", "Close", None), ("text", "There are no options", None))
+    turns = [["press #1"]] * 12
+    ran, _, _, prompts = asyncio.run(
+        session(monkeypatch, "show the options" + again, turns, [shut, wide] * 6, step_done=0.0)
+    )
+    assert len(ran) == times and ("led back here" in prompts[-1]) is not bool(again), ran
+
+
 @pytest.mark.parametrize("more, verdict", [([], "verified"), ([("field", "Which day", "")], "unconfirmed")])
 def test_a_new_form_on_the_page_is_no_end(monkeypatch, more, verdict):
     form = [("field", "Name", "Noor"), ("button", "Go on", None)]

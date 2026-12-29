@@ -443,6 +443,8 @@ class PageHost:
         elif verb == "open" and args["text"].startswith("http"):
             await page.do("Page.navigate", url=args["text"])  # nothing but the task's own site can be reached
             await asyncio.sleep(0.3)
+        elif verb == "open":
+            return f"{args['text']} is not installed"  # as Windows answers, and the brain may try something else
         else:
             return f"{verb} is not part of this lab"
         return None
