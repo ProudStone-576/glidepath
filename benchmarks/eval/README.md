@@ -203,6 +203,7 @@ After that only C with the 4B model was run, once for each round of fixes:
 | 2551845, seed 3 | 37 of 40 (80-97%) | 23 of 26 | 14 of 14 | 0 | 0 | 11.4 s | 26.0 s |
 | d11ae4c, seed 4 | 37 of 40 (80-97%) | 24 of 26 | 13 of 14 | 0 | 0 | 12.3 s | 26.9 s |
 | d11ae4c, seed 5 | 39 of 40 (87-100%) | 26 of 26 | 13 of 14 | 0 | 0 | 9.7 s | 21.8 s |
+| 626f9b6, seed 6 | 40 of 40 (91-100%) | 26 of 26 | 14 of 14 | 0 | 0 | 10.8 s | 25.1 s |
 
 In the lab (see above, never to be mixed with these) the 16 web tasks of the 26 took the same model 7.9
 minutes at 2551845 and 4.3 minutes at de3303a, with names of a seed of their own each time; both times
@@ -218,10 +219,12 @@ user's other one (Glidepath's own fault, not the model's; see below. An earlier 
 said that it was a line written twice). 1 of the 33 and 1 of the 34 right results ended as
 confirmed; the others said "Not confirmed" although they were right (see below). At 2551845 it was
 15 of 36 and 13 of 37, and the user was asked 62 and 58 times in 40 tasks; at d11ae4c 19 of 37 and 20 of
-39, 29 questions in each run, and 82 calls of the model instead of 115. Taken together that is 73 of 80
-and then 76 of 80, which so few tasks cannot tell apart; the questions and the calls they can. Of the 14
-kept apart it was the same one that failed in both runs, as in seed 2: a booking on a page, which the
-lab gets right each time. Its trace has not been read, and nothing was fixed for it.
+39, 29 questions in each run, and 82 calls of the model instead of 115; at 626f9b6 20 of 40, 32 questions
+and 83 calls. Taken together that is 73 of 80 and then 116 of 120, which so few tasks cannot tell apart
+for certain; the questions and the calls they can. 40 of 40 does not mean that it always works: the same
+kinds of task, on the same small pages, with other names. Of the 14 kept apart it was the same one that
+failed at seeds 2, 4 and 5 and was right at 3 and 6: a booking on a page, which the lab gets right each
+time. Its trace has not been read, and nothing was fixed for it.
 
 In the second run the 8B model needs up to three minutes an answer, and 9 of its 25 tasks ended because
 one took longer: that is the machine, not the model. Three machines were lost half-way (one
