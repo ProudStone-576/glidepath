@@ -1,0 +1,11 @@
+{
+  "name": "2026-12-23-reread",
+  "date": "2026-12-23, later",
+  "before": "d6b58ff26bdf21b6003bcc9760debba50c99f8c9",
+  "after": "c1941a9a1ddf370bff947a42061c29c3a80daa0b",
+  "run": 51431928603,
+  "url": "https://github.com/ProudStone-576/glidepath/actions/runs/51431928603",
+  "changed": {
+    "press by number: sent to acknowledged": "only the pressed control is checked again, not its whole app"
+  }
+}

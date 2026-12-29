@@ -67,7 +67,7 @@ static class VoiceTest {
                 done.TrySetResult(true);
             if (item.ContainsKey("warning")) done.TrySetException(new Exception((string)item["warning"]));
         })) {
-            var host = session.Run(new Request { Model = "fake:demo", Key = "", Mode = "dry-run", Transcriber = "fake:search" });
+            var host = session.Run(new Request { Model = "fake:demo", Mode = "dry-run", Transcriber = "fake:search" });
             var timeout = Task.Delay(60000);
             if (await Task.WhenAny(ready.Task,host,timeout) != ready.Task) {
                 if (host.IsCompleted) await host;

@@ -3,6 +3,8 @@
 
     python3 scripts/ci/gate.py pins [--out FILE]   every Python dependency is pinned exactly;
                                                    writes them (markers dropped) for pip-audit
+    python3 scripts/ci/gate.py exceptions [--args] the advisories pip-audit leaves out still qualify;
+                                                   --args prints them as pip-audit arguments
     python3 scripts/ci/gate.py leaks               no machine paths or personal emails in tracked text files
     python3 scripts/ci/gate.py conflicts           no merge conflict markers in any tracked text file
     python3 scripts/ci/gate.py workflows           workflow policy: no pull_request_target, actions
@@ -51,13 +53,46 @@ def pins(out: Path | None) -> list[str]:
     return problems
 
 
+# ---------------------------------------------------------------- exceptions
+# Advisories with no fixed release yet, in code Glidepath never calls. Each is
+# for one version of one package and ends by itself: the gate fails when the pin
+# moves (delete the entry) or when a tracked Python file starts to use `unused`.
+AUDIT_EXCEPTIONS = [
+    {
+        "id": "GHSA-rr9w-vmjp-9cg9",  # CVE-2026-137940, published 22 Dec 2026
+        "pin": "pillow==13.0.0",
+        "unused": "Image" + "Math",  # split, so this file does not match itself
+        "why": "an integer division by -1 there can crash the process; fixed upstream, in no release yet",
+    },
+]
+
+
+def exceptions() -> list[str]:
+    """Every advisory left out of pip-audit still has to be: same pin, code still unused."""
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    reqs = list(data["project"].get("dependencies", []))
+    for extra in data["project"].get("optional-dependencies", {}).values():
+        reqs += extra
+    pinned = {r.split(";", 1)[0].replace(" ", "").lower() for r in reqs}
+    problems = []
+    for e in AUDIT_EXCEPTIONS:
+        if e["pin"] not in pinned:
+            problems.append(f"{e['id']}: {e['pin']} is no longer pinned; delete its AUDIT_EXCEPTIONS entry")
+        for path in tracked_text_files(skip=()):
+            if path.suffix == ".py" and e["unused"] in path.read_text(encoding="utf-8", errors="replace"):
+                problems.append(f"{path.relative_to(ROOT)}: uses {e['unused']}, which {e['id']} makes unsafe")
+    return problems
+
+
 # ---------------------------------------------------------------- leaks
 # A home folder of a real machine, and an email that is not a placeholder or
 # a GitHub noreply address. The same rules the public tree is exported under.
 MACHINE_PATH = re.compile(
     r"/Users/(?!Shared\b)[A-Za-z0-9._-]+|/home/[a-z][a-z0-9._-]+|[A-Z]:\\{1,2}Users\\{1,2}(?!runneradmin\b)\w+"
 )
-EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[A-Za-z][\w.-]*")
+# At most 64 characters before the @, as in real addresses: unbounded, one long
+# line of data (base64) took the check over a minute.
+EMAIL = re.compile(r"[\w.+-]{1,64}@[\w-]+\.[A-Za-z][\w.-]*")
 EMAIL_OK = re.compile(r"@(example\.(com|org|net)|users\.noreply\.github\.com)$")
 SKIP_DIRS = ("docs/",)  # the website: generated from a template the export already scanned
 
@@ -187,12 +222,19 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("pins")
     p.add_argument("--out", type=Path)
+    x = sub.add_parser("exceptions")
+    x.add_argument("--args", action="store_true", help="print pip-audit arguments instead of checking")
     sub.add_parser("leaks")
     sub.add_parser("conflicts")
     sub.add_parser("workflows")
     args = ap.parse_args(argv)
     if args.cmd == "pins":
         problems = pins(args.out)
+    elif args.cmd == "exceptions":
+        if args.args:
+            print(" ".join(f"--ignore-vuln {e['id']}" for e in AUDIT_EXCEPTIONS))
+            return 0
+        problems = exceptions()
     elif args.cmd == "leaks":
         problems = leaks()
     elif args.cmd == "conflicts":

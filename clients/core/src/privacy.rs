@@ -73,7 +73,7 @@ pub enum Refusal {
 
 pub const CROP_PADDING_PT: f64 = 8.0;
 
-fn intersect(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
+pub(crate) fn intersect(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
     let x1 = a[0].max(b[0]);
     let y1 = a[1].max(b[1]);
     let x2 = (a[0] + a[2]).min(b[0] + b[2]);
@@ -278,6 +278,27 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
         walk(r, binding, frame, &mut found);
     }
     found.sort_by_key(|(g, n)| (*g, n.rect[1], n.rect[0]));
+    // An open menu of a classic program is part of its window and a window of
+    // its own: every item came twice. Nothing tells the two apart, not even a
+    // press (it takes the first), so one of them is listed.
+    let same = |a: &AxNode, b: &AxNode| {
+        a.rect == b.rect
+            && a.role == b.role
+            && a.enabled == b.enabled
+            && (&a.title, &a.label, &a.placeholder, &a.id, &a.value)
+                == (&b.title, &b.label, &b.placeholder, &b.id, &b.value)
+    };
+    let mut listed: Vec<(u8, &AxNode)> = Vec::with_capacity(found.len());
+    for (g, n) in found {
+        let twins = listed
+            .iter()
+            .rev()
+            .take_while(|(_, l)| l.rect[1] == n.rect[1] && l.rect[0] == n.rect[0]);
+        if !twins.into_iter().any(|(_, l)| same(l, n)) {
+            listed.push((g, n));
+        }
+    }
+    let found = listed;
     let truncated = found.len() > MAX_ELEMENTS;
     let table = found
         .into_iter()
@@ -477,6 +498,24 @@ mod tests {
             None,
             "only our own window"
         );
+    }
+
+    #[test]
+    fn a_control_that_comes_twice_is_listed_once() {
+        // An open menu, read as a part of its window and as a window of its own.
+        let item = || node("menuitem", "Save", APP, [10, 40, 90, 20]);
+        let mut bar = node("menuitem", "File", APP, [10, 0, 40, 20]);
+        bar.children = vec![item(), node("menuitem", "Exit", APP, [10, 60, 90, 20])];
+        let mut off = item();
+        off.enabled = false; // not the same: this one cannot be used
+        let under = node("button", "Save", APP, [10, 40, 90, 20]);
+        let (table, _) = element_table(&[bar, item(), off, under], APP, [400, 300]);
+        let rows: Vec<_> = table
+            .iter()
+            .map(|e| (e.role.as_str(), e.title.as_deref().unwrap(), e.enabled))
+            .collect();
+        assert_eq!(rows.iter().filter(|r| **r == ("menuitem", "Save", None)).count(), 1);
+        assert_eq!(rows.len(), 5, "{rows:?}");
     }
 
     #[test]

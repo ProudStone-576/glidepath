@@ -7,9 +7,12 @@
 //! backends behind the traits in [`backend`].
 
 pub mod backend;
+pub mod demo;
+pub mod draw;
 pub mod fakes;
 pub mod lines;
 pub mod media;
+pub mod names;
 pub mod plan;
 pub mod privacy;
 pub use glidepath_protocol as protocol;

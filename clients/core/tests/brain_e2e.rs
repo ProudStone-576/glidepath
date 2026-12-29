@@ -53,6 +53,11 @@ fn brain() -> Option<FakeBrain> {
 
 /// The brain as the desktop app starts it: with the app's owner token.
 fn brain_with_owner(owner: Option<&str>) -> Option<FakeBrain> {
+    brain_with(owner, None)
+}
+
+/// `script`: what the scripted planner answers, instead of the demo.
+fn brain_with(owner: Option<&str>, script: Option<&std::path::Path>) -> Option<FakeBrain> {
     let Ok(python) = std::env::var("GLIDEPATH_PYTHON") else {
         eprintln!("skipped: set GLIDEPATH_PYTHON to a Python with the brain installed");
         return None;
@@ -64,10 +69,14 @@ fn brain_with_owner(owner: Option<&str>) -> Option<FakeBrain> {
     if let Some(token) = owner {
         command.env("GLIDEPATH_OWNER_TOKEN", token);
     }
+    if let Some(path) = script {
+        command.env("GLIDEPATH_FAKE_SCRIPT_FILE", path);
+    }
     let mut child = command
         .arg(root.join("clients/scripts/fake_brain.py"))
         .arg("--data-dir")
         .arg(&data)
+        .args(script.map(|_| "--provider=fake:script"))
         .current_dir(&root)
         .env_remove("OPENAI_API_KEY")
         .env_remove("ANTHROPIC_API_KEY")
@@ -420,5 +429,182 @@ fn live_mode_hears_an_utterance_and_acts_on_the_focused_app() {
         h.ax_reads.borrow().iter().all(|b| *b == APP),
         "only the focused app was read"
     );
+    // Typed into the same conversation: the live model answers, no task starts.
+    c.send_live_text("the second one, please").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        assert!(Instant::now() < deadline, "no answer to typed text: {:?}", c.log);
+        match c.pump(Duration::from_millis(100)).unwrap() {
+            Some(BrainEvent::LiveTranscript(t)) if t.role == "agent" && t.is_final => break,
+            Some(BrainEvent::Error(e)) => panic!("{e:?}"),
+            Some(BrainEvent::TaskUpdated(t)) => panic!("a task started: {t:?}"),
+            _ => {}
+        }
+    }
     c.stop_live().unwrap();
+}
+
+/// Teach me with the real brain: the planner's drawings go through the
+/// brain's own checks, come back as commands and land on the overlay, on the
+/// element they name; the brain hears that the user cleared them.
+#[test]
+fn the_real_brain_draws_on_the_overlay_in_guide_mode() {
+    use glidepath_client_core::draw::{Change, Mark};
+    use glidepath_client_core::privacy::{AxNode, WindowInfo};
+    use glidepath_client_core::safety::{UserEvent, UserEventKind};
+    use std::{cell::RefCell, rc::Rc};
+
+    let script = repo().join(".scratch/draw-script.txt");
+    std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+    std::fs::write(
+        &script,
+        "circle #1 \"Press Save\" color=green @save keep\nstep 1 40 60 \"Start here\"\nanswer \"## Saving\\nPress **Save** to keep it.\"\nsay \"Press Save.\"\ndone\n",
+    )
+    .unwrap();
+    let Some(b) = brain_with(None, Some(&script)) else {
+        return;
+    };
+    let (mut backends, h) = fakes::backends(None);
+    let mut capture = fakes::FakeCapture::new();
+    capture.windows = vec![WindowInfo {
+        owner: APP,
+        rect: [0.0, 0.0, 1280.0, 800.0],
+        on_screen: true,
+    }];
+    backends.capture = Box::new(capture);
+    h.tree.borrow_mut().push(AxNode {
+        role: "button".into(),
+        title: Some("Save".into()),
+        enabled: true,
+        owner: Some(APP),
+        rect: [600, 400, 80, 30],
+        ..Default::default()
+    });
+    let mut cfg = ClientConfig::new("glidepath-windows/0.1");
+    cfg.mode = Mode::Guide;
+    cfg.screen_elements = true;
+    let t = WsTransport::connect(&b.url, Duration::from_secs(5)).unwrap();
+    let mut c = Client::new(cfg, t, backends);
+    let marks: Rc<RefCell<Vec<Mark>>> = Rc::default();
+    let sink = marks.clone();
+    c.drawer = Some(Box::new(move |change| {
+        if let Change::Add(m) = change {
+            sink.borrow_mut().push(m.clone());
+        }
+    }));
+    c.start(Duration::from_secs(5)).unwrap();
+    c.capture_once().unwrap();
+    c.send_text("where do I save this?").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut last = Instant::now();
+    while marks.borrow().len() < 3 {
+        assert!(
+            Instant::now() < deadline,
+            "{:?} {:?} {:?}",
+            marks.borrow(),
+            c.results,
+            c.log
+        );
+        c.pump(Duration::from_millis(100)).unwrap();
+        if last.elapsed() > Duration::from_millis(500) {
+            c.capture_once().unwrap();
+            last = Instant::now();
+        }
+    }
+    let marks = marks.borrow();
+    let circle = marks.iter().find(|m| m.shape == "circle").expect("a circle");
+    let [a, z] = [circle.points[0], circle.points[1]];
+    assert!(
+        a[0] < 600.0 && a[1] < 400.0 && z[0] > 680.0 && z[1] > 430.0,
+        "{circle:?}"
+    );
+    assert_eq!((circle.text.as_deref(), circle.life_ms), (Some("Press Save"), None));
+    let answer = marks.iter().find(|m| m.shape == "answer").expect("an answer");
+    assert_eq!(answer.text.as_deref(), Some("## Saving\nPress **Save** to keep it."));
+    assert!(c.results.iter().all(|r| r.ok), "{:?}", c.results);
+    c.on_user_event(UserEvent {
+        kind: UserEventKind::KeyDown { escape: true },
+        tag: 0,
+        t: 1.0,
+    })
+    .unwrap();
+    // The brain takes the report: no protocol error comes back.
+    for _ in 0..5 {
+        if let Some(BrainEvent::Error(e)) = c.pump(Duration::from_millis(100)).unwrap() {
+            panic!("{e:?}");
+        }
+    }
+    assert!(h.posted.borrow().is_empty(), "nothing was clicked or typed");
+}
+
+#[test]
+fn a_demonstration_comes_back_as_a_routine_or_in_words_why_not() {
+    use glidepath_client_core::demo::{Input, Seen};
+    let Some(b) = brain() else { return };
+    let node = |role: &str, title: &str, x: i64| AxNode {
+        role: role.into(),
+        title: Some(title.into()),
+        enabled: true,
+        owner: Some(APP),
+        rect: [x, 100, 80, 30],
+        ..Default::default()
+    };
+    let show = |clicks: &[f64]| {
+        let (backends, h) = fakes::backends(Some(APP));
+        *h.tree.borrow_mut() = vec![node("button", "Library", 0), node("field", "Search songs", 100)];
+        let mut cfg = ClientConfig::new("glidepath-test/0.1");
+        (cfg.routines, cfg.learn) = (Some(vec![]), true);
+        cfg.scope = CaptureScope::Private {
+            display: 1,
+            binding: APP,
+            name: "Player".into(),
+        };
+        let t = WsTransport::connect(&b.url, Duration::from_secs(5)).unwrap();
+        let mut c = Client::new(cfg, t, backends);
+        assert!(c.start(Duration::from_secs(5)).unwrap().routines_learn);
+        let mut d = c.demonstrate("find tame impala").unwrap();
+        for (i, x) in clicks.iter().enumerate() {
+            let t = i as f64;
+            let input = Input::Click { x: *x, y: 110.0 };
+            c.watch(&mut d, [Seen { input, t }], t);
+        }
+        h.tree.borrow_mut()[1].value = Some("tame impala".into());
+        c.watch(
+            &mut d,
+            [Seen {
+                input: Input::Typed,
+                t: 9.0,
+            }],
+            9.0,
+        );
+        h.tree.borrow_mut().push(node("button", "Shuffle", 200));
+        c.end_demonstration(&mut d).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            match c.pump(Duration::from_millis(100)).unwrap() {
+                Some(BrainEvent::RoutineReview(r)) => return r,
+                Some(BrainEvent::Error(e)) => panic!("{e:?}"),
+                _ => {}
+            }
+        }
+        panic!("no answer: {:?}", c.log);
+    };
+    let review = show(&[10.0, 110.0]);
+    assert_eq!(review.reason, None);
+    assert_eq!(
+        review.routine.unwrap(),
+        serde_json::json!({
+            "request": "find tame impala",
+            "target": "Player",
+            "steps": [
+                {"action": "press", "role": "button", "label": "Library"},
+                {"action": "type", "role": "field", "label": "Search songs", "word": 2, "words": 2},
+            ],
+            "before": [{"role": "field", "title": "Search songs"}],
+            "after": {"appeared": [{"role": "button", "title": "Shuffle"}]},
+        })
+    );
+    let review = show(&[]);
+    assert!(review.routine.is_none());
+    assert!(review.reason.unwrap().contains("only the AI can do"));
 }

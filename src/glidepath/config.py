@@ -95,6 +95,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Where the screen and the voice go: a cloned repo must not pick
         # another company than the one the user chose.
         "provider",
+        "stronger_provider",
         "stt",
         "stt_early",
         # Live mode streams screen frames and the microphone to live_provider,
@@ -201,6 +202,13 @@ class Config:
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
+    # How the planner is asked: "lines" (a picture, the full manual, free command
+    # lines), "steps" (a few bounded choices among the controls on screen,
+    # brain/steps.py), "step" (one at a time) or "auto" (steps for models on
+    # this computer).
+    planner: str = "auto"
+    # A stronger model for the turns where a step planner got stuck: "" = none.
+    stronger_provider: str = ""
 
     # safety
     risk_threshold: float = 0.6  # normalized 0..1; at or above needs confirmation
@@ -217,6 +225,8 @@ class Config:
     # progress (server/dispatch.py, up to ADAPTIVE_MAX_TURNS unless max_turns
     # is set). Scripted (fake:) planners skip it: their turns are counted.
     outcome_checks: bool = True
+    # Press what the request says word for word ("archive report 48", one such button) without a model.
+    direct_steps: bool = True
     # Browser facts for outcome checks (glidepath/browser.py): the address,
     # title, media state, selection and filled fields of the page in front of
     # the browser `glidepath browser` started on Glidepath's own profile, read

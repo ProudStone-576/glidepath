@@ -519,6 +519,62 @@ fn drive_fixture_click_type_click() {
     assert!(input.held().is_empty());
 }
 
+/// Two tasks that click one place in a row (a correction does that) make two
+/// clicks. Without `apart` Windows pairs them: the same two clicks select the
+/// word, and what is typed next replaces it. On a file they open it.
+#[test]
+fn two_clicks_on_one_spot_are_no_double_click() {
+    if !enabled() {
+        return;
+    }
+    use glidepath_client_core::backend::Input;
+    use glidepath_client_core::{lines, plan};
+    win::init().unwrap();
+    let fx = fixture();
+    let target = win::find_target("glidepath-fixture").unwrap();
+    assert_eq!(target.pid, fx.pid);
+    let (_, window) = win::probe::windows()
+        .into_iter()
+        .find(|(_, w)| w.owner == target && w.on_screen)
+        .expect("fixture window");
+    let map = plan::Mapping {
+        region: window.rect,
+        frame: [440, 200],
+    };
+    let _monitor = win::monitor::Monitor::start().unwrap();
+    let mut input = win::input::WinInput::default();
+    let mut run = |line: &str, apart: bool| {
+        if apart {
+            let (x, y) = map.to_global(164, 24).unwrap();
+            input.apart(x, y).unwrap();
+        }
+        let events = plan::plan(&lines::parse(line).unwrap(), &map).unwrap();
+        input.post(&events, Mode::Drive, Some(target)).unwrap();
+    };
+    const WORD: &str = "abcdefghijklmnopqrstuvwxyz0123456789";
+    let mut typed_after_two_clicks = |apart: bool| {
+        run("click 164 24", false);
+        run(&format!("type \"{WORD}\""), false);
+        std::thread::sleep(Duration::from_millis(900));
+        run("click 164 24", false);
+        run("click 164 24", apart);
+        std::thread::sleep(Duration::from_millis(150));
+        run("type \"+\"", false);
+        std::thread::sleep(Duration::from_millis(150));
+        run("click 160 128", false);
+        let said = fx.out.recv_timeout(Duration::from_secs(3)).unwrap();
+        std::thread::sleep(Duration::from_millis(900));
+        said
+    };
+    assert_eq!(typed_after_two_clicks(false), "pressed name=+", "Windows pairs them");
+    let said = typed_after_two_clicks(true);
+    assert_eq!(
+        said.len(),
+        "pressed name=".len() + 1 + WORD.len() + 1,
+        "nothing was replaced: {said:?}"
+    );
+}
+
 /// `open "Notepad"` in Take over starts Notepad through the Windows shell, by
 /// name only, or brings an open Notepad forward; a path or command line is
 /// refused before anything starts.
@@ -570,7 +626,24 @@ fn open_starts_an_app_by_name_and_refuses_command_lines() {
 /// Gives the fixture keyboard focus, as the user's last click would. Windows
 /// lets a background process take focus only sometimes, so when asking is not
 /// enough this clicks the window's title bar for real.
+/// On a busy desktop (a CI runner's console, an app a test before this one
+/// started) another window can take the front right after: this asks again
+/// until the fixture has kept it for a moment.
 fn bring_to_front(target: TargetBinding) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut kept = 0;
+    while kept < 3 && Instant::now() < deadline {
+        if focused() == Some(target) {
+            kept += 1;
+            std::thread::sleep(Duration::from_millis(150));
+        } else {
+            kept = 0;
+            ask_for_front(target);
+        }
+    }
+}
+
+fn ask_for_front(target: TargetBinding) {
     use glidepath_client_core::backend::Input;
     use glidepath_client_core::{lines, plan};
     use windows::Win32::UI::WindowsAndMessaging::{SW_RESTORE, SetForegroundWindow, ShowWindow};
@@ -601,7 +674,34 @@ fn bring_to_front(target: TargetBinding) {
 }
 
 fn focused() -> Option<TargetBinding> {
-    win::backends(None, false).unwrap().capture.foreground()
+    // SAFETY: reads the current foreground window handle; no ownership taken.
+    let hwnd = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    if hwnd.0.is_null() {
+        return None;
+    }
+    let (pid, _) = win::probe::owner_of(hwnd);
+    Some(TargetBinding {
+        pid,
+        start_time: win::probe::start_time(pid)?,
+    })
+}
+
+/// What is on screen, topmost first, for a failure message.
+fn on_screen() -> String {
+    win::probe::windows()
+        .into_iter()
+        .filter(|(_, w)| w.on_screen)
+        .map(|(_, w)| {
+            let image = win::probe::image_path(w.owner.pid).unwrap_or_default();
+            format!(
+                "{} {} {:?}",
+                w.owner.pid,
+                image.rsplit('\\').next().unwrap_or(""),
+                w.rect
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 fn frontmost_now(skip: &[u32]) -> Option<TargetBinding> {
@@ -623,14 +723,18 @@ fn whole_screen_preview_sends_the_frontmost_apps_table_to_the_brain() {
     std::fs::write(&script, "done \"nothing yet\"\n").unwrap();
     let Some((_brain, url)) = brain(&script) else { return };
     win::init().unwrap();
+    // Before the fixture starts: it lives in this test's build folder, so
+    // afterwards it would count as one of the client's own windows.
+    let skip = win::own_processes();
     let _fx = fixture();
     let target = win::find_target("glidepath-fixture").unwrap();
-    let skip = win::own_processes();
     bring_to_front(target);
     assert_eq!(
         frontmost_now(&skip),
         Some(target),
-        "the fixture must be the frontmost window for this test"
+        "the fixture must be the frontmost window for this test; in front {:?}, on screen: {}",
+        focused(),
+        on_screen()
     );
 
     let mut b = win::backends(None, false).unwrap();
@@ -694,14 +798,16 @@ fn whole_screen_take_over_types_and_presses_by_number() {
     }
     use glidepath_client_core::transport::{Incoming, Transport, mem_pair};
     win::init().unwrap();
+    let skip = win::own_processes(); // before the fixture: see the test above
     let fx = fixture();
     let target = win::find_target("glidepath-fixture").unwrap();
-    let skip = win::own_processes();
     bring_to_front(target);
     assert_eq!(
         frontmost_now(&skip),
         Some(target),
-        "the fixture must be the frontmost window for this test"
+        "the fixture must be the frontmost window for this test; in front {:?}, on screen: {}",
+        focused(),
+        on_screen()
     );
 
     let mut cfg = ClientConfig::new(CLIENT_NAME);
@@ -783,14 +889,26 @@ fn whole_screen_take_over_types_and_presses_by_number() {
 }
 
 /// Live mode's audio on this machine's default devices: one second of the
-/// microphone arrives as 50 ms frames, and a short tone plays to the end.
+/// microphone arrives as 50 ms frames, and a short tone plays to the end. On a
+/// machine without one of the two, opening it says so in words.
 #[test]
 fn live_audio_records_the_microphone_and_plays_speech() {
     if !enabled() {
         return;
     }
-    use win::audio::{FRAME_BYTES, Player, Recorder};
-    let mut mic = Recorder::start().expect("a microphone");
+    use win::audio::{NO_MICROPHONE, NO_SPEAKERS, Player, Recorder};
+    match win::audio::microphones() {
+        0 => assert_eq!(Recorder::start().err().as_deref(), Some(NO_MICROPHONE)),
+        _ => records(Recorder::start().expect("a microphone")),
+    }
+    match win::audio::speakers() {
+        0 => assert_eq!(Player::open().err().as_deref(), Some(NO_SPEAKERS)),
+        _ => plays(Player::open().expect("speakers")),
+    }
+}
+
+fn records(mut mic: win::audio::Recorder) {
+    use win::audio::FRAME_BYTES;
     let t = Instant::now();
     let mut frames = Vec::new();
     while t.elapsed() < Duration::from_millis(1000) {
@@ -809,8 +927,9 @@ fn live_audio_records_the_microphone_and_plays_speech() {
         "{} frames",
         frames.len()
     );
+}
 
-    let mut speaker = Player::open().expect("speakers");
+fn plays(mut speaker: win::audio::Player) {
     let tone: Vec<u8> = (0..7200)
         .flat_map(|i| ((((i as f32) * 440.0 * std::f32::consts::TAU / 24_000.0).sin() * 1500.0) as i16).to_le_bytes())
         .collect();
@@ -869,6 +988,20 @@ fn hit_tests_name_the_window_and_control_a_click_would_land_on() {
         "a control, not the whole window: {rect:?}"
     );
 
+    // Its button read again by itself: what the whole read says of it.
+    let frame = [440, 200];
+    let tree = b.ax.tree(a, window.rect, frame).unwrap();
+    let (table, _) = privacy::element_table(&tree, a, frame);
+    let button = table
+        .iter()
+        .find(|e| e.role == "button" && e.x < 160 && e.x + e.w > 160)
+        .unwrap();
+    let alone =
+        b.ax.reread(a, button, window.rect, frame)
+            .expect("the button is in view");
+    assert_eq!((&alone.role, &alone.title), (&button.role, &button.title));
+    assert_eq!(alone.rect, [button.x, button.y, button.w, button.h]);
+
     // A second fixture on top: the same point now belongs to it wherever it covers.
     let second = fixture();
     let b2 = loop {
@@ -888,7 +1021,112 @@ fn hit_tests_name_the_window_and_control_a_click_would_land_on() {
         "still agree with a window on top"
     );
     println!("point owned by {:?} (first {}, second {})", now, a.pid, second.pid);
+    let covered = now != Some(a.pid);
+    assert_eq!(
+        b.ax.reread(a, button, window.rect, frame).is_none(),
+        covered,
+        "a covered control is left to the whole read"
+    );
     drop(first);
+}
+
+/// The user shows a task: real clicks and keys through the hooks, resolved by
+/// UI Automation. The button becomes a step with its name, the password field
+/// ends the recording, and nothing of what was typed or held comes out.
+#[test]
+fn a_shown_task_names_the_button_and_never_the_password_field() {
+    if !enabled() {
+        return;
+    }
+    use glidepath_client_core::demo::{Demonstration, Rule};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN,
+        MOUSEEVENTF_LEFTUP, MOUSEINPUT, SendInput, VIRTUAL_KEY,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::SetCursorPos;
+    win::init().unwrap();
+    let fx = fixture();
+    let app = loop {
+        if let Ok(t) = win::find_target("glidepath-fixture")
+            && t.pid == fx.pid
+        {
+            break t;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    bring_to_front(app);
+    let mut b = win::backends(Some(app), false).unwrap();
+    let (_, window) = win::probe::windows()
+        .into_iter()
+        .find(|(_, w)| w.owner == app && w.on_screen)
+        .expect("fixture window");
+    let place = |x: f64, y: f64| {
+        (
+            window.rect[0] + x * window.rect[2] / 440.0,
+            window.rect[1] + y * window.rect[3] / 200.0,
+        )
+    };
+    let _monitor = win::monitor::Monitor::start().unwrap();
+    let mut d = Demonstration::start(&mut b, app, vec![], "press the button").unwrap();
+    let showing = win::monitor::Showing::start().unwrap();
+    // Untagged, as a person's input is.
+    let send = |inputs: &[INPUT]| {
+        // SAFETY: initialized input records.
+        unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
+    };
+    let mut watch = |d: &mut Demonstration| {
+        let until = Instant::now() + Duration::from_millis(600);
+        while Instant::now() < until {
+            for seen in showing.drain() {
+                d.see(&mut b, seen, win::monitor::now());
+            }
+            d.idle(&mut b);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let click = |(x, y): (f64, f64)| {
+        // SAFETY: moves the pointer of the desktop given to this test.
+        let _ = unsafe { SetCursorPos(x as i32, y as i32) };
+        let button = |flags| INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dwFlags: flags,
+                    ..Default::default()
+                },
+            },
+        };
+        send(&[button(MOUSEEVENTF_LEFTDOWN)]);
+        std::thread::sleep(Duration::from_millis(60));
+        send(&[button(MOUSEEVENTF_LEFTUP)]);
+    };
+    click(place(160.0, 128.0));
+    watch(&mut d);
+    assert_eq!((d.count(), &d.kept_out[..]), (1, &[][..]), "on screen: {}", on_screen());
+    click(place(164.0, 60.0));
+    watch(&mut d);
+    let key = |up: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(0x51),
+                dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() },
+                ..Default::default()
+            },
+        },
+    };
+    send(&[key(false), key(true)]);
+    watch(&mut d);
+    assert_eq!(d.kept_out, [Rule::Password]);
+    drop(showing);
+    let mut b = b;
+    let shown = d.finish(&mut b);
+    let steps = serde_json::to_value(&shown.steps).unwrap();
+    assert_eq!(
+        steps,
+        serde_json::json!([{"action": "press", "role": "button", "label": "Press me"}, {"action": "plan"}])
+    );
+    assert!(!format!("{shown:?}").contains(SECRET));
 }
 
 /// Launch benchmark on this desktop: each app is opened by name and timed
@@ -930,6 +1168,21 @@ fn launch_benchmark_opens_apps_until_ready() {
     }
 }
 
+/// Open an app and wait until it is in front, past a browser's very first
+/// start on a fresh machine (it can take longer than one `open` waits; how
+/// fast apps open is `launch_benchmark_opens_apps_until_ready`'s question).
+/// None: not installed.
+fn open_past_a_cold_start(name: &str) -> Option<glidepath_client_core::backend::Opened> {
+    let started = Instant::now();
+    loop {
+        let opened = win::launch::open(name).ok()?;
+        if opened.ready || started.elapsed() > Duration::from_secs(45) {
+            return Some(opened);
+        }
+        println!("{name}: still starting after {} ms", started.elapsed().as_millis());
+    }
+}
+
 #[test]
 fn focus_reads_name_the_editor_and_the_address_bar() {
     // What the brain's safety gate gets as `ax_focus`: the focused element of
@@ -942,7 +1195,7 @@ fn focus_reads_name_the_editor_and_the_address_bar() {
     let mut ax = win::ax::WinAx::new(false).unwrap();
     for (name, keys) in [("Notepad", None), ("Chrome", Some("ctrl+l"))] {
         let existing: Vec<isize> = win::probe::raw_windows().iter().map(|w| w.hwnd).collect();
-        let Ok(opened) = win::launch::open(name) else {
+        let Some(opened) = open_past_a_cold_start(name) else {
             println!("{name}: not installed");
             continue;
         };
@@ -1099,4 +1352,202 @@ fn a_link_opens_in_the_browser_in_front() {
             let _ = PostMessageW(Some(front), WM_CLOSE, Default::default(), Default::default());
         }
     }
+}
+
+/// Notepad on Windows 11, WordPad and Word report their editor as a
+/// "document". The brain saw neither it nor its text, so it could not read a
+/// note, and could not tell writing one more line from writing over it.
+#[test]
+fn a_rich_text_editor_is_a_field_with_its_text() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    // WPF's: a document with text and no value of its own, as in Notepad. (The
+    // one of Windows Forms is an edit control: its text can be set.)
+    let script = "Add-Type -AssemblyName PresentationFramework; \
+        $w = New-Object Windows.Window; $w.Title = 'Glidepath rich text'; $w.Width = 700; $w.Height = 500; \
+        $t = New-Object Windows.Controls.RichTextBox; $t.Document.Blocks.Clear(); \
+        foreach ($line in 'the hammock goes to Emeka', 'the lamp goes to Noor') { \
+        $t.Document.Blocks.Add((New-Object Windows.Documents.Paragraph (New-Object Windows.Documents.Run $line))) }; \
+        $w.Content = $t; $w.Topmost = $true; [void]$w.ShowDialog()";
+    let child = Command::new("powershell.exe")
+        .args(["-NoProfile", "-STA", "-Command", script])
+        .stdin(Stdio::null())
+        .spawn()
+        .expect("start PowerShell");
+    let pid = child.id();
+    let _window = Proc(child);
+    let mut ax = win::ax::WinAx::new(false).unwrap();
+    let (region, frame) = ([0.0, 0.0, 1920.0, 1080.0], [1920, 1080]);
+    let end = Instant::now() + Duration::from_secs(40);
+    let mut listed = Vec::new();
+    let (target, editor) = loop {
+        assert!(Instant::now() < end, "no editor with text was listed: {listed:?}");
+        std::thread::sleep(Duration::from_millis(300));
+        let Some(start_time) = win::probe::start_time(pid) else {
+            continue;
+        };
+        let target = TargetBinding { pid, start_time };
+        let Ok(tree) = ax.tree(target, region, frame) else {
+            continue;
+        };
+        let (table, _) = privacy::element_table(&tree, target, frame);
+        let shows = |e: &&AxElement| e.value.as_deref().is_some_and(|v| v.contains("Emeka"));
+        if let Some(e) = table.iter().find(shows) {
+            break (target, e.clone());
+        }
+        listed = table;
+    };
+    println!("{editor:?}");
+    assert_eq!(editor.role, "field");
+    let lines: Vec<&str> = editor.value.as_deref().unwrap().lines().collect();
+    assert_eq!(lines, ["the hammock goes to Emeka", "the lamp goes to Noor"]);
+    let set = ax.act(target, &editor, &AxAction::Insert("x".into()));
+    assert_eq!(set, Err(glidepath_client_core::session::TYPED_INTO.into()));
+    assert_eq!(ax.act(target, &editor, &AxAction::Press), Ok("ax-focus"));
+}
+
+/// Measured in benchmarks/eval: a message box took the keyboard, and with it
+/// the name box of a file closed and kept what was typed, before the user had
+/// answered. The question leaves the keyboard where it is.
+#[test]
+fn a_question_leaves_the_keyboard_where_it_is() {
+    if !enabled() {
+        return;
+    }
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN,
+        MOUSEEVENTF_LEFTUP, MOUSEINPUT, SendInput, VIRTUAL_KEY,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, GUITHREADINFO, GetDlgItem, GetGUIThreadInfo, GetWindowRect, IsWindowVisible, SetCursorPos,
+    };
+    win::init().unwrap();
+    let fx = fixture();
+    let app = loop {
+        if let Ok(t) = win::find_target("glidepath-fixture")
+            && t.pid == fx.pid
+        {
+            break t;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    bring_to_front(app);
+    // What the window in front has the keyboard in.
+    let keyboard = || {
+        let mut info = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: reads the state of the thread that has the front.
+        unsafe { GetGUIThreadInfo(0, &mut info) }.unwrap();
+        (info.hwndActive.0 as isize, info.hwndFocus.0 as isize)
+    };
+    // Untagged, as a person's input is.
+    let send = |input: INPUT| {
+        // SAFETY: an initialized input record.
+        unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
+        std::thread::sleep(Duration::from_millis(40));
+    };
+    let click = |hwnd: HWND| {
+        let mut r = RECT::default();
+        // SAFETY: reads a window of this test, and moves the pointer of the desktop given to it.
+        unsafe {
+            GetWindowRect(hwnd, &mut r).unwrap();
+            SetCursorPos((r.left + r.right) / 2, (r.top + r.bottom) / 2).unwrap();
+        }
+        for flags in [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP] {
+            send(INPUT {
+                r#type: INPUT_MOUSE,
+                Anonymous: INPUT_0 {
+                    mi: MOUSEINPUT {
+                        dwFlags: flags,
+                        ..Default::default()
+                    },
+                },
+            });
+        }
+    };
+    let (_, window) = win::probe::windows()
+        .into_iter()
+        .find(|(_, w)| w.owner == app && w.on_screen)
+        .expect("fixture window");
+    // SAFETY: the pointer of the desktop given to this test; the field Name.
+    unsafe { SetCursorPos(window.rect[0] as i32 + 160, window.rect[1] as i32 + 24) }.unwrap();
+    for flags in [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP] {
+        send(INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dwFlags: flags,
+                    ..Default::default()
+                },
+            },
+        });
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let before = keyboard();
+    assert_ne!(before.1, 0, "the field has no keyboard: {}", on_screen());
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let ask = || {
+        let stop = stop.clone();
+        let asked = std::thread::spawn(move || {
+            win::ask::ask(
+                "Allow this action?\n\npress enter: submits content typed in this task: \"oak\"",
+                &stop,
+            )
+        });
+        let end = Instant::now() + Duration::from_secs(5);
+        let hwnd = loop {
+            assert!(Instant::now() < end, "no question: {}", on_screen());
+            // SAFETY: looks a window up and asks whether it is shown.
+            if let Ok(h) = unsafe { FindWindowW(None, win::ask::TITLE) }
+                && unsafe { IsWindowVisible(h) }.as_bool()
+            {
+                break h;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(keyboard(), before, "asking took the keyboard");
+        (asked, hwnd)
+    };
+
+    let (asked, hwnd) = ask();
+    // SAFETY: the button of a window that is open.
+    click(unsafe { GetDlgItem(Some(hwnd), 6) }.unwrap()); // Yes
+    assert_eq!(asked.join().unwrap(), Some(true));
+    assert_eq!(keyboard(), before, "the answer took the keyboard");
+
+    let (asked, _) = ask();
+    for (key, up) in [
+        (0x11, false),
+        (0x10, false),
+        (0x4E, false),
+        (0x4E, true),
+        (0x10, true),
+        (0x11, true),
+    ] {
+        send(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(key),
+                    dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() },
+                    ..Default::default()
+                },
+            },
+        });
+    }
+    assert_eq!(asked.join().unwrap(), Some(false), "Ctrl+Shift+N");
+    assert_eq!(keyboard(), before);
+
+    let (asked, _) = ask();
+    stop.store(true, Ordering::Release);
+    assert_eq!(asked.join().unwrap(), Some(false), "stopped");
 }

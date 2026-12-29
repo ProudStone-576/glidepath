@@ -626,6 +626,30 @@ def grid_to_frame(cmd: Command, width: int, height: int) -> Parsed:
     return out
 
 
+def as_meant(line: str, elements=None) -> str | None:
+    """A refused line as a small model clearly meant it, else None. Measured
+    with qwen3-vl:4b and qwen3.5:2b: the brackets of the command list copied
+    along ("press #21 [left]"), a listed control's number without its #
+    ("press 20"), its name written after it. A line copied from the confirmed
+    commands, with its "(ok)", is no new command and stays refused."""
+    s = re.sub(r"""(?<=["'])\s+\[(?:left|x1)\]$""", "", line.strip())  # type #1 "june" [left]
+    if m := re.fullmatch(r"press\s+(\d{2,4})[\s,]+(\d{2,4})", s, re.I):
+        # "press 300 320" is a point, unless both are numbers of listed controls.
+        listed = [elements is not None and elements.get(int(n)) is not None for n in m.groups()]
+        s = s if all(listed) else f"click {m[1]} {m[2]}"
+    if m := re.fullmatch(r"(press|click|focus)\s+(#?)(\d+)\s*(.*)", s, re.I):
+        verb, mark, n, tail = m.groups()
+        el = elements.get(int(n)) if elements is not None and len(n) < 6 else None
+        if isinstance(el, dict) and (mark or len(n) > 1):  # one digit is a key: press 5
+            said = " ".join(tail.strip("\"'").split()).casefold()
+            own = " ".join(element_name(el).split()).casefold()
+            if re.fullmatch(r"(?:\[(?:left|x1)\]\s*)*", tail) or (mark and len(said) >= 3 and said in own):
+                s = f"{verb} #{n}"
+    if re.fullmatch(r"(?:click|double)\s[\d\s,]+(?:\s*\[?(?:left|right|middle|x[1-3])\]?)+", s, re.I):
+        s = s.replace("[", "").replace("]", "")
+    return s if s != line.strip() else None
+
+
 @dataclass
 class LineParser:
     """Feed streamed text; get complete, validated commands back immediately.
@@ -663,6 +687,18 @@ class LineParser:
         line, self.buffer = self.buffer, ""
         return self._line(line) if line.strip() else []
 
+    def again(self, refused: Rejected) -> Parsed:
+        """The command a refused line clearly meant, else the refusal."""
+        meant = as_meant(refused.raw, self.elements)
+        if meant is None:
+            return refused
+        self.count -= 1
+        got = self._line(meant)
+        if not got:
+            self.count += 1
+            return refused
+        return got[0] if isinstance(got[0], Command) else Rejected(refused.raw, got[0].reason, refused.index)
+
     def _line(self, line: str) -> list[Parsed]:
         stripped = line.strip()
         if stripped.startswith("```"):
@@ -672,6 +708,11 @@ class LineParser:
             if not rest or re.fullmatch(r"[A-Za-z0-9_-]+", rest) and rest.lower() not in VERBS:
                 return []
             line = rest
+        if self.elements is not None:
+            # Text that starts with a number and a quoted string is a control
+            # without its #. Measured with qwen3-vl:4b: type 20 "Noor", five
+            # times, went as those very characters to whatever had the focus.
+            line = re.sub(r"(?i)^(\s*type\s+)(\d{1,5}\s+[\"'])", r"\1#\2", line)
         if self.space == NORM1000:
             # Validate on the grid (0..1000 inclusive), then convert.
             p = parse_line(line, width=GRID + 1, height=GRID + 1, index=self.count, elements=self.elements)
@@ -710,6 +751,8 @@ def model_space(model: str) -> str:
     model = model.lower()
     # Qwen3-VL uses relative coordinates. Qwen2.5-VL uses pixels.
     name = model.rsplit("/", 1)[-1]
-    if re.match(r"qwen3-vl(?:$|[:-])", name):
+    # Qwen3.5 and Gemma 4 do too, whatever they are asked for (measured with
+    # gemma4:e2b: y 950 on a screenshot 768 pixels high, the same in both).
+    if re.match(r"(?:qwen3-vl|qwen3\.5|gemma-?4)(?:$|[:-])", name):
         return NORM1000
     return NORM1000 if "gemini" in model else PIXELS

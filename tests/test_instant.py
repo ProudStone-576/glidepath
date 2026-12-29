@@ -458,7 +458,10 @@ def test_again_repeats_the_last_scroll_and_click_uses_the_pointer(monkeypatch):
             c = (await until(ws, "computer.commands"))["cmds"][0]
             assert c["line"] == 'open "Nonexistent"'
             await ack(ws, c, ok=False, error="open_not_found")
-            assert "no app or folder" in (await until(ws, "error", code="instant"))["message"]
+            # The model would take over, but there is no key here: the message
+            # still says what went wrong first.
+            message = (await until(ws, "error", code="instant"))["message"]
+            assert "no app or folder" in message and "No key" in message
 
     asyncio.run(run())
 

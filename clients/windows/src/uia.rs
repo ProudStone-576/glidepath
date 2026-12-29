@@ -6,6 +6,7 @@
 use glidepath_client_core::backend::AxAction;
 use glidepath_client_core::privacy::{AxNode, TargetBinding};
 use glidepath_client_core::protocol::AxElement;
+use glidepath_client_core::session::{NO_PRESS, TYPED_INTO};
 
 /// UIA_*ControlTypeId values.
 pub mod control {
@@ -78,8 +79,14 @@ pub mod property {
     pub const AUTOMATION_ID: i32 = 30011;
     pub const HELP_TEXT: i32 = 30013;
     pub const IS_PASSWORD: i32 = 30019;
+    pub const HAS_EXPAND: i32 = 30028;
+    pub const HAS_SELECTED: i32 = 30036;
+    pub const HAS_TOGGLE: i32 = 30041;
+    pub const EXPAND_STATE: i32 = 30070;
+    pub const IS_SELECTED: i32 = 30079;
+    pub const TOGGLE_STATE: i32 = 30086;
 
-    pub const CACHED: [i32; 8] = [
+    pub const CACHED: [i32; 14] = [
         BOUNDING_RECTANGLE,
         PROCESS_ID,
         CONTROL_TYPE,
@@ -88,11 +95,54 @@ pub mod property {
         AUTOMATION_ID,
         HELP_TEXT,
         IS_PASSWORD,
+        HAS_EXPAND,
+        EXPAND_STATE,
+        HAS_SELECTED,
+        HAS_TOGGLE,
+        IS_SELECTED,
+        TOGGLE_STATE,
     ];
 }
 
-/// Longest field value put in an element table.
-pub const MAX_VALUE_CHARS: usize = 200;
+/// The state of a control, as the table's value for it: a checkbox or a
+/// switch (a button to UI Automation) is on, off or partly on, a radio button
+/// or a tab is selected. Without it the planner cannot tell a switch that is
+/// on from one that is off (measured: it pressed the same switch seven times).
+/// `toggle` is TogglePattern.ToggleState, `selected` SelectionItemPattern's
+/// IsSelected; None where the control has no such pattern.
+pub fn state_value(control_type: i32, toggle: Option<i32>, selected: Option<bool>) -> Option<String> {
+    let word = match (toggle, control_type) {
+        (Some(0), _) => "off",
+        (Some(1), _) => "on",
+        (Some(_), _) => "partly on",
+        (None, control::RADIO_BUTTON | control::TAB_ITEM) if selected == Some(true) => "selected",
+        _ => return None,
+    };
+    Some(word.into())
+}
+
+/// What a menu item says of the menu it opens: the brain knows by it that
+/// pressing "File" shows a list and sends nothing. `expand` is
+/// ExpandCollapsePattern's state (0 collapsed, 1 expanded, 2 partly, 3 has
+/// none). Never for an item of a web page or document (`in_page`): what the
+/// page calls a menu is its own claim, and its press may do anything.
+pub fn menu_value(control_type: i32, expand: Option<i32>, in_page: bool) -> Option<String> {
+    if control_type != control::MENU_ITEM || in_page {
+        return None;
+    }
+    match expand {
+        Some(0) => Some(OPENS_MENU.into()),
+        Some(1 | 2) => Some(MENU_IS_OPEN.into()),
+        _ => None,
+    }
+}
+/// The brain knows these words (src/glidepath/safety/consequence.py).
+pub const OPENS_MENU: &str = "opens a menu";
+pub const MENU_IS_OPEN: &str = "its menu is open";
+
+/// Longest field value put in an element table. A note is read by it, and
+/// what the brain did not see of one is not typed over.
+pub const MAX_VALUE_CHARS: usize = 1000;
 
 /// Is the value of this element read for the table? Text fields and combo
 /// boxes only, never a password field, never anything under one.
@@ -100,9 +150,15 @@ pub fn reads_value(control_type: i32, is_password: bool, under_password: bool) -
     !is_password && !under_password && matches!(control_type, control::EDIT | control::COMBO_BOX)
 }
 
-/// A field value as the table holds it: at most MAX_VALUE_CHARS characters.
+/// A field value as the table holds it: at most MAX_VALUE_CHARS characters,
+/// the last of them "…" when there is more. Lines end with a line feed: an
+/// edit box says CR LF, a rich text editor a bare CR.
 pub fn clip_value(v: &str) -> String {
-    v.chars().take(MAX_VALUE_CHARS).collect()
+    let v = v.replace("\r\n", "\n").replace('\r', "\n");
+    match v.char_indices().nth(MAX_VALUE_CHARS) {
+        None => v,
+        Some(_) => v.chars().take(MAX_VALUE_CHARS - 1).chain(['…']).collect(),
+    }
 }
 
 /// The control patterns an element supports, asked at act time.
@@ -128,9 +184,15 @@ pub struct UiaElement {
     pub name: String,
     pub automation_id: String,
     pub help_text: String,
-    /// ValuePattern.Value; never read for password fields.
+    /// ValuePattern.Value, never read for password fields; the state of a
+    /// checkbox, switch, radio button or tab (`state_value`).
     pub value: Option<String>,
+    /// A document one can write in, in an app that is no browser: the editor
+    /// of Notepad on Windows 11, WordPad or Word (`document_editable`).
+    pub editor: bool,
     pub is_enabled: bool,
+    /// ExpandCollapsePattern's state, where it has that pattern.
+    pub expand: Option<i32>,
     /// UIA_IsPasswordPropertyId.
     pub is_password: bool,
     pub process_id: u32,
@@ -148,7 +210,8 @@ fn non_empty(s: &str) -> Option<String> {
 /// of any other process.
 pub fn to_ax(e: &UiaElement, start_time: &dyn Fn(u32) -> Option<u64>) -> AxNode {
     AxNode {
-        role: role(e.control_type).to_string(),
+        // A text one writes in is a field to the brain, whatever its control type.
+        role: if e.editor { "field" } else { role(e.control_type) }.to_string(),
         title: non_empty(&e.name),
         label: non_empty(&e.help_text),
         placeholder: None,
@@ -249,6 +312,24 @@ impl UiaAct {
     }
 }
 
+/// What a refused pattern call says, when it is certain that nothing was
+/// done: the control is greyed out now (UIA_E_ELEMENTNOTENABLED) or gone
+/// (UIA_E_ELEMENTNOTAVAILABLE), so the list it was picked from is old and the
+/// planner looks again. None for any other error: that may have acted.
+pub fn act_error(hresult: i32) -> Option<&'static str> {
+    const NOT_ENABLED: u32 = 0x8004_0200;
+    const NOT_AVAILABLE: u32 = 0x8004_0201;
+    matches!(hresult as u32, NOT_ENABLED | NOT_AVAILABLE).then_some("stale_target")
+}
+
+/// A press that has nothing to do but put the caret in a text field. When its
+/// pattern call fails, focusing it is the same step and not a second one, and
+/// when that fails too nothing was done. Measured: Edge's address bar offers
+/// Invoke and answers E_FAIL to it, which ended the whole task.
+pub fn only_focuses(e: &UiaElement, action: &AxAction) -> bool {
+    matches!(action, AxAction::Press | AxAction::Focus) && role(e.control_type) == "field" && !e.is_password
+}
+
 /// Pick the pattern for an action, without the pointer. `current` is the
 /// field's ValuePattern.Value read just before (never for a password field);
 /// typed text is appended to it. `background` is the session mode: in
@@ -278,6 +359,14 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
     let field = matches!(role(e.control_type), "field" | "combobox" | "document");
     Ok(match action {
         AxAction::Focus => UiaAct::Focus,
+        // A file in Explorer: a click selects it, and Invoke is the double click. Measured in
+        // benchmarks/eval: "delete the invoice", and pressing the invoice opened it in Notepad.
+        AxAction::Press if p.invoke && p.selection_item && matches!(role(e.control_type), "row" | "cell") => {
+            if !background {
+                return Err(NO_PRESS.into()); // the session clicks it
+            }
+            UiaAct::Select
+        }
         AxAction::Press if p.invoke => UiaAct::Invoke,
         AxAction::Press if p.toggle => UiaAct::Toggle,
         AxAction::Press if p.selection_item => UiaAct::Select,
@@ -286,9 +375,12 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
         AxAction::Press if field => UiaAct::Focus,
         // Only when no modern pattern is there: one action, chosen here, never a try-and-fall-through.
         AxAction::Press if p.default_action => UiaAct::DefaultAction,
-        AxAction::Press => return Err("bad_command: element has no press action".into()),
+        AxAction::Press => return Err(NO_PRESS.into()),
+        AxAction::Insert(_) if e.editor => return Err(TYPED_INTO.into()),
         AxAction::Insert(text) if p.value => {
             let current = current.ok_or("bad_command: could not read the current field value")?;
+            // A classic edit box shows no line break for a bare LF.
+            let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
             UiaAct::SetValue(format!("{current}{text}"))
         }
         AxAction::Insert(_) => return Err("bad_command: element takes no text".into()),
@@ -298,6 +390,15 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_refusal_that_did_nothing_lets_the_planner_look_again() {
+        // Measured: "File" pressed twice, the second time it was greyed out.
+        assert_eq!(act_error(0x8004_0200u32 as i32), Some("stale_target"));
+        assert_eq!(act_error(0x8004_0201u32 as i32), Some("stale_target"));
+        assert_eq!(act_error(0x8000_4005u32 as i32), None, "unspecified: it may have acted");
+        assert_eq!(act_error(0), None);
+    }
     use glidepath_client_core::privacy::element_table;
 
     #[test]
@@ -307,6 +408,56 @@ mod tests {
         assert_eq!(document_editable(false, Some(true)), Some(false));
         assert_eq!(document_editable(false, Some(false)), Some(true));
         assert_eq!(document_editable(false, None), None); // unknown: as before
+    }
+
+    #[test]
+    fn a_file_is_clicked_not_opened() {
+        let row = |control_type, selection_item| UiaElement {
+            control_type,
+            name: "invoice june".into(),
+            is_enabled: true,
+            process_id: 7,
+            patterns: Patterns {
+                invoke: true,
+                selection_item,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        for kind in [control::LIST_ITEM, control::TREE_ITEM, control::DATA_ITEM] {
+            let file = row(kind, true);
+            assert_eq!(plan_act(&file, &AxAction::Press, None, false), Err(NO_PRESS.into()));
+            assert_eq!(plan_act(&file, &AxAction::Press, None, true), Ok(UiaAct::Select));
+            let entry = row(kind, false);
+            assert_eq!(plan_act(&entry, &AxAction::Press, None, false), Ok(UiaAct::Invoke));
+        }
+        let button = row(control::BUTTON, true);
+        assert_eq!(plan_act(&button, &AxAction::Press, None, false), Ok(UiaAct::Invoke));
+    }
+
+    #[test]
+    fn a_document_one_writes_in_is_a_field_and_is_typed_into() {
+        // Notepad on Windows 11: its editor is a Document, and the brain saw neither it nor its text.
+        let e = UiaElement {
+            control_type: control::DOCUMENT,
+            name: "Text editor".into(),
+            value: Some("birch".into()),
+            editor: true,
+            is_enabled: true,
+            process_id: 7,
+            patterns: Patterns {
+                value: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let node = to_ax(&e, &|_| Some(1));
+        assert_eq!((node.role.as_str(), node.value.as_deref()), ("field", Some("birch")));
+        assert_eq!(plan_act(&e, &AxAction::Press, None, false).unwrap(), UiaAct::Focus);
+        let typed = plan_act(&e, &AxAction::Insert("x".into()), Some("birch"), false);
+        assert_eq!(typed, Err(TYPED_INTO.into()));
+        let page = UiaElement { editor: false, ..e };
+        assert_eq!(to_ax(&page, &|_| Some(1)).role, "document");
     }
 
     #[test]
@@ -365,6 +516,32 @@ mod tests {
             frame_rect([0.0, 0.0, 10.0, 10.0], [0.0, 0.0, 100.0, 100.0], [100, 100]),
             [0, 0, 10, 10]
         );
+    }
+
+    #[test]
+    fn a_switch_says_whether_it_is_on() {
+        let state = |c, t, s| state_value(c, t, s);
+        assert_eq!(state(control::CHECK_BOX, Some(1), None).as_deref(), Some("on"));
+        assert_eq!(state(control::BUTTON, Some(0), None).as_deref(), Some("off")); // role=switch in a browser
+        assert_eq!(state(control::CHECK_BOX, Some(2), None).as_deref(), Some("partly on"));
+        assert_eq!(
+            state(control::RADIO_BUTTON, None, Some(true)).as_deref(),
+            Some("selected")
+        );
+        assert_eq!(state(control::RADIO_BUTTON, None, Some(false)), None);
+        assert_eq!(state(control::BUTTON, None, None), None);
+        assert_eq!(state(control::LIST_ITEM, None, Some(true)), None);
+    }
+
+    #[test]
+    fn a_menu_says_that_it_only_opens_and_a_page_is_not_believed() {
+        let menu = |c, e, page| menu_value(c, e, page);
+        assert_eq!(menu(control::MENU_ITEM, Some(0), false).as_deref(), Some(OPENS_MENU));
+        assert_eq!(menu(control::MENU_ITEM, Some(1), false).as_deref(), Some(MENU_IS_OPEN));
+        assert_eq!(menu(control::MENU_ITEM, Some(3), false), None); // "Save": no menu of its own
+        assert_eq!(menu(control::MENU_ITEM, None, false), None);
+        assert_eq!(menu(control::MENU_ITEM, Some(0), true), None); // in a web page
+        assert_eq!(menu(control::BUTTON, Some(0), false), None);
     }
 
     fn fixture() -> (UiaElement, TargetBinding) {
@@ -457,6 +634,9 @@ mod tests {
         let insert = AxAction::Insert("lo".into());
         let set = plan_act(field, &insert, Some("hel"), false).unwrap();
         assert_eq!((set.via(), set), ("ax-value", UiaAct::SetValue("hello".into())));
+        let two = AxAction::Insert("lo\nyou\r\nthere".into());
+        let set = plan_act(field, &two, Some("hel"), false).unwrap();
+        assert_eq!(set, UiaAct::SetValue("hello\r\nyou\r\nthere".into()));
         let empty = plan_act(field, &insert, Some(""), false).unwrap();
         assert_eq!(empty, UiaAct::SetValue("lo".into()));
         assert!(plan_act(field, &insert, None, false).is_err());
@@ -473,6 +653,21 @@ mod tests {
             ..Default::default()
         };
         assert!(plan_act(&text, &AxAction::Press, None, false).is_err());
+    }
+
+    #[test]
+    fn only_a_press_on_a_plain_text_field_may_end_as_focus() {
+        let of = |control_type, is_password| UiaElement {
+            control_type,
+            is_password,
+            ..Default::default()
+        };
+        assert!(only_focuses(&of(control::EDIT, false), &AxAction::Press));
+        assert!(!only_focuses(&of(control::EDIT, true), &AxAction::Press), "password");
+        assert!(!only_focuses(&of(control::EDIT, false), &AxAction::Insert("x".into())));
+        // A button that failed may have acted: never a second try.
+        assert!(!only_focuses(&of(control::BUTTON, false), &AxAction::Press));
+        assert!(!only_focuses(&of(control::DOCUMENT, false), &AxAction::Press));
     }
 
     #[test]
@@ -520,7 +715,10 @@ mod tests {
         assert!(!reads_value(control::EDIT, false, true), "under a password field");
         assert!(!reads_value(control::BUTTON, false, false));
         assert!(!reads_value(control::DOCUMENT, false, false), "documents can be huge");
-        assert_eq!(clip_value(&"x".repeat(500)).len(), MAX_VALUE_CHARS);
+        assert_eq!(clip_value(&"x".repeat(MAX_VALUE_CHARS)), "x".repeat(MAX_VALUE_CHARS));
+        let cut = clip_value(&"x".repeat(5000));
+        assert!(cut.ends_with("x…") && cut.chars().count() == MAX_VALUE_CHARS);
+        assert_eq!(clip_value("one\r\ntwo\rthree\n"), "one\ntwo\nthree\n");
         assert!(
             !property::CACHED.contains(&30045),
             "the value is never in the cache request"

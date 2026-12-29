@@ -208,3 +208,28 @@ def test_the_catalog_is_pinned_and_each_spec_makes_a_recognizer():
 def test_language_follows_the_user(monkeypatch):
     monkeypatch.setenv("GLIDEPATH_SPEECH_LANGUAGE", "fr-FR")
     assert local_speech.language(("en", "de", "es", "fr")) == "fr"
+
+
+def test_a_transcript_that_only_repeats_itself_ends():
+    """Measured with whisper:small on keyboard noise: one token 448 times, 66 s."""
+    start = [50258, 50259, 50359, 50363]
+    assert local_speech.looping([*start, *[220] * 12])
+    assert local_speech.looping([*start, *[10, 11, 12, 13] * 4])
+    assert not local_speech.looping([*start, *[220] * 11])
+    assert not local_speech.looping([*start, *range(100, 160)])
+    assert not local_speech.looping([*start, 5, 6, 7, 5, 6, 7, 8, 5, 6, 7, 5, 6, 7, 8])  # "no, no, no, not that"
+
+    class Whisper:
+        _eos_token_id = 9
+
+        def _decode(self, tokens, state, encoded):
+            return {}, state
+
+    class Tokens(list):
+        tolist = list.copy
+
+    whisper = Whisper()
+    local_speech.end_loops(whisper)
+    assert whisper._decode(Tokens([[*start, 1, 2, 3]]), "state", None) == ({}, "state")
+    logits, _ = whisper._decode(Tokens([[*start, *[220] * 12]]), "state", None)
+    assert logits == {(0, -1, 9): float("inf")}

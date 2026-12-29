@@ -28,8 +28,8 @@ mod app {
     use windows::Win32::UI::WindowsAndMessaging::{
         BN_CLICKED, BS_PUSHBUTTON, CreateWindowExW, DefWindowProcW, DispatchMessageW, ES_AUTOHSCROLL, ES_PASSWORD,
         GetDlgItem, GetMessageW, GetWindowTextW, HMENU, IDC_ARROW, KillTimer, LoadCursorW, MSG, PostQuitMessage,
-        RegisterClassW, SW_SHOW, SetTimer, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND,
-        WM_DESTROY, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CHILD, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
+        RegisterClassW, SW_SHOW, SetTimer, SetWindowTextW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
+        WM_COMMAND, WM_DESTROY, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CHILD, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
     };
     use windows::core::{HSTRING, PCWSTR, w};
 
@@ -39,6 +39,10 @@ mod app {
     /// The fixture's secret: the test checks it never leaves the client.
     pub const SECRET: &str = "fixture-secret-7f3a";
     const LIFETIME_MS: u32 = 120_000;
+
+    thread_local! {
+        static PRESSES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
 
     fn text(hwnd: HWND, id: i32) -> String {
         // SAFETY: a child of our own window; the buffer outlives the call.
@@ -62,6 +66,19 @@ mod app {
                     unsafe { PostQuitMessage(1) };
                 }
                 let _ = std::io::stdout().flush();
+                if std::env::var_os("GLIDEPATH_FIXTURE_COUNTS").is_some() {
+                    // The button's own name says how often it was pressed: what
+                    // the realtime benchmark waits to see in an element table.
+                    PRESSES.with(|n| {
+                        n.set(n.get() + 1);
+                        // SAFETY: a child of our own window.
+                        unsafe {
+                            if let Ok(button) = GetDlgItem(Some(hwnd), BUTTON_ID) {
+                                let _ = SetWindowTextW(button, &HSTRING::from(format!("Pressed {}", n.get())));
+                            }
+                        }
+                    });
+                }
                 LRESULT(0)
             }
             WM_TIMER => {

@@ -77,12 +77,15 @@ class StreamTiming:
     done_at: float | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+    pieces: int = 0  # text deltas; Ollama sends one for each token
+    cut: bool = False  # nobody waited for the end of the answer, where the token counts are
 
     def mark_headers(self) -> None:
         if self.headers_at is None:
             self.headers_at = time.monotonic()
 
     def mark_token(self) -> None:
+        self.pieces += 1
         if self.first_token_at is None:
             self.first_token_at = time.monotonic()
 

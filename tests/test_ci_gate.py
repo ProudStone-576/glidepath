@@ -152,3 +152,20 @@ def test_a_job_key_written_plainly_still_needs_a_timeout(gate, tmp_path, key):
     text = GOOD.replace("  a:\n", key).replace("    timeout-minutes: 5\n", "")
     problems = problems_of(gate, tmp_path, text)
     assert any("job a has no timeout-minutes" in p for p in problems), problems
+
+
+def test_audit_exceptions_end_by_themselves(gate, tmp_path, monkeypatch):
+    """An advisory is left out only for the pinned version, and only while its code is unused."""
+    assert gate.exceptions() == []
+    e = gate.AUDIT_EXCEPTIONS[0]
+    source, project = tmp_path / "used.py", tmp_path / "pyproject.toml"
+    monkeypatch.setattr(gate, "ROOT", tmp_path)
+    monkeypatch.setattr(gate, "AUDIT_EXCEPTIONS", [e])
+    monkeypatch.setattr(gate, "tracked_text_files", lambda skip=(): [source])
+    project.write_text(f'[project]\ndependencies = ["{e["pin"]}"]\n')
+    source.write_text(f"from PIL import {e['unused']}\n")
+    assert gate.exceptions() == [f"used.py: uses {e['unused']}, which {e['id']} makes unsafe"]
+    source.write_text("from PIL import Image\n")
+    assert gate.exceptions() == []
+    project.write_text('[project]\ndependencies = ["pillow==99.0"]\n')
+    assert "no longer pinned" in gate.exceptions()[0]

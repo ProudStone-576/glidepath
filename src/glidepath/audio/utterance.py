@@ -5,6 +5,7 @@
                             a single loud enough moment
   clean_transcript(text)    drops the non-speech tags speech-to-text writes for
                             noise ("[BLANK_AUDIO]", "(coughing)", "[gunshot]", "♪")
+  spoken(text)              the words said, without case, punctuation or politeness
   is_stop(text)             True when the whole utterance is a stop word
                             ("stop", "arrête", "توقف" ...): the session stops
                             the running task instead of starting a new one
@@ -46,7 +47,7 @@ def clean_transcript(text: str) -> str:
     return " ".join(words.split())
 
 
-def _norm(text: str) -> str:
+def plain(text: str) -> str:
     """Lower case, no punctuation except ' and -, no combining marks (Arabic
     short vowels, decomposed accents), single spaces."""
     s = unicodedata.normalize("NFD", text.replace("’", "'").lower())
@@ -129,15 +130,19 @@ _STOP_WORDS = {
     "хватит",
     "отмена",
 }
-_STOP_WORDS = {_norm(w) for w in _STOP_WORDS}
+_STOP_WORDS = {plain(w) for w in _STOP_WORDS}
 _POLITE = r"hey|ok|okay|please|glidepath|s'il te plait|por favor|bitte|من فضلك"
 _LEAD = re.compile(rf"^(?:(?:{_POLITE})\s+)+")
 _TRAIL = re.compile(rf"(?:\s+(?:{_POLITE}))+$")
 
 
+def spoken(text: str) -> str:
+    """ "Please, STOP!" -> "stop"."""
+    return _TRAIL.sub("", _LEAD.sub("", plain(clean_transcript(text)))).strip()
+
+
 def is_stop(text: str) -> bool:
-    s = _norm(clean_transcript(text))
-    s = _TRAIL.sub("", _LEAD.sub("", s)).strip()
+    s = spoken(text)
     if s in _STOP_WORDS:
         return True
     # "stop, stop" / "arrête arrête"
@@ -160,6 +165,9 @@ _DANGLING = frozenset(
         *"et ou mais à au aux le les une du des avec pour par mon ma mes ton ta tes son sa ses".split(),
     }
 )
+# Said alone, these ask what to act on. Measured with whisper:small: "delete
+# the", cut off there, comes back as "Delete".
+_NEEDS_MORE = frozenset("delete remove open rename move replace type write".split())
 _CUT_MARKS = ("...", "…", ",", ":", ";", "-", "–", "—")
 
 
@@ -171,5 +179,7 @@ def cut_off(text: str) -> str | None:
     for mark in _CUT_MARKS:
         if s.endswith(mark):
             return mark
-    words = _norm(s).split()
+    words = plain(s).split()
+    if spoken(s) in _NEEDS_MORE:
+        return spoken(s)
     return words[-1] if words and words[-1] in _DANGLING else None

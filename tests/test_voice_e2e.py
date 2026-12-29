@@ -29,6 +29,9 @@ from test_voice_local import offline, whisper  # noqa: F401  (fixtures)
 FIX = Path(__file__).parent / "fixtures" / "voice"
 SCRIPT = 'click 100 50\ntype "hello"\nsay "I typed hello"\ndone "typed hello"\n'
 FIRST = "click 100 50"
+# The English request is two instant commands (glidepath/instant.py): it runs
+# without the planner. The French and Arabic ones go to it.
+INSTANT = {"en": ['open "notes fixture"', 'type "hello"']}
 
 # What whisper.cpp v1.9.5 with ggml-base.bin wrote for each fixture, language set.
 RECORDED = {
@@ -236,10 +239,10 @@ def local(lang):
 
 
 @pytest.mark.parametrize("lang", ["en", "fr", "ar"])
-def test_spoken_request_reaches_the_planner_and_the_fixture(lang, offline, whisper, monkeypatch):  # noqa: F811
-    """Check 1 and 3: the transcript becomes the task, the planner gets it,
-    the fixture gets the planned actions, the reply comes back as `say`, and
-    nothing leaves the Mac."""
+def test_spoken_request_runs_and_reaches_the_fixture(lang, offline, whisper, monkeypatch):  # noqa: F811
+    """Check 1 and 3: the transcript becomes the task, the planner gets it (or,
+    for instant commands, no model does), the fixture gets the actions, the
+    reply comes back as `say`, and nothing leaves the Mac."""
     as_brain_host(monkeypatch, "macos")
     whisper.text = RECORDED[f"{lang}_open_type"]
 
@@ -250,10 +253,13 @@ def test_spoken_request_reaches_the_planner_and_the_fixture(lang, offline, whisp
         assert created["voice_local"] is True
         assert c.of("task.updated")[0]["title"] == RECORDED[f"{lang}_open_type"]
         assert c.of("task.updated")[0]["origin"] == "user"
+        assert c.of("error") == []
+        if lang in INSTANT:
+            assert planner.calls == [] and c.lines == INSTANT[lang]
+            return
         assert planner.calls[0]["messages"][1].content.startswith(f"Task: {RECORDED[f'{lang}_open_type']}")
         assert c.lines == [FIRST, 'type "hello"', 'say "I typed hello"', 'done "typed hello"']
         assert [s["text"] for s in c.of("say")] == ["I typed hello"]
-        assert c.of("error") == []
 
     wire(local(lang), body, monkeypatch)
     (req,) = whisper.posts()
@@ -297,7 +303,7 @@ def test_stop_mid_task_stops_before_the_next_command(how, offline, whisper, monk
         await c.wait(paused, start=mark)
         c.hold.set()
         await c.settle()
-        assert c.lines == [FIRST]
+        assert c.lines == INSTANT.get(lang, [FIRST])[:1]
         assert c.of("task.updated")[-1]["state"] == "stopped"
         assert c.of("say") == [] and c.of("error") == []
 

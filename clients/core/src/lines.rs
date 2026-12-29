@@ -15,11 +15,11 @@
 //! `type hello` arrive like that and must mean here what the brain checked.
 //! Element lines always arrive in the form above.
 //!
-//! TODO(draw): drawing on screen (box, circle, arrow, step, label, card, pen,
-//! marker, erase, clear, answer; `x-draw` in protocol/glidepath-protocol.v1.json
-//! and docs/draw.md) is not implemented on Windows and Linux yet. These clients
-//! do not send the `draw` capability, so the brain sends them only `point` and
-//! the v1 ink lines; an overlay per display, the checks and `draw.event` come later.
+//! Drawing lines (box, circle, arrow, step, label, card, pen, marker, erase,
+//! clear, answer; `x-draw` in protocol/glidepath-protocol.v1.json) are parsed
+//! and placed by [`crate::draw`]. A client with an overlay (`Client::drawer`,
+//! the Windows app) sends the `draw` capability and shows them; one without
+//! (Linux so far) gets only `point` and the v1 ink lines, acknowledged as noop.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Button {
@@ -86,6 +86,8 @@ pub enum Line {
     Open {
         target: String,
     },
+    /// A drawing on the overlay (`crate::draw` reads the whole line): nothing is posted.
+    Draw,
     /// say, done, note, task, inspect, point: nothing is posted.
     NoInput {
         verb: String,
@@ -114,7 +116,7 @@ impl Line {
         }
     }
     pub fn posts_input(&self) -> bool {
-        !matches!(self, Line::NoInput { .. } | Line::Wait { .. })
+        !matches!(self, Line::NoInput { .. } | Line::Draw | Line::Wait { .. })
     }
 }
 
@@ -208,13 +210,65 @@ fn typed(text: String) -> Result<String, String> {
     }
 }
 
+/// The other names the brain accepts for a key (`ALIASES` in act/keys.py) and
+/// sends on unchanged. "backspace" and "delete" stay as they are: what
+/// "delete" means differs between Windows and the rest, so the OS crate says.
+const KEY_ALIASES: &[(&str, &str)] = &[
+    ("command", "cmd"),
+    ("meta", "cmd"),
+    ("super", "cmd"),
+    ("⌘", "cmd"),
+    ("rightwin", "rightcmd"),
+    ("opt", "option"),
+    ("⌥", "option"),
+    ("rightalt", "rightoption"),
+    ("ctl", "control"),
+    ("⌃", "control"),
+    ("rightctrl", "rightcontrol"),
+    ("⇧", "shift"),
+    ("ret", "return"),
+    ("↩", "return"),
+    ("bksp", "backspace"),
+    ("del", "forwarddelete"),
+    ("pgup", "pageup"),
+    ("page_up", "pageup"),
+    ("pgdn", "pagedown"),
+    ("page_down", "pagedown"),
+    ("arrowleft", "left"),
+    ("arrowright", "right"),
+    ("arrowup", "up"),
+    ("arrowdown", "down"),
+    ("spacebar", "space"),
+    ("minus", "-"),
+    ("equal", "="),
+    ("equals", "="),
+    ("comma", ","),
+    ("period", "."),
+    ("slash", "/"),
+    ("backslash", "\\"),
+    ("semicolon", ";"),
+    ("quote", "'"),
+    ("backtick", "`"),
+    ("grave", "`"),
+    ("plus", "+"),
+];
+
+/// A key by the name the OS crates know it by.
+fn key_name(key: &str) -> String {
+    let k = key.to_ascii_lowercase();
+    match KEY_ALIASES.iter().find(|(alias, _)| *alias == k) {
+        Some((_, name)) => (*name).into(),
+        None => k,
+    }
+}
+
 /// `cmd+shift+t`, `ctrl + t`, `cmd++` (cmd and "+").
 fn combo(rest: &str) -> Result<Vec<String>, String> {
     if !rest.contains('+') {
-        return Ok(vec![tokens(rest).next().ok_or("missing key")?.to_ascii_lowercase()]);
+        return Ok(vec![key_name(tokens(rest).next().ok_or("missing key")?)]);
     }
-    let text = rest.split_whitespace().collect::<String>().to_ascii_lowercase();
-    let mut keys: Vec<String> = text.split('+').map(String::from).collect();
+    let text = rest.split_whitespace().collect::<String>();
+    let mut keys: Vec<String> = text.split('+').map(key_name).collect();
     if text.ends_with("++") {
         keys.truncate(keys.len() - 2);
         keys.push("+".into());
@@ -257,6 +311,9 @@ pub fn parse(line: &str) -> Result<Line, String> {
     let rest = rest.trim();
     if verb == "focus" || (matches!(verb, "press" | "click" | "type") && rest.starts_with('#')) {
         return element(verb, right, rest);
+    }
+    if crate::draw::is_draw_line(verb) {
+        return Ok(Line::Draw);
     }
     let quoted = rest.strip_prefix(':').unwrap_or(rest); // `type: "text"` is accepted too
     let mut toks = tokens(rest);
@@ -303,7 +360,7 @@ pub fn parse(line: &str) -> Result<Line, String> {
         },
         "press" => Line::Press { keys: combo(rest)? },
         "hold" | "release" => {
-            let mut key = toks.next().ok_or("missing key")?.to_ascii_lowercase();
+            let mut key = key_name(toks.next().ok_or("missing key")?);
             if key == "mouse" {
                 // hold mouse [left|right|middle] / release mouse [...]: a button, left by default.
                 let button = toks
@@ -407,6 +464,23 @@ mod tests {
         );
         assert_eq!(parse("drag 1 2 3 4").unwrap().point(), Some((1, 2)));
         assert_eq!(parse("hold Control").unwrap(), Line::Hold { key: "control".into() });
+        assert_eq!(
+            parse("hold rightCtrl").unwrap(),
+            Line::Hold {
+                key: "rightcontrol".into()
+            }
+        );
+        for (line, keys) in [
+            ("press del", vec!["forwarddelete"]),
+            ("press shift+PgDn", vec!["shift", "pagedown"]),
+            ("press command+plus", vec!["cmd", "+"]),
+            // The OS crate decides what these two are.
+            ("press delete", vec!["delete"]),
+            ("press backspace", vec!["backspace"]),
+        ] {
+            let keys = keys.into_iter().map(String::from).collect();
+            assert_eq!(parse(line).unwrap(), Line::Press { keys }, "{line}");
+        }
         assert_eq!(
             parse("hold mouse").unwrap(),
             Line::Hold {

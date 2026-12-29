@@ -97,8 +97,9 @@ pub fn messages(events: &[PlannedEvent]) -> Result<Vec<Msg>, String> {
                     if lines == 0 {
                         continue;
                     }
-                    let delta = lines * keys::WHEEL_DELTA;
-                    let delta = i16::try_from(delta).map_err(|_| "scroll distance exceeds the Windows wheel range")?;
+                    let delta = keys::wheel_delta(lines)
+                        .and_then(|d| i16::try_from(d).ok())
+                        .ok_or("scroll distance exceeds the Windows wheel range")?;
                     out.push(Msg::Wheel { msg, x, y, delta });
                 }
             }
@@ -230,7 +231,7 @@ mod tests {
     fn wheel_deltas_match_drive_mode() {
         let ev = [
             PlannedEvent::MouseMove { x: 1.0, y: 2.0 },
-            PlannedEvent::Scroll { dx: 1, dy: -2 },
+            PlannedEvent::Scroll { dx: 1, dy: -5 },
         ];
         assert_eq!(
             messages(&ev).unwrap(),

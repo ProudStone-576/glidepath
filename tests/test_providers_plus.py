@@ -409,6 +409,21 @@ def test_ollama_turns_thinking_off_by_default(offline, server, tmp_path):
     assert "authorization" not in {k.lower() for k in server.requests[0]["headers"]}
 
 
+def test_a_model_that_only_thinks_is_named_instead_of_asked_again(offline, server, tmp_path):
+    """qwen3-vl:2b on Ollama 0.40 ignores "think: false": 300 tokens of thoughts, no command."""
+    p = get_provider("ollama:qwen3-vl:2b", ollama_cfg(server, tmp_path))
+    thoughts = {"choices": [{"delta": {"role": "assistant", "content": "", "reasoning": "Okay, let me"}}]}
+    route = ("POST", "/v1/chat/completions")
+    server.routes[route] = lambda body: sse(thoughts, {"choices": [{"delta": {}, "finish_reason": "length"}]})
+    with pytest.raises(ProviderError, match="thinking and wrote no command"):
+        collect(p)
+    # Thoughts and then an answer, or a short empty reply, are the planner's business.
+    server.routes[route] = lambda body: sse(thoughts, {"choices": [{"delta": {"content": "press 1\n"}}]})
+    assert collect(p) == "press 1\n"
+    server.routes[route] = lambda body: sse(thoughts, {"choices": [{"delta": {}, "finish_reason": "stop"}]})
+    assert collect(p) == ""
+
+
 def test_ollama_think_override_all_models_and_per_model(offline, server, tmp_path):
     p = get_provider("ollama:qwen3-vl:8b", ollama_cfg(server, tmp_path, "[ollama]\nthink = true\n"))
     collect(p)

@@ -81,3 +81,85 @@ def test_a_line_that_was_never_sent_is_never_reported():
     brain = SimpleNamespace(timings=[skipped, ran], report=report)
     asyncio.run(SessionBrain.report_updates(brain))
     assert sent == ["c_000000000002"]
+
+
+def drive(monkeypatch, turns, front_after_open, ready=True):
+    """The lines sent in Drive mode, where the client reports the app in front."""
+    as_brain_host(monkeypatch, "windows")
+    planner(monkeypatch, turns, [])
+
+    async def run():
+        sent = []
+        async with client("drive", platform="windows", drive_consent=True) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="write milk in notepad")
+            async with asyncio.timeout(10):
+                while True:
+                    event = json.loads(await ws.recv())
+                    kind, data = event["type"], event["data"]
+                    if kind == "computer.commands":
+                        for c in data["cmds"]:
+                            sent.append(c["line"])
+                            await send(ws, "client.state", frontmost_app=front_after_open)
+                            seen = dict(observed=dict(opened_app="notepad", ready=ready))
+                            extra = seen if c["line"].startswith("open") else {}
+                            row = dict(cmd_id=c["cmd_id"], at=1, ok=True, error="", **extra)
+                            await send(ws, "computer.command.results", results=[row])
+                    elif kind == "task.updated" and data.get("state") in ("done", "stopped", "failed"):
+                        return sent
+
+    return asyncio.run(run())
+
+
+def two_windows(monkeypatch, fronts):
+    """`open "list"` twice, with the token of the window in front after each command."""
+    as_brain_host(monkeypatch, "windows")
+    planner(monkeypatch, [['open "list"'], ['open "list"'], ['say "ok?"']], [])
+
+    async def run():
+        sent = []
+        async with client("drive", platform="windows", drive_consent=True) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="write milk on the list")
+            async with asyncio.timeout(10):
+                while True:
+                    event = json.loads(await ws.recv())
+                    kind, data = event["type"], event["data"]
+                    if kind == "computer.commands":
+                        for c in data["cmds"]:
+                            sent.append(c["line"])
+                            seen = dict(opened_app="notepad", ready=True, front="w1")
+                            row = dict(cmd_id=c["cmd_id"], at=1, ok=True, error="", observed=seen)
+                            await send(ws, "computer.command.results", results=[row])
+                            await send(
+                                ws,
+                                "client.state",
+                                frontmost_app="notepad",
+                                front=fronts.pop(0) if len(fronts) > 1 else fronts[0],
+                            )
+                    elif kind == "task.updated" and data.get("state") in ("done", "stopped", "failed"):
+                        return sent
+
+    return asyncio.run(run())
+
+
+def test_another_window_of_the_same_app_is_not_the_one_that_was_opened(monkeypatch):
+    """Two Notepad windows: the skipped `open` left the user's own in front, and the text went there."""
+    assert two_windows(monkeypatch, ["w2", "w1"]).count('open "list"') == 2
+
+
+def test_the_same_window_is_not_opened_twice(monkeypatch):
+    assert two_windows(monkeypatch, ["w1", "w1"]).count('open "list"') == 1
+
+
+REOPENS = [['open "Notepad"'], ['open "Notepad"'], ['say "ok?"']]
+
+
+def test_an_app_that_was_closed_can_be_opened_again(monkeypatch):
+    # Refused with "it is open" until the turns ran out (benchmarks/suite100 ui-change-05).
+    assert drive(monkeypatch, REOPENS, "msedge").count('open "Notepad"') == 2
+
+
+def test_an_app_in_front_or_still_starting_is_not_opened_again(monkeypatch):
+    assert drive(monkeypatch, REOPENS, "notepad").count('open "Notepad"') == 1
+    assert drive(monkeypatch, REOPENS, "msedge", ready=False).count('open "Notepad"') == 1

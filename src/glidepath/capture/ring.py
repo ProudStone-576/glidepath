@@ -19,12 +19,14 @@ class FrameRing:
         # Counts frames marked changed. Unlike last_changed_t it never ties
         # with a clock reading taken just before (coarse clocks on Windows).
         self.changes = 0
+        self.pushed = 0  # counts every frame: "one after now" with a coarse clock too
 
     def push(self, frame: Frame, *, seq: int | None = None) -> Frame:
         with self._lock:
             self._seq = self._seq + 1 if seq is None else seq
             frame.seq = self._seq
             self._frames.append(frame)
+            self.pushed += 1
             if frame.changed:
                 self.last_changed_t = frame.t
                 self.changes += 1

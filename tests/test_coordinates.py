@@ -191,6 +191,9 @@ def test_provider_conventions():
     "spec,space",
     [
         ("ollama:qwen3-vl:4b-instruct", NORM1000),
+        ("ollama:qwen3.5:2b", NORM1000),
+        ("ollama:gemma4:e2b-it-qat", NORM1000),
+        ("openrouter:google/gemma-4-31b-it", NORM1000),
         ("lmstudio:Qwen/Qwen3-VL-8B-Instruct-GGUF", NORM1000),
         ("openrouter:qwen/qwen3-vl-32b-instruct", NORM1000),
         ("ollama:qwen2.5vl:7b", PIXELS),
@@ -198,7 +201,7 @@ def test_provider_conventions():
         ("vllm:Qwen3-VL/custom-pixel-model", PIXELS),
     ],
 )
-def test_qwen_coordinate_space_follows_the_model(spec, space):
+def test_coordinate_space_follows_the_model(spec, space):
     provider = get_provider(spec, Config())
     assert coordinate_space(provider, "auto") == space
     assert coordinate_space(provider, "pixels") == PIXELS

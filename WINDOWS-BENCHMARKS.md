@@ -209,5 +209,6 @@ no network.
 - Cost in money: token counts are above; no price is applied.
 - The adaptive turn budget on a long task (no task in the sets reached the
   old limit after these changes).
-- Interruption latency (Esc twice to the last input stopping), Live voice
-  sessions, multi-monitor and display scaling other than 100 %.
+- Live voice sessions with a real provider and microphone, multi-monitor and
+  display scaling other than 100 %. (Interruption latency is measured now:
+  [docs/SPEED.md](docs/SPEED.md).)

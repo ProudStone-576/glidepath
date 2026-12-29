@@ -81,6 +81,7 @@ from ..decide.local import BACKS_OUT, LocalDecider, normalize, readings, risky
 from ..platforms import resolve_platform
 from ..types import Frame
 from .consequence import REPEATED, KEY_VERBS, PendingContent, commit_digests, commit_reason, content_added
+from .scope import ERASES, LISTED_ROLES
 from .terminal import ask_line
 
 # Running a script straight from the network, however it is spelled:
@@ -315,6 +316,12 @@ CHORD_MODIFIERS = {"cmd", "control", "option"}
 
 def has_line_break(text: str) -> bool:
     return any(ch in LINE_BREAKS for ch in text)
+
+
+def erases(cmd: Command) -> bool:
+    """The Delete or Backspace key: a letter in a field, a file in a list."""
+    keys = cmd.args.get("keys") if cmd.verb == "press" else [cmd.args.get("key")] if cmd.verb == "hold" else []
+    return bool(ERASES & set(keys or []))
 
 
 def presses_focus(cmd: Command) -> bool:
@@ -828,6 +835,8 @@ class SafetyGate:
             return f"target is {under}"
         for el in SafetyGate._elements(cmd, targets):
             names = element_names(el)
+            if erases(cmd) and str(el.get("role") or "") in LISTED_ROLES:
+                return f"deletes {element_describe(el)}"
             if any(risky(n) for n in names):
                 return f"target is {element_describe(el)}"
             dialog = element_dialog(el)
@@ -877,7 +886,10 @@ class SafetyGate:
         t0 = time.perf_counter()
         answers = None
         backend = ""
-        if self.decider is not None:
+        # The offline check as the user's decider is asked below, where what it is given is about
+        # this control. Here it was given the task's words too: in "delete the invoice" every press
+        # asked, on "Sort" and on the file that was only being selected (measured on Windows).
+        if self.decider is not None and not isinstance(self.decider, LocalDecider):
             try:
                 # asyncio.timeout, not wait_for: a turn the brain cancels must
                 # stay cancelled on Python 3.11 (tests/test_no_wait_for.py).
@@ -1007,10 +1019,13 @@ class SafetyGate:
             v = Verdict(
                 "confirm", "a key or mouse button is held (fast path withdrawn)", None, v.decision_ms, v.backend
             )
-        commit = (
-            None if self.dictated else commit_reason(cmd, self.pending, v.targets, self.held_keys(), self.mouse_held())
-        )
-        if commit and commit_digests(cmd, self.pending, self.held_keys()) & self.submitted:
+        pending = self.counted()
+        at, commit = self.placed(v.targets), None
+        if not self.dictated:
+            commit = commit_reason(cmd, pending, at, self.held_keys(), self.mouse_held(), self.app())
+        if commit and self.as_told(cmd, at):
+            commit = None
+        if commit and commit_digests(cmd, pending, self.held_keys()) & self.submitted:
             commit = f"{commit}; {REPEATED}"
         if commit and v.action != "deny" and not v.commit:
             # Structural, not a word list: content the agent put in is about
@@ -1106,6 +1121,26 @@ class SafetyGate:
             self.track_content(cmd, v)
         return v
 
+    def counted(self) -> PendingContent:
+        """The typed content that a line could submit now. Here: all of it."""
+        return self.pending
+
+    def placed(self, targets):
+        """These controls with their size, where the list of controls knows it."""
+        return targets
+
+    def app(self) -> str | None:
+        """The program in front, when the client names it."""
+        return None
+
+    def as_told(self, cmd: Command, targets: Sequence[dict]) -> bool:
+        """The Return that gives a file the name the user said, sent by code and not by a model."""
+        return False
+
+    def pastes_files(self, cmd: Command) -> bool:
+        """A file goes into a folder by this line: no text that a later button could submit."""
+        return False
+
     def track_content(self, cmd: Command, v: Verdict) -> None:
         """Pending content after a line that runs (command order)."""
         window = self.window()
@@ -1116,10 +1151,12 @@ class SafetyGate:
             self.pending.committed(window)
         else:
             self.pending.settled()
+            if v.commit:
+                self.pending.agreed(window)
         added = content_added(cmd, self.held_keys())
-        if added:
+        if added and not self.pastes_files(cmd):
             el = command_element(cmd) or (v.targets[0] if v.targets else None)
-            self.pending.add(window, added, str(el.get("role") or "") if isinstance(el, dict) else "")
+            self.pending.add(window, added, str(el.get("role") or "") if isinstance(el, dict) else "", self.app())
 
 
 async def terminal_confirm(cmd: Command, verdict: Verdict) -> bool:

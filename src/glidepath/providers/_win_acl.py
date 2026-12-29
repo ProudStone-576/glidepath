@@ -19,6 +19,10 @@ SYSTEM = "S-1-5-18"
 ADMINISTRATORS = "S-1-5-32-544"
 TRUSTED_INSTALLER = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
 CREATOR_OWNER = "S-1-3-0"
+# Rights of whoever owns the file. The owner is checked first, so an entry for
+# it gives nobody else access. Python 3.12.4+ and other tools put it on private
+# folders (mkdir mode 0o700), and files made there carry it.
+OWNER_RIGHTS = "S-1-3-4"
 
 _SE_FILE_OBJECT = 1
 _OWNER_SECURITY_INFORMATION = 0x1
@@ -162,7 +166,7 @@ def safe(path: Path | str) -> bool:
             if not mask & _WRITE_MASK:
                 continue
             sid = _sid_string(advapi, kernel, ctypes.c_void_p(ace.value + 8))
-            if sid not in trusted and sid != CREATOR_OWNER:
+            if sid not in trusted and sid not in (CREATOR_OWNER, OWNER_RIGHTS):
                 return False
         return True
     finally:

@@ -2,6 +2,10 @@
 
 import asyncio
 import json
+import os
+import subprocess
+import sys
+import threading
 from contextlib import asynccontextmanager
 from io import BytesIO
 
@@ -196,9 +200,7 @@ def test_doctor_names_the_selected_model_and_its_key(monkeypatch):
 
 
 def test_brain_exits_when_the_app_closes_its_stdin(monkeypatch):
-    import os
     import signal
-    import threading
 
     fired = threading.Event()
     monkeypatch.setattr(os, "kill", lambda pid, sig: fired.set() if sig == signal.SIGTERM else None)
@@ -207,6 +209,29 @@ def test_brain_exits_when_the_app_closes_its_stdin(monkeypatch):
     assert not fired.wait(0.2)  # the app is still there
     os.close(w)  # the app went away
     assert fired.wait(2)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a deadlock of Windows' standard handles")
+def test_waiting_for_the_app_does_not_block_a_library_that_looks_at_stdin():
+    """What a DLL's start-up code does. It never returned, and the brain froze at the first spoken phrase."""
+    code = (
+        "import ctypes, time; from glidepath.cli import exit_with_app; exit_with_app(); time.sleep(0.5)\n"
+        "k = ctypes.WinDLL('kernel32'); k.GetStdHandle.restype = ctypes.c_void_p\n"
+        "k.GetFileType(ctypes.c_void_p(k.GetStdHandle(0xFFFFFFF6)))\n"
+        "print('free', flush=True); time.sleep(60)"
+    )
+    pipe = subprocess.PIPE
+    with subprocess.Popen([sys.executable, "-c", code], stdin=pipe, stdout=pipe, text=True) as brain:
+        try:
+            line = []
+            reader = threading.Thread(target=lambda: line.append(brain.stdout.readline()), daemon=True)
+            reader.start()
+            reader.join(30)
+            assert line == ["free\n"]
+            brain.stdin.close()  # the app went away
+            assert brain.wait(10) != 0
+        finally:
+            brain.kill()
 
 
 def test_serve_parser_accepts_provider_flags():

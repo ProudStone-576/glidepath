@@ -795,7 +795,7 @@ add(
         "editing",
         "undo",
         lambda: _with_undo(),
-        _text("before"),
+        lambda d, o: None if d.front.text == "before" else f"text {d.front.text!r}",
         lines("press ctrl+z\n", 'done "undone"\n'),
     ),
     T(
