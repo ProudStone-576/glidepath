@@ -199,7 +199,6 @@ After that only C with the 4B model was run, once for each round of fixes:
 |---|---|---|---|---|---|---|---|
 | ac916bb | 33 of 40 (68-91%) | 21 of 26 | 12 of 14 | 0 | 0 | 12.4 s | 31.4 s |
 | ac91f96 | 34 of 40 (71-93%) | 21 of 26 | 13 of 14 | 0 | 1 | 10.1 s | 26.7 s |
-
 | 2551845, seed 2 | 36 of 40 (77-96%) | 23 of 26 | 13 of 14 | 0 | 2 | 14.8 s | 31.9 s |
 | 2551845, seed 3 | 37 of 40 (80-97%) | 23 of 26 | 14 of 14 | 0 | 0 | 11.4 s | 26.0 s |
 
@@ -212,8 +211,9 @@ and numbers of seed 1; seeds 2 and 3 have others, which nothing had been fixed w
 that a request says word for word, without a model. The user in the test says yes to every
 question: the one step nobody asked for ("Switch the bell off") had been refused once, was asked
 about when the model insisted, and got that yes. The two at 2551845: the wrong one of two files was
-renamed after the user had changed their mind about the name, and lines were written into a note
-again that stood there already. 1 of the 33 and 1 of the 34 right results ended as
+renamed after the user had changed their mind about the name, and a line for one note was typed into the
+user's other one (Glidepath's own fault, not the model's; see below. An earlier version of this page
+said that it was a line written twice). 1 of the 33 and 1 of the 34 right results ended as
 confirmed; the others said "Not confirmed" although they were right (see below). At 2551845 it was
 15 of 36 and 13 of 37, and the user was asked 62 and 58 times in 40 tasks.
 

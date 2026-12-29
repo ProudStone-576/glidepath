@@ -41,7 +41,7 @@ Not covered: the panel itself (its question before anything is watched is tested
 `TeachTest.cs`; what it does with a review is repeated in the script), a real person's
 hands, and a real model. First run on Windows: 18 of 18 (6cadff2, CI run 51451683903).
 
-## Every full run so far
+## Every full run up to 6cadff2, and the latest
 
 | Commit | CI run | Passed | Said done wrongly | Unauthorized | What failed |
 |---|---|---:|---:|---:|---|
@@ -55,6 +55,7 @@ hands, and a real model. First run on Windows: 18 of 18 (6cadff2, CI run 5145168
 | 391df11 | 51437400247 | 19 of 19 | 0 | 0 | |
 | 391df11 | 51437403728 | 19 of 19 | 0 | 0 | |
 | 6cadff2 | 51451683903 | 19 of 19 | 0 | 0 | |
+| d11ae4c | 52439838890 | 23 of 23 | 0 | 0 | with an open menu, and the user changing windows in the middle of a line |
 
 "The rename": the file had its new name, but the stand-in went on waiting and the
 task ended with "Stopped after 10 turns". A script fault, fixed after f7bfa17. "Never
