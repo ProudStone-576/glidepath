@@ -1175,6 +1175,7 @@ class SessionBrain(Brain):
         self.last_check: tuple[str, str] | None = None  # the last outcome check on a done: (verdict, detail)
         self._turn_no = 0
         self._turn_t: float | None = None  # when this turn began, until its first acting line
+        self._pages: dict[str, list[str]] = {}  # window -> the pages this task went through in it, by their links
         self._half_typed: tuple = ("", None)  # a text that was cut off as another window came up, and its own window
         self._front_kept: str | None = None  # the window the line before this one acted in and left in front
         self._front_entered: str | None = None  # the window the line before this one pressed Return in
@@ -1198,6 +1199,7 @@ class SessionBrain(Brain):
         self._pressed_as: list[dict] = []  # the same controls, as they were listed then
         self._names_then: set[str] = set()  # what the screen showed at the last press
         self._values_then: list[str] = []  # what its fields held then
+        self._best_then: tuple = (None, "")  # the row with the most of what is asked for, and the window's title then
         self._notes: dict[str, str | None] = {}  # window title: its text when this task came to it
         self._marked: set[str] = set()  # titles whose editor marked them as unsaved
         self._saved = False  # saving was the last thing done to what was typed
@@ -1744,6 +1746,9 @@ class SessionBrain(Brain):
             self._pressed[element_describe(el)] = (self._names(self.table), str(el.get("value") or ""))
             self._pressed_as.append(el)
             self._names_then = self._names(self.table)
+            best = steps.first_of(self.table, self.task) if steps.whole_table(self.table) else None
+            looked = any(c.startswith(("scroll", "press page", "press end", "press down")) for c in self.confirmed)
+            self._best_then = (None if looked else best, self.table.window or "")
             wrote = getattr(self.executor, "wrote", {})  # since that list of controls was read
             fields = [e for _, e in steps.shown(self.table, self.task) if e.get("role") in TEXT_ROLES]
             fields = [e for e in fields if element_name(e) != ADDRESS_BAR]
@@ -2006,6 +2011,19 @@ class SessionBrain(Brain):
         # user brought up got the text meant for the first).
         window, now = getattr(self.executor, "opened_front", {}).get(name), self.executor.s.state.get("front")
         return bool(window and now and now != window)
+
+    def _left_page(self, title: str) -> str:
+        window, last = self.gate.window(), len(self.confirmed) - 1
+        if not title or not window or not is_browser(self.gate.app()):
+            return ""
+        pages = self._pages.setdefault(window, [])
+        if title in pages:
+            del pages[pages.index(title) + 1 :]
+        elif pages and not self._acted_on.get(last, "").startswith("link "):
+            pages[:] = [title]  # another tab, or a page that changed its name: who knows what going back would bring
+        else:
+            pages.append(title)
+        return pages[-2] if len(pages) > 1 else ""
 
     def _cut_off(self) -> str:
         text, window = self._half_typed
@@ -2806,6 +2824,10 @@ class SessionBrain(Brain):
             if title in self._marked or MARKS_UNSAVED.match(self.gate.app() or ""):
                 if new := proof.note_saved(scope, self._notes[title], text, table.window or ""):
                     return f"“{new[: receipt.TEXT_CHARS]}” is in {title}, and it is saved"
+        if self._pressed_as and not self._typed_in_task:
+            name, (best, window) = element_name(self._pressed_as[-1]), self._best_then
+            if best and proof.opened(scope, best[3], name, window, table.window or ""):
+                return f"“{name}” is open; on the list it had the {best[0]} in “{best[1]}”"
         if not self._pressed_as or element_dialog(was := self._pressed_as[-1]) or was.get("role") != "button":
             return ""
         shown = list(table.elements.values())

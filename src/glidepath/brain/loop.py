@@ -1928,6 +1928,7 @@ class Brain:
                 known=[self.task, *self.transcript, *self._texts_seen],
                 doubted=self._doubted,
                 half=self._cut_off(),
+                left_page=self._left_page((table.window or "").lstrip("*")),
                 log=lambda **f: self._log("step", turn=turn, model=provider.name, **f),
             )
         else:
@@ -2134,6 +2135,10 @@ class Brain:
         i = len(self._turn_actions)
         self._turn_actions.append(_action(cmd))
         return self._repeat_streak >= 1 and self._turn_actions == self._prev_actions[: i + 1]
+
+    def _left_page(self, title: str) -> str:
+        """The page this browser window showed before a link was followed in it."""
+        return ""
 
     def _cut_off(self) -> str:
         """A text of which only the beginning went into the window in front."""

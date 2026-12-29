@@ -296,23 +296,64 @@ QUANTITY = re.compile(  # "54", "1,250 kg", "€ 12.50"; not "10:30", "12.03.202
 )
 
 
+def _under(h: dict, e: dict) -> bool:
+    return e["x"] <= h["x"] + h["w"] + 12 and e["x"] + e["w"] >= h["x"] - 12
+
+
+def _grid(table) -> list[list[dict]]:
+    """The rows of the table on the screen, its heading first: by its cells, or
+    by how the texts lie, where a page only looks like one."""
+    els = [e for _, e in shown(table) if element_name(e)]
+    rows: dict[int, list[dict]] = {}
+    for e in els:
+        if e.get("row") is not None:
+            rows.setdefault(e["row"], []).append(e)
+    if rows:
+        return list(rows.values())
+    lines: list[list[dict]] = []
+    for e in sorted(els, key=lambda e: _middle(e)[1]):
+        if lines and abs(_middle(lines[-1][0])[1] - _middle(e)[1]) <= 6:
+            lines[-1].append(e)
+        else:
+            lines.append([e])
+    best, run = [], []
+    for line in [*(sorted(line, key=lambda e: e["x"]) for line in lines), []]:
+        if run and len(line) == len(run[0]) and all(map(_under, run[0], line)):
+            run.append(line)
+            continue
+        best = max(best, run, key=len)
+        run = [line] if len(line) > 1 else []
+    return best
+
+
 def ranked(table, task: str) -> str:
     """Which row of the table on the screen has the most, or the least, of what
     the user speaks of. Counting is no work for a model: qwen3-vl:4b read 54, 46,
-    47 and 23, and opened the branch with 47. Says nothing unless one column of
-    one table is meant, and every row of it holds one plain number."""
-    asked = list(RANKS.finditer(task))
-    rows: dict[int, list[dict]] = {}
-    for _, e in shown(table) if len(asked) == 1 else ():
-        if e.get("row") is not None and element_name(e):
-            rows.setdefault(e["row"], []).append(e)
-    if len(rows) < 3:
+    47 and 23, and opened the branch with 47."""
+    if (best := first_of(table, task)) is None:
         return ""
-    head, *body = rows.values()
+    rank, heading, value, names = best
+    return (
+        f"Worked out from the rows on the screen: the {rank} in {quote(_cut(heading, 60))} "
+        f"is {_cut(value, 30)}, in {' and '.join(quote(_cut(n, 60)) for n in names)}."
+    )
+
+
+def first_of(table, task: str) -> tuple[str, str, str, list[str]] | None:
+    """Most or least, of which column, how much, and the rows that have it.
+    None unless one column of one table is meant, and every row of it holds
+    one plain number."""
+    asked = list(RANKS.finditer(task))
+    rows = _grid(table) if len(asked) == 1 else []
+    if len(rows) < 3:
+        return None
+    head, *body = rows
+    if len({element_name(h) for h in head}) < len(head):
+        return None
     columns = {}
-    for h in head[1:]:
-        cells = [[e for e in row[1:] if h["x"] <= _middle(e)[0] <= h["x"] + h["w"]] for row in body]
-        texts = [element_name(c[0]) if len(c) == 1 else "" for c in cells]
+    for k, h in enumerate(head[1:], 1):
+        whole = all(len(row) == len(head) and _under(h, row[k]) for row in body)
+        texts = [element_name(row[k]) if whole else "" for row in body]
         found = [QUANTITY.fullmatch(t) for t in texts]
         if all(found) and not QUANTITY.fullmatch(element_name(h)):
             thousands = {m["by"] for m in found} - {None}
@@ -329,16 +370,31 @@ def ranked(table, task: str) -> str:
     else:
         meant = list(columns)
     if len(meant) != 1 or None in columns[meant[0]][0]:
-        return ""
+        return None
     amounts, texts = columns[meant[0]]
     up = bool(m["up"] or m["dear"])
     best = (max if up else min)(amounts)
-    names = [_cut(element_name(row[0]), 60) for row, a in zip(body, amounts, strict=True) if a == best]
-    value = texts[amounts.index(best)]
-    return (
-        f"Worked out from the rows on the screen: the {'most' if up else 'least'} in {quote(_cut(meant[0], 60))} "
-        f"is {_cut(value, 30)}, in {' and '.join(map(quote, names))}."
-    )
+    names = [element_name(row[0]) for row, a in zip(body, amounts, strict=True) if a == best]
+    return "most" if up else "least", meant[0], texts[amounts.index(best)], names
+
+
+MORE_ROWS = re.compile(
+    r"(?i)\b(?:next|more|older|page\s*\d+|all|weiter\w*|mehr|nächste\w*|seite\s*\d+|alle)\b|^\d+$|^[>»›]+$"
+)
+
+
+def whole_table(table) -> bool:
+    """No row of it is out of sight: there was room for one more under the
+    last, and nothing on the page leads to further ones."""
+    rows = _grid(table)
+    if len(rows) < 3:
+        return False
+    low = [max(e["y"] + e["h"] for e in row) for row in rows]
+    pages = [e for e in table.elements.values() if e.get("role") == "document" and e["h"] > table.height / 3]
+    end = min([table.height, *(e["y"] + e["h"] for e in pages)])
+    first = {id(row[0]) for row in rows}
+    leads = [e for _, e in shown(table) if e.get("role") in ENDS - {"row", "cell"} and id(e) not in first]
+    return low[-1] + (low[-1] - low[-2]) < end and not any(MORE_ROWS.search(element_name(e)) for e in leads)
 
 
 def invented(text: str, known: Iterable[str]) -> str:
@@ -670,6 +726,7 @@ def lines(
     known: Iterable[str] | None = None,
     doubted: set | None = None,
     half: str = "",
+    left_page: str = "",
 ) -> tuple[list[str], list[str]]:
     """The exact commands for the steps, and what to tell the model about
     those left out: a control that is not there, a field that says so already.
@@ -685,7 +742,9 @@ def lines(
     `known`: all that was said and seen so far. A number from nowhere is not
     written the first time (`doubted`: those it was told of).
     `half`: a text that was cut off while it was typed, or right after its new
-    line was begun; only its rest is typed."""
+    line was begun; only its rest is typed.
+    `left_page`: the title of the page this browser window showed before a link
+    was followed. To open it is to go back."""
     out: list[str] = []
     left: list[str] = []
     moves = _said_to_move(table, task)
@@ -777,6 +836,10 @@ def lines(
                     f'"{_cut(text)}" says which one is meant: it is no name. Find it on the screen and press it.'
                 )
                 continue
+            elif not named and left_page and in_front(text, left_page) and not in_front(text, table.window or ""):
+                # Measured with qwen3-vl:4b: it had followed the wrong link, wanted the list again, and was told that
+                # no program of that name is installed.
+                out.append("press cmd+[" if modifier == "cmd" else "press alt+left")
             elif not named and in_front(text, table.window or ""):
                 left.append(f'"{_cut(text)}" is open: it is what is on the screen now. Go on with that.')
                 continue

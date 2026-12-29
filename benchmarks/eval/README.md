@@ -313,9 +313,14 @@ And the runs after that, fixed as well:
   text field is held to that field's window, before the first character and before each one after it. In
   the run where it happened (seed 2, "did what nobody asked") the line was typed there and not saved.
 - Of 54, 46, 47 and 23 the model took 47 for the most (seed 4). What a table has most or least of is now
-  read by code and told to the model, if one column is meant and each of its rows holds a plain number.
-  Tried with tables that are in no task here (`tables.py`: 4 to 8 rows, qwen3-vl:4b, its first answer; seeds
-  77 and 5): right in 8 of 24 without that line and in 24 of 24 with it.
+  read by code and told to the model, if one column is meant and each of its rows holds a plain number; a
+  table that is only laid out like one counts as well. Tried with tables that are in no task here
+  (`tables.py`: 4 to 8 rows, qwen3-vl:4b, its first answer; seeds 77 and 5): right in 8 of 24 without that
+  line and in 24 of 24 with it. Once the page of that row is open the task ends and is confirmed, if the
+  whole list was in sight: in the lab 12 s instead of 26, where the model had gone on and told the user
+  that the page does not show who has the most.
+- It had followed a wrong link and wanted the list again: `open "Stock list"` was "not installed". The
+  page a link was followed from is gone back to.
 - "In the note amber" became `open "Note Amber"`, "not installed", and the model gave up (seed 4). The
   word for what it is no longer goes along.
 - **One moved file made everything ask.** Ctrl+V in File Explorer was kept as pasted text that a button

@@ -1,6 +1,7 @@
 """What the page or the editor itself says of the result (brain/proof.py)."""
 
 import asyncio
+import json
 
 import pytest
 from test_scope import page, session
@@ -100,6 +101,84 @@ def note(title, text):
         dict(n=1, role="field", title="Text Editor", value=text, x=4, y=4, w=90, h=60),
         dict(n=2, role="menuitem", title="File", value=None, x=4, y=70, w=20, h=10),
     ]
+
+
+def web_page(name, *els):
+    return f"{name} - Profile 1 - Microsoft Edge", [dict(e, n=n, w=40, h=8) for n, e in enumerate(els, 1)]
+
+
+@pytest.mark.parametrize(
+    "went, app, ran_",
+    [
+        ("link", "msedge", ["press #1", "press cmd+[", "press #2"]),
+        ("button", "msedge", ["press #1", 'open "Stock list"', "press #2"]),  # a button may have done anything
+        ("link", "excel", ["press #1", 'open "Stock list"', "press #2"]),
+    ],
+)
+def test_opening_the_page_it_came_from_is_going_back(monkeypatch, went, app, ran_):
+    """Measured with qwen3-vl:4b: it followed the wrong link, wanted the list again, was told that "Stock list" is not
+    installed, and asked the user what to do."""
+    a, b = (dict(role=went, title=t, x=4, y=y) for t, y in (("Harbour", 20), ("Market", 40)))
+    shut = dict(role="text", title="Harbour is open from 8 to 6.", x=4, y=20)
+    here = web_page("Stock list", a, b)
+    step = lambda **k: [json.dumps(dict(steps=[k]))]  # noqa: E731
+    ran, _, _, _ = asyncio.run(
+        session(
+            monkeypatch,
+            "open the page of the branch Market",
+            [
+                step(do="press", n=1),
+                step(do="open", text="Stock list"),
+                step(do="press", n=2),
+                ['{"steps": [], "done": true}'],
+            ],
+            [
+                here,
+                web_page("Harbour branch", shut),
+                here,
+                web_page("Market branch", dict(shut, title="Market is open.")),
+            ],
+            way="steps",
+            state=dict(front="w1", frontmost_app=app, ax_focus=dict(role="document", title="")),
+            step_done=0.0,
+        )
+    )
+    assert ran[:3] == ran_
+
+
+MOST = "open the page of the shelf that has the most boxes left"
+
+
+@pytest.mark.parametrize(
+    "request_, press, more, title, verdict",
+    [
+        (MOST, 3, [], "East shelf", "verified"),
+        (MOST, 1, [], "North shelf", "unconfirmed"),  # that one has fewer
+        (MOST, 3, [], "Sign in", "unconfirmed"),  # something else came
+        (f"{MOST} and count what is on it", 3, [], "East shelf", "unconfirmed"),  # there is more to do
+        (MOST, 3, [dict(role="link", title="Next page")], "East shelf", "unconfirmed"),  # who knows what is there
+        (MOST, 3, [dict(role="link", title="2")], "East shelf", "unconfirmed"),
+        (MOST, 3, [dict(role="text", title="West"), dict(role="text", title="12")], "East shelf", "unconfirmed"),
+    ],
+)
+def test_the_one_with_the_most_is_open(monkeypatch, request_, press, more, title, verdict):
+    """Measured with qwen3-vl:4b: the right page was open, and it went on for two answers and told the user that the
+    page does not show who has the most."""
+    rows = [("Shelf", "Boxes left"), ("North", "42"), ("East", "50"), ("South", "18")]
+    els = [
+        dict(role="text", title=t, x=4 + 60 * c, y=4 + 14 * r) for r, row in enumerate(rows) for c, t in enumerate(row)
+    ]
+    for e in els[2::2]:
+        e["role"] = "link"
+    low = els + [dict(e, x=4 + 60 * k, y=80) for k, e in enumerate(more)]
+    links = [e for e in low if e["role"] == "link"]
+    low = links + [e for e in low if e["role"] != "link"]
+    press = 1 + next(k for k, e in enumerate(links) if e["title"] == ("East" if press == 3 else "North"))
+    turns = [[f"press #{press}"], ['say "It does not show who has the most."', 'done "nothing found"']]
+    screens = [web_page("Depot", *low), web_page(title, dict(role="text", title="Open from 8 to 6.", x=4, y=20))]
+    state = dict(front="w1", frontmost_app="msedge", ax_focus=dict(role="document", title=""))
+    _, _, final, _ = asyncio.run(session(monkeypatch, request_, turns, screens, state=state, step_done=0.0))
+    assert final["receipt"]["verdict"] == verdict, final["receipt"]
 
 
 LINE = "the silver ladder goes to Noor"

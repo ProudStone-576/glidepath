@@ -725,6 +725,17 @@ def grid(*rows, link=True):
 
 
 SHELVES = grid(("Shelf", "Boxes left"), ("North", "1,250"), ("South", "980"), ("East", "1,250"), ("West", "12"))
+# Loose texts and links that only lie like a table, as many pages make them.
+LOOSE = table(
+    dict(role="text", title="Stock list", x=40, y=100, w=200, h=30),
+    *(
+        dict(role="link" if role else "text", title=t, x=x, y=y + dy, w=w, h=18)
+        for y, *row in ((150, "Shelf", "Boxes left"), (180, "North", "42"), (210, "East", "50"), (240, "West", "18"))
+        for role, t, x, w, dy in ((y > 150, row[0], 42, 60, 0), (False, row[1], 160, 80 if y == 150 else 18, 2))
+    ),
+    dict(role="text", title="Counted on Monday, 99 boxes on the way", x=40, y=290, w=300, h=18),
+    window="Depot - Edge",
+)
 PLANS = grid(("Plan", "A month", "A year"), ("Basic", "24 euros", "264 euros"), ("Plus", "7 €", "77 €"), link=False)
 
 
@@ -737,6 +748,7 @@ PLANS = grid(("Plan", "A month", "A year"), ("Basic", "24 euros", "264 euros"), 
         (PLANS, "which one costs the least per month?", 'the least in "A month" is 7 €, in "Plus".'),
         (PLANS, "take the cheapest one per year", 'the least in "A year" is 77 €, in "Plus".'),
         (PLANS, "take the most expensive one per month", 'the most in "A month" is 24 euros, in "Basic".'),
+        (LOOSE, "open the page of the shelf that has the most boxes", 'the most in "Boxes left" is 50, in "East".'),
         # Not asked, or it cannot be known which column is meant.
         (PLANS, "take the cheapest one", ""),
         (SHELVES, "put at least two boxes on the shelf", ""),
@@ -746,6 +758,8 @@ PLANS = grid(("Plan", "A month", "A year"), ("Basic", "24 euros", "264 euros"), 
         (SHELVES, "most of the boxes go to the shelf North", ""),
         # Not every row holds one plain number.
         (grid(("Bus", "Leaves"), ("4", "10:30"), ("7", "9:15")), "which bus leaves lowest", ""),
+        (grid(("Shelf", "Boxes", "Boxes"), ("North", "1", "2"), ("South", "3", "1")), "the most boxes", ""),
+        (grid(("Shelf", "Boxes"), ("North", "12"), ("South", "")), "the shelf with the most boxes", ""),
         (grid(("Shelf", "Boxes"), ("North", "12"), ("South", "none")), "the shelf with the most boxes", ""),
         (grid(("Shelf", "Boxes"), ("North", "-12"), ("South", "3")), "the shelf with the fewest boxes", ""),
         (grid(("Shelf", "Boxes"), ("North", "1.250"), ("South", "3.5")), "the shelf with the most boxes", ""),
@@ -852,6 +866,21 @@ def test_a_name_that_is_being_written_can_be_written():
 def test_what_the_user_named_is_opened_and_not_what_the_model_makes_of_it(request_, name, opens):
     out, _ = steps.lines({"steps": [dict(do="open", text=name)]}, T, 1024, 768, task=request_)
     assert out == [f'open "{opens}"']
+
+
+@pytest.mark.parametrize(
+    "name, page, does",
+    [
+        ("Stock list", "Stock list - Profile 1 - Microsoft Edge", ["press alt+left"]),
+        ("Stock list - Profile 1 - Microsoft Edge", "Stock list - Profile 1 - Microsoft Edge", ["press alt+left"]),
+        ("Notepad", "Stock list - Profile 1 - Microsoft Edge", ['open "Notepad"']),
+        ("Stock list", "", ['open "Stock list"']),
+        ("Card", "Card - Edge", []),  # it is what is on the screen
+    ],
+)
+def test_the_page_that_was_left_by_a_link_is_gone_back_to(name, page, does):
+    out, _ = steps.lines({"steps": [dict(do="open", text=name)]}, T, 1024, 768, left_page=page)
+    assert out == does
 
 
 @pytest.mark.parametrize(

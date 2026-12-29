@@ -36,6 +36,7 @@ FINISHED = re.compile(r"\b(?:done|completed?|success\w*)\b", re.I)  # "Thank you
 SAYS_CHARS = 90
 SAYS_MORE = re.compile(r"(?:it|that|this|they|these|those)(?:'s|\s+(?:is|are|was|were))\b", re.I)
 SAVES = re.compile(r"\b(?:sav(?:e|es|ing)|keep)\b", re.I)
+OPENS_ONE = re.compile(r"\s*(?:please\s+)?(?:open|go\s+to|show(?:\s+me)?|öffne|zeig(?:e)?(?:\s+mir)?)\b", re.I)
 PLACES = re.compile(
     r"\b(?:above|below|before|between|top|start|beginning|second|third|fourth|middle|\d+(?:st|nd|rd|th))\b", re.I
 )
@@ -129,6 +130,19 @@ def page_says(
         if says_done(pressed[-1], text, finished=True) or words & (PAST_FORMS | about) or FINISHED.search(text):
             return text
     return ""
+
+
+def opened(scope: Scope, best: Sequence[str], pressed: str, before: str, now: str) -> bool:
+    """The user wanted the one opened that has the most of something and nothing
+    else, code worked out which that is (`best`, steps.first_of), its link was
+    pressed, and the window is called after it now. Measured with qwen3-vl:4b:
+    the right page was open, and two answers later it told the user that the
+    page does not show who has the most."""
+    parts = [p for p in _parts(scope.text) if p.strip()]
+    if len(best) != 1 or len(parts) != 1 or not OPENS_ONE.match(parts[0]) or _NOT.search(parts[0].casefold()):
+        return False
+    called = re.compile(rf"\b{re.escape(best[0].strip())}\b", re.I)
+    return pressed.strip() == best[0].strip() and bool(called.search(now)) and not called.search(before)
 
 
 def _lines(text: str) -> list[str]:
