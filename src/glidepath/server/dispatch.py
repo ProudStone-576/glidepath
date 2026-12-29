@@ -43,7 +43,7 @@ from ..platforms import resolve_platform
 from ..redact import redact
 from ..act.keys import KEY_CODES, normalize_key
 from ..safety.authority import Grants, binding, expectation
-from ..safety.consequence import digest, opens_menu
+from ..safety.consequence import digest, menu_is_open, opens_menu
 from ..safety.gate import MODIFIER_KEYS, UNKNOWN_FOCUS, SafetyGate, _unside, Verdict, erases
 from ..safety.scope import (
     ACTIVATE,
@@ -1987,6 +1987,17 @@ class SessionBrain(Brain):
         window, now = getattr(self.executor, "opened_front", {}).get(name), self.executor.s.state.get("front")
         return bool(window and now and now != window)
 
+    def _stays_in(self, cmd) -> bool:
+        """No other window comes up by this line, so the next one is meant for
+        the same. Measured on Windows (benchmarks/eval): the planner pressed
+        into the note, the user brought up another one, and the line typed
+        next was held to no window and went into that."""
+        if cmd.verb == "el_press":
+            return str((command_element(cmd) or {}).get("role") or "") in TEXT_ROLES
+        if cmd.verb == "press" and cmd.args["keys"] == ["escape"]:
+            return self.table is not None and any(map(menu_is_open, self.table.elements.values()))
+        return keeps_window(cmd)
+
     def _shown_front(self) -> str | None:
         """The window that was in front when the planner was shown the screen
         for this turn. The client's report comes just after the frame."""
@@ -2094,7 +2105,8 @@ class SessionBrain(Brain):
             # while the model was answering: its first line would land there,
             # and so would text that follows an `open`. A line after a click
             # or Return is not held to a window: those may change it. Text
-            # right after Return is, or it lands where nobody has looked.
+            # right after Return is, or it lands where nobody has looked; and
+            # so is what follows a press into a text field (`_stays_in`).
             shown = self._shown_front()
             self._turn_front = shown or self._turn_front
             front = self._front_kept or (self._front_entered if cmd.verb == "type" else None) or shown
@@ -2139,7 +2151,7 @@ class SessionBrain(Brain):
             name = str(cmd.args.get("text", "")).casefold()
             self._opened_in_task.add(name)
             self._front_kept = getattr(self.executor, "opened_front", {}).get(name.strip())
-        elif front and not timing.extra.get("error") and keeps_window(cmd):
+        elif front and not timing.extra.get("error") and self._stays_in(cmd):
             self._front_kept = front
         elif front and not timing.extra.get("error") and cmd.verb == "press" and cmd.args["keys"] == ["return"]:
             self._front_entered = front
@@ -2166,6 +2178,9 @@ class SessionBrain(Brain):
         if error and (lost_the_front(error) or (FOCUS_CHANGED in error and worked_in)):
             # Still in front after all: `skips_unchosen_window` sees it and goes on.
             self._lost_front = self._lost_front or worked_in or ""
+            began = len(self.confirmed) > 1 and re.match(r"press (?:enter|return) \(ok\)", self.confirmed[-2])
+            if cmd.verb == "type" and ("while typing" in error or began):
+                self._half_typed = cmd.args["text"]
         elif not error and timing.extra.get("verdict") != "deny" and picks_window(cmd):
             self._lost_front = None
         if error:
@@ -2219,6 +2234,8 @@ class SessionBrain(Brain):
                 self.feedback.append(note)
             if cmd.verb in ("type", "el_type"):
                 self._typed_in_task.append(cmd.args["text"])
+                if self._half_typed.endswith(cmd.args["text"]):
+                    self._half_typed = ""
             if self.recording is not None and timing.extra.get("verdict") in ("allow", "confirm"):
                 hit = None
                 if cmd.verb in COORD_VERBS:

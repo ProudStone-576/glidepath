@@ -247,11 +247,16 @@ def stays_here(cmd: Command, el: object, app: str | None) -> bool:
     return role in ("field", "document") and float(el.get("h") or 0) >= NOTE_H
 
 
-MENU_STATES = frozenset({"opens a menu", "its menu is open"})
+MENU_OPEN = "its menu is open"
+MENU_STATES = frozenset({"opens a menu", MENU_OPEN})
 
 
 def opens_menu(el: object) -> bool:
     return isinstance(el, dict) and el.get("role") == "menuitem" and el.get("value") in MENU_STATES
+
+
+def menu_is_open(el: object) -> bool:
+    return opens_menu(el) and el["value"] == MENU_OPEN
 
 
 def _cannot_submit(el: object) -> bool:

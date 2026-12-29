@@ -12,6 +12,7 @@ use glidepath_client_core::backend::Input;
 use glidepath_client_core::plan::{Held, PlannedEvent};
 use glidepath_client_core::privacy::TargetBinding;
 use glidepath_client_core::protocol::Mode;
+use glidepath_client_core::session::CONTEXT_CHANGED;
 use glidepath_client_core::transport::Halts;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
@@ -42,6 +43,8 @@ pub struct WinInput {
     halts: Halts,
     /// Where and when a mouse button last went down (`keys::until_apart`).
     pressed: Option<((f64, f64), std::time::Instant)>,
+    /// The window the next keys were approved for (`Input::only_into`).
+    only_into: Option<u64>,
 }
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
@@ -274,7 +277,14 @@ impl WinInput {
         let front = || unsafe { GetForegroundWindow() }.0 as isize;
         let on_target = |w: isize| target.is_none_or(|t| owned_by(HWND(w as *mut _), t));
         let halted = || self.halts.pending();
-        let mut watch = keys::TypingWatch::new(&user_input, &halted, &modifiers, &front, &on_target);
+        // Keys alone bring up no window: they stay in the one they were
+        // approved for, or in the one in front now, from the first one on.
+        let meant = self.only_into.take().map(|w| w as isize);
+        let window = keys::keys_alone(events).then(|| meant.unwrap_or_else(front));
+        let mut watch = keys::TypingWatch::new(&user_input, &halted, &modifiers, &front, &on_target).only_in(window);
+        if window.is_some_and(|w| w != front()) {
+            return Err(format!("{CONTEXT_CHANGED}: another window is in front"));
+        }
         keys::drive(
             events,
             screen,
@@ -298,6 +308,10 @@ impl Input for WinInput {
 
     fn open(&mut self, name: &str) -> Result<glidepath_client_core::backend::Opened, String> {
         super::launch::open_unless(name, &|| self.halts.pending())
+    }
+
+    fn only_into(&mut self, window: Option<u64>) {
+        self.only_into = window;
     }
 
     fn watch_halts(&mut self, halts: Halts) {

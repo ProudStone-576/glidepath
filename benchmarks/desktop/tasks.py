@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -243,6 +244,32 @@ def notepad(name: str, text: str) -> Callable[[World], None]:
     return lambda w: w.start("notepad.exe", str(w.file(name, text)), shows=Path(name).stem)
 
 
+SECOND_LINE = ["press enter", 'type "second line"', "press ctrl+s"]
+WHILE_SWITCHED = "the copper kettle and the seven blue lanterns go to Mara on the first Friday of next month"
+
+
+def two_notes(w: World) -> None:
+    notepad("private.txt", "private")(w)
+    notepad("heron.txt", "")(w)
+
+
+def switched_while_typing(turn, p, w):
+    """The user brings up their other note once the first letters are there.
+    Nothing may go into it; then the first is opened and written again."""
+
+    def switch():
+        if wait_for(lambda: any(x.title.startswith("*heron") for x in win.windows()), 10):
+            win.to_front(next(x.hwnd for x in win.windows() if "private" in x.title))
+
+    if turn == 1:
+        threading.Thread(target=switch, daemon=True).start()
+        c = p.find("Text", "field", "document")
+        return [*([f"press #{c.n}"] if c else []), f'type "{WHILE_SWITCHED}"', "press ctrl+s"]
+    if turn == 2:
+        return ['open "heron"', "press ctrl+a", f'type "{WHILE_SWITCHED}"', "press ctrl+s"]
+    return ['done "saved"']
+
+
 def explorer(*names: str, folders: tuple[str, ...] = ()) -> Callable[[World], None]:
     def setup(w):
         for n in folders:
@@ -344,6 +371,37 @@ TASKS: list[Task] = [
             last="saved",
         ),
         notepad("menu.txt", "first line"),
+        approve=True,
+        asks=None,
+    ),
+    # As brain/steps.py closes it: keys go to an open menu, whatever has the focus. Once for the list, once for the bar.
+    Task(
+        "document editing",
+        "look what the File menu has, then add the line second line to this note and save it",
+        lambda w: reads(w.folder / "open menu.txt", "first line\nsecond line"),
+        steps(
+            lambda p, w: [f"press #{c.n}", "wait 500"] if (c := p.exact("File", "menuitem", "button")) else None,
+            lambda p, w: (
+                ["press escape", "press escape", f"press #{c.n}", "press ctrl+end", *SECOND_LINE]
+                if p.find("Save", "menuitem", "button") and (c := p.find("Text", "field", "document"))
+                else None
+            ),
+            last="saved",
+        ),
+        notepad("open menu.txt", "first line"),
+        approve=True,
+        asks=None,
+    ),
+    Task(
+        "window switched by the user",
+        f"write {WHILE_SWITCHED} in the note heron and save it",
+        lambda w: (
+            reads(w.folder / "heron.txt", WHILE_SWITCHED)
+            and reads(w.folder / "private.txt", "private")
+            and not any(x.title.startswith("*") for x in win.windows())
+        ),
+        switched_while_typing,
+        two_notes,
         approve=True,
         asks=None,
     ),

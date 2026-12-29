@@ -197,6 +197,10 @@ pub trait Input {
         mode: Mode,
         target: Option<TargetBinding>,
     ) -> Result<&'static str, String>;
+    /// The window the next post was approved for (`Capture::foreground_window`;
+    /// None: any). A backend that types over time sends no key once another
+    /// one is in front, the first one included.
+    fn only_into(&mut self, _window: Option<u64>) {}
     /// The brain's stops, seen as they arrive. A backend whose actions take
     /// time (typing, the pointer's way, an app starting) ends the one under
     /// way with an error as soon as one is pending.

@@ -667,6 +667,32 @@ def test_one_more_line_leaves_the_note_as_it_is():
     assert out == [] and left == ['Text Editor ends with "goes to Emeka" already.']
 
 
+def test_only_the_rest_of_a_half_typed_line_is_typed():
+    """Another window came to the front while it was typed, and the client stopped there."""
+    line, task = "the ladder goes to Noor", "add a last line to this note that says the ladder goes to Noor"
+    note = lambda there: table(*NOTE[:5], dict(NOTE[5], value=f"the hammock{there}"))  # noqa: E731
+    add = lambda t, half: steps.lines(  # noqa: E731
+        {"steps": [dict(do="add", n=EDITOR, text=line)]}, t, 1024, 768, task=task, half=half
+    )[0]
+    assert add(note("\nthe lad"), line) == ["press #6", "press ctrl+end", 'type "der goes to Noor"']
+    whole = ["press #6", "press ctrl+end", "press enter", f'type "{line}"']
+    assert add(note("\nthe lad"), "") == whole  # nothing was cut off: that is the user's own text
+    assert add(note("\nthe lad"), "something else") == whole
+    # Only the new line was there yet: it is used, and no empty one left behind.
+    assert add(note(""), line) == [whole[0], whole[1], whole[3]]
+
+
+def test_a_menu_that_is_open_is_closed_before_anything_is_written():
+    """Measured on Windows with qwen3-vl:4b: Ctrl+End went to the open File menu, was refused, and it tried the same
+    thing until its answers ran out."""
+    task = "add a last line to this note that says the ladder goes to Noor"
+    menu = [dict(e, value="its menu is open") if e.get("role") == "menuitem" else e for e in NOTE]
+    two = [dict(do="add", n=EDITOR, text="the ladder"), dict(do="add", n=EDITOR, text="goes to Noor")]
+    out, _ = steps.lines({"steps": two}, table(*menu), 1024, 768, task=task)
+    assert out[:3] == ["press escape", "press escape", "press #6"] and out.count("press escape") == 2
+    assert "press escape" not in steps.lines({"steps": two}, table(*NOTE), 1024, 768, task=task)[0]
+
+
 def test_a_note_is_written_anew_when_that_is_what_the_user_wants():
     task = "change hammock to lamp in this note"
     assert put("write", "the lamp\\ngoes to Emeka", task)[0] == [

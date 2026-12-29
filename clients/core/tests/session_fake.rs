@@ -2566,6 +2566,9 @@ fn a_switch_while_the_focus_is_read_is_seen_before_anything_is_posted() {
     line["expect"] = json!({ "front": state["front"], "focus": { "role": "document", "title": "Text Editor" } });
     let r = command(&mut brain, &mut c, json!([line.clone()]));
     assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    // Typing takes a while, so it is held to the window this was looked up for. The line before named none.
+    let window = *h.foreground_window.borrow();
+    assert_eq!(*h.held_to.borrow(), [None, Some(window)]);
 
     // Until the reports after that line are out: they read the focus too.
     pump_for(&mut c, 1500);

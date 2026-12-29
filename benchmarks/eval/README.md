@@ -301,6 +301,13 @@ And the runs after that, fixed as well:
   which the editor's own mark shows, and what is saved is not saved again. In 16 of 396 recorded runs the
   model made the same press on the same screen three times or more, with steps in between that led back
   there, and none of them came to anything by it: the third time does not run, the fourth ends the task.
+- **A line for one note went into another.** The user brought up their other note between the press into
+  the first and the text for it. That text named no window, because a press may open one, and the host
+  took the window in front after the first character for the right one. Now what follows a press into a
+  text field is held to that field's window, before the first character and before each one after it. In
+  the run where it happened (seed 2, "did what nobody asked") the line was typed there and not saved.
+- Of a line that was cut off so, only the rest is typed. And a menu left open took the keys: refused, the
+  model tried the same until its answers ran out. The menu is closed first.
 - `open "the page of the branch that has the most kettles left"`: which one is meant, and no name.
 - The tokens and the model's time were missing for answers that were not read to their end,
   which the runs at ac916bb and ac91f96 did for nearly every one. They are not in the table.

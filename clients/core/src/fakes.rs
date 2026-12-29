@@ -275,6 +275,9 @@ pub struct FakeInput {
     pub apart: Rc<RefCell<Vec<(f64, f64, usize)>>>,
     pub apart_error: Rc<RefCell<Option<String>>>,
     pub approach_error: Rc<RefCell<Option<String>>>,
+    /// The window each post was held to.
+    pub held_to: Rc<RefCell<Vec<Option<u64>>>>,
+    only_into: Option<u64>,
 }
 
 impl Input for FakeInput {
@@ -291,6 +294,7 @@ impl Input for FakeInput {
             !mode.posts_nothing(),
             "dry-run and guide must never reach an input backend"
         );
+        self.held_to.borrow_mut().push(self.only_into);
         let cut = self.fail_after.borrow_mut().take();
         for e in events.iter().take(cut.unwrap_or(usize::MAX)) {
             self.posted.borrow_mut().push((mode, e.clone()));
@@ -305,6 +309,9 @@ impl Input for FakeInput {
         } else {
             "hid-events"
         })
+    }
+    fn only_into(&mut self, window: Option<u64>) {
+        self.only_into = window;
     }
     fn approach(&mut self, x: f64, y: f64, _target: Option<TargetBinding>) -> Result<(), String> {
         let posted = self.posted.borrow().len();
@@ -390,6 +397,7 @@ pub struct FakeHandles {
     pub apart: Rc<RefCell<Vec<(f64, f64, usize)>>>,
     pub apart_error: Rc<RefCell<Option<String>>>,
     pub approach_error: Rc<RefCell<Option<String>>>,
+    pub held_to: Rc<RefCell<Vec<Option<u64>>>>,
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
 }
 
@@ -436,6 +444,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         apart: input.apart.clone(),
         apart_error: input.apart_error.clone(),
         approach_error: input.approach_error.clone(),
+        held_to: input.held_to.clone(),
         alive: probe.alive.clone(),
     };
     (

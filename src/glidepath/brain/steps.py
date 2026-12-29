@@ -26,6 +26,7 @@ from ..commands import quote
 from ..elements import MAX_VALUE, element_name, element_role
 from ..platforms import PLATFORM_NAMES, resolve_platform
 from ..providers.base import Message
+from ..safety.consequence import menu_is_open
 from ..safety.scope import ON_ASKING, MEANWHILE, content_words
 
 MAX_STEPS = 6  # in one answer: a form's fields, not a plan
@@ -509,7 +510,12 @@ PAGE_END = (
 LOOKED = "Nothing was done yet. The user wants it done, not explained, so the page was scrolled down first."
 
 
-def _put(n: int, e: dict, text: str, how: str, task: str, modifier: str) -> tuple[list[str], str]:
+def _rest(has: str, text: str) -> str:
+    """What is missing of a text whose beginning may be the end of what is there."""
+    return text[next((k for k in range(len(text) - 1, 0, -1) if has.endswith(text[:k])), 0) :]
+
+
+def _put(n: int, e: dict, text: str, how: str, task: str, modifier: str, half: str = "") -> tuple[list[str], str]:
     """Text into a field: the lines, or what to tell the model. A text of
     several lines that is there already is only typed over when the request
     means that and all of it was seen."""
@@ -526,6 +532,8 @@ def _put(n: int, e: dict, text: str, how: str, task: str, modifier: str) -> tupl
     if not multiline(e):
         return over, ""
     whole = not cut_short(has)
+    if whole and half and half.strip() == text.strip():  # its new line is there already
+        return [f"press #{n}", _END[modifier], f"type {quote(_rest(has, half))}"], ""
     if how == "write" and whole and said.startswith(f"{there} "):
         rest = re.match(r"\s*".join(map(re.escape, there.split())), text.lstrip())
         text = text.lstrip()[rest.end() :] if rest else text  # written out again with more after it: only that is typed
@@ -592,6 +600,7 @@ def lines(
     aside: int | None = None,
     known: Iterable[str] | None = None,
     doubted: set | None = None,
+    half: str = "",
 ) -> tuple[list[str], list[str]]:
     """The exact commands for the steps, and what to tell the model about
     those left out: a control that is not there, a field that says so already.
@@ -605,10 +614,13 @@ def lines(
     `aside`: the button that turns down an offer nobody asked for. Before the
     model gives up on what it cannot see, what lies over it is put away.
     `known`: all that was said and seen so far. A number from nowhere is not
-    written the first time (`doubted`: those it was told of)."""
+    written the first time (`doubted`: those it was told of).
+    `half`: a text that was cut off while it was typed, or right after its new
+    line was begun; only its rest is typed."""
     out: list[str] = []
     left: list[str] = []
     moves = _said_to_move(table, task)
+    menu = any(map(menu_is_open, table.elements.values()))
     for s in answer["steps"][:MAX_STEPS]:
         if not isinstance(s, dict):
             continue
@@ -632,7 +644,11 @@ def lines(
                 )
                 break  # what comes after it was planned with it
         if do in ("write", "add") and text:
-            put, why = _put(n, e, text, do, task, modifier)
+            put, why = _put(n, e, text, do, task, modifier, half)
+            if put and menu and e.get("role") != "menuitem":
+                # Keys go to an open menu, whatever has the focus: once for the list, once for the bar. Measured
+                # on Windows with qwen3-vl:4b: refused there, it tried the same until its answers ran out.
+                put, menu = ["press escape", "press escape", *put], False
             out += put
             left += [why] if why else []
         elif do == "rename" and text:

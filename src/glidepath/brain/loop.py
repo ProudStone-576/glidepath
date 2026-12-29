@@ -447,6 +447,7 @@ class Brain:
         self._windows: dict[str, list[str]] = {}  # title -> what it showed to be read, the last one looked at last
         self._texts_seen: set[str] = set()  # every name and value on the screens this task was planned on
         self._doubted: set[str] = set()  # numbers from nowhere that the planner was told of
+        self._half_typed = ""  # a text that was cut off: another window came to the front
         self._did_something = False  # a step ran that can change something: not a look, a wait or a word
         self._page_end = False  # the last scroll down brought nothing new
         self._more_below = False  # the last look down still brought something new
@@ -1927,6 +1928,7 @@ class Brain:
                 cursor=self._cursor(table),
                 known=[self.task, *self.transcript, *self._texts_seen],
                 doubted=self._doubted,
+                half=self._half_typed,
                 log=lambda **f: self._log("step", turn=turn, model=provider.name, **f),
             )
         else:

@@ -273,9 +273,18 @@ impl<'a> TypingWatch<'a> {
         }
     }
 
-    /// Ok while typing may go on. The window in front is taken at the first
-    /// check, after the line's first character, so a click earlier in the
-    /// same batch may still bring a window forward.
+    /// Nothing is typed outside this window, from the first character on.
+    /// Measured on Windows (benchmarks/eval): the user brought up another
+    /// note just before the first one, the check after it took that for the
+    /// right window, and the whole line went there.
+    pub fn only_in(mut self, window: Option<isize>) -> Self {
+        self.window = window;
+        self
+    }
+
+    /// Ok while typing may go on. Where no window was named (`only_in`), the
+    /// one at the first check counts, after the line's first character: a
+    /// click earlier in the same batch may still bring a window forward.
     pub fn check(&mut self, held: &Held) -> Result<(), String> {
         let input = (self.user_input)();
         if input == u64::MAX {
@@ -457,6 +466,19 @@ pub fn drive(
         i = end;
     }
     Ok(())
+}
+
+/// Nothing here is done with the mouse, so nothing brings up a window first.
+pub fn keys_alone(events: &[PlannedEvent]) -> bool {
+    events.iter().all(|e| {
+        matches!(
+            e,
+            PlannedEvent::KeyDown { .. }
+                | PlannedEvent::KeyUp { .. }
+                | PlannedEvent::Unicode { .. }
+                | PlannedEvent::Sleep { .. }
+        )
+    })
 }
 
 /// Where the last button in these events goes down; None: none does.
@@ -1206,6 +1228,58 @@ mod tests {
         assert!(w.check(&held).is_ok());
         front.set(101); // still the target app, but another of its windows
         assert!(w.check(&held).unwrap_err().contains("another window"));
+    }
+
+    #[test]
+    fn a_line_is_typed_only_in_the_window_it_was_approved_for() {
+        use std::cell::Cell;
+        // Measured on Windows (benchmarks/eval, switched-away): the user brought up another note right after
+        // the check that this line may run, and all of it went into that one.
+        for (switched_after, went_out) in [(0, 0), (1, 1), (4, 4)] {
+            let front = Cell::new(1isize);
+            let (user_input, modifiers) = (|| 0u64, |_: &Held| Ok(()));
+            let front_now = || front.get();
+            let mut watch =
+                TypingWatch::new(&user_input, &|| false, &modifiers, &front_now, &|_| true).only_in(Some(1));
+            let mut typed = 0;
+            if switched_after == 0 {
+                front.set(2);
+            }
+            let r = watch.check(&Held::default()).and_then(|()| {
+                drive(
+                    &[PlannedEvent::Unicode { text: "hello".into() }],
+                    SCREEN,
+                    &no_layout,
+                    &mut Held::default(),
+                    &mut |b| {
+                        typed += 1;
+                        if typed == switched_after {
+                            front.set(2);
+                        }
+                        b.len()
+                    },
+                    &mut |_| {},
+                    &mut |_, h| watch.check(h),
+                )
+            });
+            assert!(r.unwrap_err().contains("another window"));
+            assert_eq!(typed, went_out, "nothing more once the other one is in front");
+        }
+    }
+
+    #[test]
+    fn keys_alone_bring_up_no_window() {
+        let key = |key: &str| PlannedEvent::KeyDown { key: key.into() };
+        assert!(keys_alone(&[
+            key("control"),
+            PlannedEvent::Sleep { ms: 1 },
+            PlannedEvent::Unicode { text: "a".into() }
+        ]));
+        assert!(!keys_alone(&[
+            PlannedEvent::MouseDown { button: Button::Left },
+            PlannedEvent::Unicode { text: "a".into() }
+        ]));
+        assert!(!keys_alone(&[PlannedEvent::Scroll { dx: 0, dy: 1 }]));
     }
 
     #[test]

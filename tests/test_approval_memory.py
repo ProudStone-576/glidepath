@@ -483,6 +483,44 @@ def test_a_focus_that_moved_within_its_own_window_asks_nothing(monkeypatch):
     assert "another window came" not in prompts[1] and "The user interrupted" not in prompts[1]
 
 
+@pytest.mark.parametrize("role", ["field", "button"])
+def test_what_follows_a_press_into_a_text_field_stays_in_its_window(monkeypatch, role):
+    """Measured on Windows (benchmarks/eval, switched-away, qwen3-vl:4b): the user brought up another note right after
+    the press into the first; the line typed next named no window, and went there. After any other press the next
+    line may be meant for a window that it opened."""
+    lines = ["press #1", "press ctrl+end", "press enter", 'type "the blue bicycle"']
+    as_brain_host(monkeypatch, "windows")
+    planner(monkeypatch, [[*lines, 'done "added"']], [])
+
+    async def go():
+        sent = {}
+        how = dict(platform="windows", drive_consent=True, capabilities=["ax.elements"])
+        async with client("drive", **how) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "client.state", held=[], pointer={"x": 0, "y": 0}, front="w1")
+            el = dict(n=1, role=role, title="Text Editor", value="", x=10, y=10, w=60, h=40)
+            await send(ws, "ax.elements", **payload(el), window="heron.txt - Notepad")
+            await asyncio.sleep(0.2)
+            await send(ws, "input.text.append", text="add the line the blue bicycle to the note heron")
+            async with asyncio.timeout(10):
+                while len(sent) < len(lines):
+                    event = json.loads(await ws.recv())
+                    if event["type"] == "confirm.request":
+                        await send(ws, "confirm.reply", confirm_id=event["data"]["confirm_id"], approved=True)
+                    if event["type"] == "computer.commands":
+                        for c in event["data"]["cmds"]:
+                            sent[c["line"]] = c.get("expect", {}).get("front")
+                            await ack(ws, c)
+        return sent
+
+    sent = asyncio.run(go())
+    assert sent["press #1"] == "w1"
+    if role == "field":
+        assert set(sent.values()) == {"w1"}, sent
+    else:
+        assert sent["press ctrl+end"] is None  # Return asks, and goes where the user was asked
+
+
 def test_typing_goes_on_when_its_own_window_is_back(monkeypatch):
     sent, _ = switched(monkeypatch, [[LINE], [LINE], ['say "added"']], back_after=2)
     assert sent[:2] == [LINE, LINE]

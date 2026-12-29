@@ -1126,6 +1126,7 @@ impl<T: Transport> Client<T> {
             return Ok(json!({ "via": "noop" }));
         }
         let target = self.binding();
+        self.b.input.only_into(None);
         safety::check_mode(self.cfg.mode, c.mode, self.cfg.drive_consent, target.is_some())?;
         if self.cfg.mode != Mode::DryRun {
             self.check_expect(c)?;
@@ -1396,9 +1397,17 @@ impl<T: Transport> Client<T> {
 
     /// `client.state.front`: the window in front as an opaque token.
     fn front_token(&self) -> Option<String> {
+        self.front_window().map(|(token, _)| token)
+    }
+
+    /// The token, and the window it stands for.
+    fn front_window(&self) -> Option<(String, u64)> {
         let b = self.b.capture.foreground()?;
         let window = self.b.capture.foreground_window();
-        Some(format!("{:016x}", self.salt.hash_one((b.pid, b.start_time, window))))
+        Some((
+            format!("{:016x}", self.salt.hash_one((b.pid, b.start_time, window))),
+            window,
+        ))
     }
 
     /// A line the user approved runs only in the context they approved it
@@ -1419,10 +1428,13 @@ impl<T: Transport> Client<T> {
         // from the app, which takes milliseconds: measured in benchmarks/eval,
         // the user switched to another note in that time, whose text field has
         // the same name, and the approved Return went into it.
-        if let Some(front) = &expect.front
-            && self.front_token().as_deref() != Some(front.as_str())
-        {
-            return Err(format!("{CONTEXT_CHANGED}: another window is in front"));
+        if let Some(front) = &expect.front {
+            match self.front_window() {
+                // Typing goes on for longer than this look: it is held to the
+                // window from here on (`Input::only_into`).
+                Some((token, window)) if token == *front => self.b.input.only_into(Some(window)),
+                _ => return Err(format!("{CONTEXT_CHANGED}: another window is in front")),
+            }
         }
         focus.unwrap_or(Ok(()))
     }

@@ -1,6 +1,7 @@
 # Whole tasks on a real Windows desktop
 
-19 tasks on Windows' own Notepad, File Explorer, Calculator and Edge. **Genuine**:
+23 tasks on Windows' own Notepad, File Explorer, Calculator and Edge (the runs in the tables
+below had 19). **Genuine**:
 the shipped `desktop.exe` and the real brain, real input, screen capture and UI
 Automation, on the desktop of a GitHub Windows runner. **Not genuine**: the model.
 A stand-in reads the same prompt a model gets and answers from a script, so these
@@ -64,4 +65,4 @@ each task ends the browser it started.
 harness took "Stopped after 10 turns", as the app tells the user, for "done". The
 numbers here are recounted from the raw files; the first three runs are not affected.
 
-One run is 19 tasks: enough to find faults, too few for a rate.
+One run is 19 to 23 tasks: enough to find faults, too few for a rate.
